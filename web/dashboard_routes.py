@@ -75,8 +75,8 @@ SEARCH_PANEL_CSS = """
 
 GROUP_CARD_CSS = """
 <style>
-.source-pill.mixed{background:#78350f;color:#fcd34d;border:1px solid #f59e0b}
-.source-pill.mixed .source-dot{background:#fcd34d}
+.source-pill.master{background:#3b0764;color:#d8b4fe;border:1px solid #a855f7}
+.source-pill.master .source-dot{background:#a855f7}
 /* ── Quality group card (master thumbnail = single file jaisa bada poster) ── */
 .grp-card{background:var(--card);border:1px solid var(--border);border-radius:10px;overflow:hidden;display:flex;flex-direction:column;position:relative;cursor:pointer;box-shadow:0 4px 10px rgba(0,0,0,.2);transition:all .3s cubic-bezier(.25,.8,.25,1)}
 .grp-card.open{border-color:var(--accent)}
@@ -260,10 +260,7 @@ function groupHtml(g){
             chips+='<span class="grp-chip">'+esc(c.label)+(c.count>1?' <i>×'+c.count+'</i>':'')+'</span>';
         });
     }
-    var srcs=(g.sources&&g.sources.length)?g.sources:[(g.source||'primary').toLowerCase()];
-    var sc=srcs.length>1?'mixed':srcs[0];
-    if(!['primary','cloud','archive','mixed'].includes(sc))sc='primary';
-    var pill='<span class="source-pill '+sc+'" title="'+esc(srcs.join(' + ').toUpperCase())+'"><span class="source-dot"></span>'+sc.toUpperCase()+'</span>';
+    var pill=\'<span class="source-pill master"><span class="source-dot"></span>MASTER</span>\';
     var dur=!series&&g.duration?'<span class="dur-chip">'+esc(g.duration)+'</span>':'';
     var idChip=groupIdChip(g.num||g.gid,true);
     var badge='<span class="grp-badge">'+(series?(g.episode_count==null?g.count:g.episode_count):g.count)+(series?' EPISODES':' QUALITY')+'</span>';
@@ -871,6 +868,7 @@ function pickCol(val,label,el,e){
     document.getElementById('cddColLabel').textContent=label;
     document.getElementById('cddColBtn').setAttribute('aria-label','Collection filter: '+label);
     var wrap=document.getElementById('cddColWrap');if(wrap)wrap.classList.toggle('filter-active',val!=='all');
+    var gfWrap=document.getElementById('cddGfWrap');if(gfWrap)gfWrap.style.display=(val==='primary'||val==='cloud'||val==='archive')?'none':'';
     document.querySelectorAll('#cddColMenu .cdd-item').forEach(function(i){i.classList.remove('selected');});
     el.classList.add('selected');
     closeCdds();

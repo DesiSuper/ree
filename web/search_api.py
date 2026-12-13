@@ -1843,7 +1843,10 @@ async def api_search(req):
     off = req.query.get("offset", "0")
     col = req.query.get("col", "all").lower()
     mode = req.query.get("mode", DEFAULT_MEDIA_MODE).lower()
-    want_group = req.query.get("group", "") == "1"     # dashboard hi bhejta hai; baaki users raw list
+    # 🌟 User rule: group cards sirf catalog views (All/Master) me — server-side
+    # enforced, client ke group=1 par bharosa nahi. Primary/Cloud/Archive me
+    # hamesha single files (Show Group button se group khulta hai).
+    want_group = req.query.get("group", "") == "1" and col in ("all", "master")     # dashboard hi bhejta hai; baaki users raw list
     gf = req.query.get("gf", "all").lower()
     gf = {"ungroup": "single", "single": "single", "group": "group",
           "quality": "quality", "series": "series"}.get(gf, "all") if want_group else "all"

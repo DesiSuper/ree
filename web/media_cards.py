@@ -34,7 +34,7 @@ function renderMediaFile(f, mode, opts) {
     opts = opts || {};
     var mini = !!opts.mini, text = mode === 'none';
     var sc = String(f.raw_collection || f.source || 'primary').toLowerCase();
-    if (!['primary','cloud','archive'].includes(sc)) sc = 'primary';
+    if (!['primary','cloud','archive','master'].includes(sc)) sc = 'primary';
     var fid = mediaEscape(f.file_id), name = mediaEscape(f.name), size = mediaEscape(f.size || '');
     var ep = f.group_type === 'series' ? (f.episode_label || (f.episode_position ? 'File ' + f.episode_position : '')) : '';
     var episode = ep ? '<span class="episode-chip">' + mediaEscape(ep) + '</span>' : '';
@@ -53,9 +53,11 @@ function renderMediaFile(f, mode, opts) {
         return '<div class="fc ce" data-fid="'+fid+'" onclick="miniPlayFile(this)">'+visual+'<div class="fb"><div class="fn">'+name+'</div></div></div>';
     }
     var actions = opts.actions || '';
-    var trigger = opts.admin ? '<button type="button" class="file-poster-trigger" aria-label="Show file editing options" aria-expanded="false" onclick="toggleAdminBtns(this.closest(\'.file-card\'),event)"></button>' : '';
+    var hasGroup = !!(f.gid || f.group_num);
+    var showGroupBtn = hasGroup ? `<button type="button" class="show-group-btn" onclick="showGroupModal('${fid}')">&#128101; Show Group</button>` : '';
+    var trigger = (opts.admin || hasGroup) ? `<button type="button" class="file-poster-trigger" aria-label="${opts.admin ? 'Show file editing options' : 'Show group options'}" aria-expanded="false" onclick="posterTap(this.closest('.file-card'),event)"></button>` : '';
     var visual = text ? '<div class="fc-text-info">'+badges+'</div>'+(opts.admin?'<div class="text-admin-row">'+actions+'</div>':'') :
-        '<div class="poster-box" id="poster-box-'+fid+'"><img src="'+mediaEscape(f.tg_thumb || '')+'" id="img-poster-'+fid+'" class="fc-poster" onload="this.classList.add(\'loaded\')" onerror="handleThumbError(this.closest(\'.file-card\').dataset.fid)" loading="lazy" decoding="async"><div class="poster-top">'+badges+'</div>'+trigger+(opts.admin?'<div class="poster-admin">'+actions+'</div>':'')+'</div>';
+        '<div class="poster-box" id="poster-box-'+fid+'"><img src="'+mediaEscape(f.tg_thumb || '')+'" id="img-poster-'+fid+'" class="fc-poster" onload="this.classList.add(\'loaded\')" onerror="handleThumbError(this.closest(\'.file-card\').dataset.fid)" loading="lazy" decoding="async"><div class="poster-top">'+badges+'</div>'+trigger+showGroupBtn+(opts.admin?'<div class="poster-admin">'+actions+'</div>':'')+'</div>';
     var control = opts.admin && text ? ' role="button" tabindex="0" aria-label="Show file editing options" aria-expanded="false" onclick="textFileClick(this,event)" onkeydown="textFileKey(this,event)"' : '';
     return '<div class="file-card'+(opts.nested?'':' card-enter')+(opts.selected?' sel':'')+(control?' text-file-trigger':'')+'" data-fid="'+fid+'"'+control+'>'+visual+'<div class="fc-body"><button type="button" class="fc-name" id="name-title-'+fid+'" onclick="'+opts.play+'">'+name+'</button></div></div>';
 }

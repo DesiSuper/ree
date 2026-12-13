@@ -40,6 +40,28 @@ class GroupingUnitTests(unittest.TestCase):
         self.assertNotIn('gid-chip', miniapp)
         self.assertNotIn('GROUP #${', miniapp)
 
+    def test_ui_rules_master_pill_show_group_and_server_side_source_gate(self):
+        # User rules: MIXED kabhi nahi; group card tag MASTER; master pill allow;
+        # thumbnail par Show Group; groups sirf All/Master views me (server-side).
+        root = Path(__file__).resolve().parents[1]
+        dash = (root / 'web' / 'dashboard_routes.py').read_text()
+        self.assertIn('source-pill master', dash)
+        self.assertNotIn('mixed', dash)
+        media = (root / 'web' / 'media_cards.py').read_text()
+        self.assertIn("'primary','cloud','archive','master'", media)
+        self.assertIn('Show Group', media)
+        self.assertIn('posterTap', media)
+        assets = (root / 'web' / 'web_assets.py').read_text()
+        self.assertIn('function showGroupModal', assets)
+        self.assertIn('function posterTap', assets)
+        self.assertIn('.show-group-btn', assets)
+        self.assertIn('.source-pill.master', assets)
+        search = (root / 'web' / 'search_api.py').read_text()
+        self.assertIn('col in ("all", "master")', search)
+        mini = (root / 'web' / 'miniapp.html').read_text()
+        self.assertIn('.sp.master{', mini)
+        self.assertIn('.tp.master{', mini)
+
     def test_quality_key_handles_dimensions_but_keeps_episode_identity(self):
         self.assertEqual(api._group_key("Film 720p.mkv"), api._group_key("Film 1920x1080.mp4"))
         self.assertNotEqual(api._group_key("Show S01E01 720p.mkv"),
@@ -183,6 +205,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             patch.object(db, "primary", self.cols["primary"]),
             patch.object(db, "cloud", self.cols["cloud"]), patch.object(db, "archive", self.cols["archive"]),
             patch.object(db, "groups", self.groups),
+            patch.object(db, "COLLECTIONS", {**self.cols, "actors": self.db.Actors}),
             patch.object(db, "FILE_COLLECTIONS", dict(self.cols)),
             patch.object(self.groups, "aggregate", AsyncMock(wraps=self.groups.aggregate)),
         ]
@@ -289,6 +312,25 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             for col_name in ("cloud", "master"):
                 row = await all_cols[col_name].find_one({"_id": "b"})
                 self.assertEqual(row and row.get("group_id"), group["_id"], col_name)
+
+    async def test_source_modes_return_single_files_with_group_button_gid(self):
+        # Rule: Primary/Cloud/Archive views me group=1 ignore — sirf single files,
+        # aur Show Group button ke liye authoritative gid raw rows par aa jata hai.
+        await self.insert_files(doc("a", "Film 720p.mkv"),
+                                doc("b", "Film 1080p.mkv", "cloud"))
+        await self.groups.insert_one({
+            "_id": "7", "num": 7, "name": "Film", "members": ["a", "b"],
+            "auto_keys": ["film"], "excluded": [], "group_type": "quality",
+        })
+        with patch.object(api, "build_query_filter", lambda raw, regex, lang=None: ({"file_name": regex}, False)), \
+                patch.object(db, "build_query_filter", lambda raw, regex, lang=None: ({"file_name": regex}, False)):
+            response = await self.client.get(
+                "/api/search",
+                params={"q": "Film", "group": "1", "gf": "all", "mode": "none", "col": "primary"})
+        data = await response.json()
+        self.assertEqual([r["file_id"] for r in data["results"]], ["a"])
+        self.assertFalse(any(r.get("group") for r in data["results"]))
+        self.assertEqual(data["results"][0]["gid"], "7")
 
     async def test_auto_group_respects_exclusion_in_any_collection(self):
         await self.insert_files(doc("a", "Film 720p.mkv"),
@@ -752,7 +794,8 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 await master.insert_one(doc(fid, name))
             await self.groups.insert_one({"_id": "7", "num": 7, "name": "Film", "members": ["a", "b"],
                                           "auto_keys": ["film"], "excluded": [], "group_type": "quality"})
-            with patch.object(api, "build_query_filter", lambda raw, regex, lang=None: ({"file_name": regex}, False)):
+            with patch.object(api, "build_query_filter", lambda raw, regex, lang=None: ({"file_name": regex}, False)), \
+                    patch.object(db, "build_query_filter", lambda raw, regex, lang=None: ({"file_name": regex}, False)):
                 for col in ("primary", "cloud"):
                     response = await self.client.get("/api/search", params={
                         "q": "Film", "group": "1", "gf": "all", "mode": "none", "col": col})
@@ -1502,7 +1545,8 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
                                 doc('b', 'Unrelated sibling', 'cloud', group_id='7'),
                                 doc('c', 'Festival archive', 'archive'))
         await self.groups.insert_one({'_id':'7', 'name':'Other Collection', 'members':['a','b']})
-        with patch.object(api, 'build_query_filter', lambda raw, regex, lang=None: ({'file_name':regex}, False)):
+        with patch.object(api, 'build_query_filter', lambda raw, regex, lang=None: ({'file_name':regex}, False)), \
+             patch.object(db, 'build_query_filter', lambda raw, regex, lang=None: ({'file_name':regex}, False)):
             response = await self.client.get('/api/search', params={'q':'Festival', 'group':'1', 'gf':'all'})
             data = await response.json()
             self.assertEqual(response.status, 200, data)

@@ -230,6 +230,11 @@ CSS = """
 .primary .source-dot{background:#22c55e;box-shadow:0 0 4px #22c55e}
 .cloud .source-dot{background:#60a5fa;box-shadow:0 0 4px #60a5fa}
 .archive .source-dot{background:#fb923c;box-shadow:0 0 4px #fb923c}
+.source-pill.master{background:#3b0764;color:#d8b4fe;border:1px solid #a855f7}
+.master .source-dot{background:#a855f7;box-shadow:0 0 4px #a855f7}
+.show-group-btn{display:none;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:3;padding:8px 14px;border-radius:10px;border:0;background:#7c3aed;color:#fff;font-size:12px;font-weight:700;cursor:pointer;box-shadow:0 6px 18px rgba(0,0,0,.45);white-space:nowrap}
+.file-card.group-peek .show-group-btn{display:block}
+.file-card.admin-active .show-group-btn{display:block;top:34%}
 
 .fc-body{padding:10px 11px 12px;flex:1;display:flex;flex-direction:column;justify-content:center}
 .fc-name{color:var(--text);font-family:inherit;font-size:12.5px;font-weight:600;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;cursor:pointer;transition:color .18s;text-decoration:none;text-align:left;border:0;padding:0;background:none;width:fit-content;max-width:100%}
@@ -388,8 +393,73 @@ function textFileKey(card,e){
     else toggleAdminBtns(card,e);
 }
 
+function posterTap(card,e){
+    if(e)e.stopPropagation();if(!card)return;
+    if(card.querySelector('.poster-admin')){toggleAdminBtns(card,e);return;}
+    var was=card.classList.contains('group-peek');
+    document.querySelectorAll('.file-card.group-peek').forEach(function(c){c.classList.remove('group-peek');});
+    if(!was)card.classList.add('group-peek');
+}
+function sgRow(it){
+    var row=document.createElement('div');
+    row.style.cssText='display:flex;gap:10px;align-items:center;padding:8px;border:1px solid rgba(255,255,255,.1);border-radius:10px;margin:6px 0';
+    var img=document.createElement('img');
+    img.loading='lazy';img.style.cssText='width:56px;height:40px;object-fit:cover;border-radius:6px;background:#1f2937';
+    img.src='/api/thumb?file_id='+encodeURIComponent(it.file_id||'')+'&col=master';
+    img.addEventListener('error',function(){img.style.visibility='hidden';});
+    row.appendChild(img);
+    var info=document.createElement('div');info.style.cssText='flex:1;min-width:0';
+    var nm=document.createElement('div');nm.style.cssText='font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
+    nm.textContent=it.name||'Untitled';info.appendChild(nm);
+    var meta=document.createElement('div');meta.style.cssText='font-size:10px;opacity:.65';
+    meta.textContent=[it.label,it.duration,it.size].filter(Boolean).join(' · ');info.appendChild(meta);
+    row.appendChild(info);
+    var fid=encodeURIComponent(it.file_id||'');
+    var watch=document.createElement('a');
+    watch.href='/setup_stream?file_id='+fid+'&mode=watch';watch.target='_blank';
+    watch.style.cssText='padding:6px 10px;border-radius:8px;background:#2563eb;color:#fff;font-size:11px;font-weight:700;text-decoration:none;white-space:nowrap';
+    watch.textContent='Watch';row.appendChild(watch);
+    var dl=document.createElement('a');
+    dl.href='/setup_stream?file_id='+fid+'&mode=download';
+    dl.style.cssText='padding:6px 10px;border-radius:8px;background:rgba(255,255,255,.12);color:#e5e7eb;font-size:11px;font-weight:700;text-decoration:none;white-space:nowrap';
+    dl.textContent='Download';row.appendChild(dl);
+    return row;
+}
+function showGroupModal(fid){
+    var old=document.getElementById('showGroupModal');if(old)old.remove();
+    var wrap=document.createElement('div');wrap.id='showGroupModal';
+    wrap.style.cssText='position:fixed;inset:0;z-index:230;display:flex;align-items:center;justify-content:center;background:rgba(5,8,18,.66)';
+    var box=document.createElement('div');
+    box.style.cssText='width:min(92vw,460px);max-height:86vh;overflow:auto;background:#111827;border:1px solid rgba(255,255,255,.15);border-radius:16px;padding:18px;color:#e5e7eb;font-family:inherit';
+    wrap.appendChild(box);document.body.appendChild(wrap);
+    wrap.addEventListener('click',function(e){if(e.target===wrap)wrap.remove();});
+    var title=document.createElement('div');title.style.cssText='font-size:15px;font-weight:700;margin:0 0 4px';
+    title.textContent='Group files';box.appendChild(title);
+    var list=document.createElement('div');list.style.margin='10px 0';list.textContent='Loading...';box.appendChild(list);
+    var close=document.createElement('button');
+    close.style.cssText='width:100%;padding:10px;border-radius:10px;border:1px solid rgba(255,255,255,.2);background:transparent;color:#e5e7eb;cursor:pointer;font-size:13px;font-weight:600';
+    close.textContent='Close';close.addEventListener('click',function(){wrap.remove();});box.appendChild(close);
+    fetch('/api/file/switches?file_id='+encodeURIComponent(fid||'')).then(function(r){return r.json();}).then(function(d){
+        list.textContent='';
+        if(!d||!d.group){list.textContent='No group found for this file.';return;}
+        title.textContent='Group '+String(d.group.name||d.group.num||'')+' ('+String(d.group.count||0)+' files)';
+        if(d.episodes&&d.episodes.length){
+            d.episodes.forEach(function(ep){
+                var head=document.createElement('div');
+                head.style.cssText='margin:10px 0 4px;font-size:12px;font-weight:700;color:#c4b5fd';
+                head.textContent=ep.label||ep.custom||'Episode';
+                list.appendChild(head);
+                (ep.items||[]).forEach(function(it){list.appendChild(sgRow(it));});
+            });
+        }else{
+            (d.items||[]).forEach(function(it){list.appendChild(sgRow(it));});
+        }
+        if(!list.children.length)list.textContent='No group files found.';
+    }).catch(function(){list.textContent='Could not load group. Please try again.';});
+}
 document.addEventListener('click',function(){
     document.querySelectorAll('.file-card.admin-active').forEach(function(c){setFileMenu(c,false);});
+    document.querySelectorAll('.file-card.group-peek').forEach(function(c){c.classList.remove('group-peek');});
 });
 
 async function deleteFile(fid,col){

@@ -381,3 +381,93 @@ class FileFieldSyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result.modified_count)
         self.assertEqual((await self.cols["primary"].find_one({"_id": "f1"}))["thumb_url"], "NO_THUMB")
         self.assertEqual((await self.cols["cloud"].find_one({"_id": "f1"}))["thumb_url"], "TG_ID:fresh")
+
+class DeleteScopeTests(unittest.IsolatedAsyncioTestCase):
+    """Delete ka scope picker: sab jagah / sirf Master (hide) / ek source copy.
+
+    User rule: delete karte samay poochho — sirf Master se, sab jagah se, ya
+    kisi ek collection se. "Sirf Master" = catalog se gayab, copies mehfooz.
+    """
+
+    async def asyncSetUp(self):
+        self.mongo = AsyncMongoMockClient()
+        store = self.mongo.test
+        self.cols = {
+            "primary": store.Primary,
+            "cloud": store.Cloud,
+            "archive": store.Archive,
+            "master": store.Master,
+        }
+        self.recycle = store.RecycleBin
+        self.groups = store.QualityGroups
+        self.patches = [
+            patch.object(db_layer, "COLLECTIONS", {**self.cols, "actors": store.Actors}),
+            patch.object(db_layer, "FILE_COLLECTIONS", dict(self.cols)),
+            patch.object(db_layer, "primary", self.cols["primary"]),
+            patch.object(db_layer, "cloud", self.cols["cloud"]),
+            patch.object(db_layer, "archive", self.cols["archive"]),
+            patch.object(db_layer, "master", self.cols["master"]),
+            patch.object(db_layer, "recycle_bin", self.recycle),
+            patch.object(db_layer, "groups", self.groups),
+            patch.object(db_layer, "_backup_before_delete", AsyncMock()),
+        ]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    async def _seed(self, fid, name, keys=("primary", "cloud", "master")):
+        for key in keys:
+            await self.cols[key].insert_one({"_id": fid, "file_name": name,
+                                             "file_ref": f"ref-{fid}", "file_size": 1024})
+
+    async def test_hide_from_master_keeps_sources_and_blocks_remirror(self):
+        await self._seed("a", "Alpha 1080p.mkv")
+        self.assertTrue(await db_layer.hide_from_master("a", deleted_by=7))
+        # Master gayab; sources safe with hidden flag.
+        self.assertIsNone(await self.cols["master"].find_one({"_id": "a"}))
+        for key in ("primary", "cloud"):
+            doc = await self.cols[key].find_one({"_id": "a"})
+            self.assertIsNotNone(doc, key)
+            self.assertIs(doc.get("master_hidden"), True, key)
+        # Undo record: Recycle Bin me Master entry.
+        entry = await self.recycle.find_one({"source_col": "master", "file_id": "a"})
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry["deleted_by"], 7)
+        # Sync/backfill flagged copy ko dobara mirror nahi karta...
+        flagged = dict(await self.cols["primary"].find_one({"_id": "a"}))
+        self.assertEqual(await db_layer._insert_missing_into_master([flagged]), 0)
+        self.assertIsNone(await self.cols["master"].find_one({"_id": "a"}))
+        # ...par nayi (unflagged) copy aane par file wapas mirror hoti hai.
+        fresh = {"_id": "a", "file_name": "Alpha 1080p.mkv", "file_ref": "ref-a"}
+        self.assertEqual(await db_layer._insert_missing_into_master([fresh]), 1)
+        self.assertIsNotNone(await self.cols["master"].find_one({"_id": "a"}))
+
+    async def test_restore_master_hide_entry_unhides(self):
+        await self._seed("a", "Alpha 1080p.mkv")
+        self.assertTrue(await db_layer.hide_from_master("a", deleted_by=1))
+        entry = await self.recycle.find_one({"source_col": "master", "file_id": "a"})
+        result = await db_layer.restore_recycle_file(str(entry["_id"]))
+        self.assertTrue(result.get("ok"))
+        self.assertEqual(result.get("collection"), "master")
+        for key in ("primary", "cloud"):
+            doc = await self.cols[key].find_one({"_id": "a"})
+            self.assertNotIn("master_hidden", doc, key)
+        self.assertIsNotNone(await self.cols["master"].find_one({"_id": "a"}))
+        self.assertIsNone(await self.recycle.find_one({"source_col": "master", "file_id": "a"}))
+
+    async def test_hide_from_master_without_mirror_still_flags_sources(self):
+        await self._seed("a", "Alpha 1080p.mkv", keys=("primary", "cloud"))
+        self.assertTrue(await db_layer.hide_from_master("a", deleted_by=1))
+        for key in ("primary", "cloud"):
+            self.assertIs((await self.cols[key].find_one({"_id": "a"})).get("master_hidden"), True, key)
+        flagged = dict(await self.cols["primary"].find_one({"_id": "a"}))
+        self.assertEqual(await db_layer._insert_missing_into_master([flagged]), 0)
+
+    async def test_hide_matching_files_only_hides_matches(self):
+        await self._seed("a", "Alpha 1080p.mkv", keys=("primary", "master"))
+        await self._seed("b", "Beta 720p.mkv", keys=("primary", "master"))
+        self.assertEqual(await db_layer.hide_matching_files("Alpha"), 1)
+        self.assertIsNone(await self.cols["master"].find_one({"_id": "a"}))
+        self.assertIs((await self.cols["primary"].find_one({"_id": "a"})).get("master_hidden"), True)
+        self.assertIsNotNone(await self.cols["master"].find_one({"_id": "b"}))
+        self.assertIsNone((await self.cols["primary"].find_one({"_id": "b"})).get("master_hidden"))

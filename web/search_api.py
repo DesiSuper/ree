@@ -26,7 +26,7 @@ from utils import temp, get_size, is_premium, get_duration_str
 from stream_security import sign_params, STREAM_TTL, verify
 from info import BIN_CHANNEL, ADMINS, BOT_TOKEN, MAX_WEB_RESULTS, MAX_THUMB_CACHE, IS_PREMIUM, MEDIA_STORAGE_CHANNEL
 # यहाँ db_stats के लिए 'db as filter_db' ऐड किया गया है
-from database.ia_filterdb import COLLECTIONS, FILE_COLLECTIONS, groups, group_seq, group_search_cursors, get_files_by_ids, find_phrase_files, search_groups, get_groups_by_ids, get_search_results, get_recent_files, db as filter_db, delete_single_file, build_media_meta, doc_resolution_text, msg_media, FILE_PROJECTION, FILE_PROJECTION_SCORED, GROUP_PROJECTION, _build_regex, _strict_text_query, build_query_filter, build_actor_search_filter, unpack_new_file_id, propagate_file_edit, propagate_file_fields
+from database.ia_filterdb import COLLECTIONS, FILE_COLLECTIONS, groups, group_seq, group_search_cursors, get_files_by_ids, find_phrase_files, search_groups, get_groups_by_ids, get_search_results, get_recent_files, db as filter_db, delete_single_file, build_media_meta, doc_resolution_text, msg_media, FILE_PROJECTION, FILE_PROJECTION_SCORED, GROUP_PROJECTION, _build_regex, _strict_text_query, build_query_filter, build_actor_search_filter, unpack_new_file_id, propagate_file_edit, propagate_file_fields, hide_from_master
 from web.utils.custom_dl import TGCustomYield
 from web.utils.media_info import get_media_info, prime_media_info
 from media_probe import probe_telegram_file, should_probe_media
@@ -2276,24 +2276,68 @@ async def api_delete(req):
     try:
         data = await req.json()
         fid = data.get("file_id")
-        col = data.get("collection", "primary").lower()
-        if col not in COLLECTIONS:
+        # 🌟 Delete scope (user rule): poochho kahan se delete karna hai —
+        # "all" (sab jagah), "master" (sirf catalog se hide), ya ek source
+        # collection (sirf us copy ko Recycle Bin me).
+        scope = str(data.get("scope") or data.get("collection") or "primary").lower()
+        cleanup_col = None
+        if scope == "all":
+            # Har source copy Recycle Bin me + Master mirror drop (cascade).
+            success = await delete_single_file(fid, "master", deleted_by=tg_id)
+            cleanup_col = "master"
+        elif scope == "master":
+            # Sirf Master catalog se gayab; Primary/Cloud/Archive mehfooz.
+            success = await hide_from_master(fid, deleted_by=tg_id)
+            if success:
+                try:
+                    await _group_cleanup(pull_ids=[fid], strict=True)
+                except Exception as e:
+                    logger.error(f"file hidden from Master but group cleanup failed: {e}")
+                    return web.json_response({"error": "File was hidden from Master, but group metadata could not be updated. Please check the group."}, status=500, dumps=fast_json)
+        elif scope in COLLECTIONS:
+            success = await delete_single_file(fid, scope, deleted_by=tg_id)
+            if scope in FILE_COLLECTIONS:
+                cleanup_col = scope
+        else:
             return web.json_response({"error": "Invalid target collection!"}, status=400, dumps=fast_json)
-        # Deletion moves the full record to the admin-only Recycle Bin; the
-        # existing DELETE_CHANNEL media backup is still sent inside the helper.
-        success = await delete_single_file(fid, col, deleted_by=tg_id)
-        if success:
+        if success and cleanup_col:
             try:
-                if col in FILE_COLLECTIONS:
-                    await _cleanup_deleted_copy(fid, col)
-                else:
-                    await _group_cleanup()
+                await _cleanup_deleted_copy(fid, cleanup_col)
             except Exception as e:
                 logger.error(f"file deleted but group cleanup failed: {e}")
                 return web.json_response({"error": "File was deleted, but group metadata could not be updated. Please check the group."}, status=500, dumps=fast_json)
+        elif success and scope not in FILE_COLLECTIONS:
+            try:
+                await _group_cleanup()
+            except Exception as e:
+                logger.error(f"file deleted but group cleanup failed: {e}")
+                return web.json_response({"error": "File was deleted, but group metadata could not be updated. Please check the group."}, status=500, dumps=fast_json)
+        if success:
+            for _copy_col in FILE_COLLECTIONS:
+                thumb_cache.pop(f"{_copy_col}:{fid}", None)
+            _invalidate_search_caches()
         return web.json_response({"success": success}, dumps=fast_json)
     except Exception as e:
         return web.json_response({"error": str(e)}, status=500, dumps=fast_json)
+
+
+@search_routes.get("/api/file_copies")
+async def api_file_copies(req):
+    """Delete dialog ko batata hai ki file kis-kis collection me maujood hai."""
+    role, _ = await get_user_role(req)
+    if role != "admin":
+        return web.json_response({"error": "Core Admin Authorization Required!"}, status=403, dumps=fast_json)
+    fid = str(req.query.get("file_id") or "")
+    if not fid:
+        return web.json_response({"error": "Missing file_id"}, status=400, dumps=fast_json)
+    copies = []
+    for name, col in FILE_COLLECTIONS.items():
+        try:
+            if await col.find_one({"_id": fid}, {"_id": 1}):
+                copies.append(name)
+        except Exception:
+            continue
+    return web.json_response({"copies": copies}, dumps=fast_json)
 
 
 @search_routes.get("/api/file/editor")

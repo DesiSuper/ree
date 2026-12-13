@@ -393,13 +393,55 @@ document.addEventListener('click',function(){
 });
 
 async function deleteFile(fid,col){
-    if(!confirm('Move this file to the Recycle Bin? Admin can restore it later.'))return;
+    var copies=[col];
     try{
-        var r=await fetch('/api/delete',{method:'POST',body:JSON.stringify({file_id:fid,collection:col}),headers:{'Content-Type':'application/json'}});
-        var res=await r.json();
-        if(res.success){ showToast('♻️ File moved to Recycle Bin'); refreshGridAfterEdit(); }
-        else{ showToast(res.error||'Delete failed!','error'); }
-    }catch(e){showToast('Delete failed','error');}
+        var r=await fetch('/api/file_copies?file_id='+encodeURIComponent(fid));
+        if(r.ok){var d=await r.json();if(d&&d.copies&&d.copies.length)copies=d.copies;}
+    }catch(e){}
+    deleteScopeModal(fid,col,copies);
+}
+function deleteScopeModal(fid,col,copies){
+    var old=document.getElementById('deleteScopeModal');if(old)old.remove();
+    var labels={primary:'Primary',cloud:'Cloud',archive:'Archive',master:'Master'};
+    var opts=[{k:'all',t:'सभी जगह से डिलीट करें',d:'हर collection की copy + Master catalog — सब Recycle Bin से restore हो सकती हैं'}];
+    if(copies.indexOf('master')>=0)opts.push({k:'master',t:'सिर्फ Master से हटाएँ',d:'Search और groups से गायब हो जाएगी; Primary/Cloud/Archive की copies सुरक्षित रहेंगी'});
+    ['primary','cloud','archive'].forEach(function(c){
+        if(copies.indexOf(c)>=0)opts.push({k:c,t:'सिर्फ '+labels[c]+' से',d:'सिर्फ यही copy Recycle Bin में जाएगी; बाकी जहाँ हैं वहाँ रहेंगी'});
+    });
+    var def='all';
+    for(var i=0;i<opts.length;i++){if(opts[i].k===col){def=col;break;}}
+    var rows=opts.map(function(o){
+        return '<label style="display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid rgba(255,255,255,.13);border-radius:12px;cursor:pointer;margin:8px 0">'+
+            '<input type="radio" name="delScope" value="'+o.k+'"'+(o.k===def?' checked':'')+' style="margin-top:4px">'+
+            '<span><b>'+o.t+'</b><br><span style="opacity:.72;font-size:12px;line-height:1.5">'+o.d+'</span></span></label>';
+    }).join('');
+    var wrap=document.createElement('div');wrap.id='deleteScopeModal';
+    wrap.style.cssText='position:fixed;inset:0;z-index:230;display:flex;align-items:center;justify-content:center;background:rgba(5,8,18,.66);backdrop-filter:blur(3px)';
+    wrap.innerHTML='<div style="width:min(92vw,430px);max-height:86vh;overflow:auto;background:#111827;border:1px solid rgba(255,255,255,.15);border-radius:16px;padding:18px;color:#e5e7eb">'+
+        '<div style="font-size:16px;font-weight:700">Delete — कहाँ-कहाँ से?</div>'+
+        '<div style="font-size:12px;opacity:.72;margin:4px 0 6px">File जहाँ-जहाँ मौजूद है, वो copies दिख रही हैं। जहाँ से हटाना है वो चुनें — Recycle Bin से restore कर सकते हैं।</div>'+
+        rows+
+        '<div style="display:flex;gap:8px;margin-top:12px">'+
+        '<button id="dsCancel" style="flex:1;padding:10px;border-radius:10px;border:1px solid rgba(255,255,255,.2);background:transparent;color:#e5e7eb;cursor:pointer">Cancel</button>'+
+        '<button id="dsGo" style="flex:1;padding:10px;border-radius:10px;border:0;background:#dc2626;color:#fff;font-weight:700;cursor:pointer">Delete</button>'+
+        '</div></div>';
+    document.body.appendChild(wrap);
+    wrap.addEventListener('click',function(e){if(e.target===wrap)wrap.remove();});
+    document.getElementById('dsCancel').onclick=function(){wrap.remove();};
+    document.getElementById('dsGo').onclick=async function(){
+        var picked=wrap.querySelector('input[name=delScope]:checked');
+        var scope=picked?picked.value:'all';
+        wrap.remove();
+        try{
+            var r=await fetch('/api/delete',{method:'POST',body:JSON.stringify({file_id:fid,scope:scope}),headers:{'Content-Type':'application/json'}});
+            var res=await r.json();
+            if(res.success){
+                showToast(scope==='master'?'📚 Master से हटा दी गई (baaki copies safe)':'♻️ File moved to Recycle Bin');
+                refreshGridAfterEdit();
+            }
+            else showToast(res.error||'Delete failed!','error');
+        }catch(e){showToast('Delete failed','error');}
+    };
 }
 
 function setFileEditPreview(fid,col){

@@ -118,6 +118,9 @@ async def _insert_missing_into_master(docs):
     if mcol is None:
         return 0
     docs = [d for d in docs if d and d.get("_id") is not None]
+    # 🙈 master_hidden (Master-only delete): flagged copies dobara mirror nahi
+    # hoti — unhide (recycle restore) ya nayi copy index hone tak catalog se gayab.
+    docs = [d for d in docs if not d.get("master_hidden")]
     if not docs:
         return 0
     try:
@@ -1414,10 +1417,10 @@ async def _recycle_and_delete(source_col, col, flt, *, backup=False,
 async def delete_files(query, collection_type="all", deleted_by=None):
     deleted = 0
     try:
-        # Master-targeted delete = file hi delete karna (Master uska canonical
-        # deduped view hai) — sources se bhi hata do, bilkul "all" jaisa.
+        # Master-only delete = hide (user rule): file catalog (search/groups) se
+        # gayab, par Primary/Cloud/Archive ki copies mehfooz. Undo: Recycle Bin.
         if collection_type == "master":
-            collection_type = "all"
+            return await hide_matching_files(query, deleted_by=deleted_by)
 
         # Master kabhi Recycle Bin me nahi jaata (derived mirror hai): recycle
         # sirf source copies ka hota hai, Master mirror neeche prune ho jaata hai.
@@ -1453,6 +1456,66 @@ async def delete_files(query, collection_type="all", deleted_by=None):
     except Exception as e:
         logger.error(f"delete_files error: {e}")
         return deleted
+
+
+async def hide_from_master(file_id, deleted_by=None):
+    """Sirf Master catalog se hatao (hide); source copies mehfooz rehti hain.
+
+    User rule: "delete sirf Master se" = file search/groups se gayab, par
+    Primary/Cloud/Archive me har copy safe. Sync/backfill dobara mirror na
+    laaye isliye har source copy par `master_hidden` flag lagta hai.
+    Undo: Recycle Bin (source_col "master") se restore par flag hat-ta hai
+    aur mirror wapas aata hai.
+    """
+    try:
+        mcol = _master_col()
+        master_doc = await mcol.find_one({"_id": file_id}) if mcol is not None else None
+        source_doc = None
+        if master_doc is None:
+            for col in source_file_collections().values():
+                source_doc = await col.find_one({"_id": file_id})
+                if source_doc:
+                    break
+        original = master_doc or source_doc
+        if not original:
+            return False
+        group_snapshot = await groups.find_one({"members": file_id})
+        # Flag har source copy par: re-mirror rokne ke liye.
+        await propagate_file_fields(file_id, set_fields={"master_hidden": True},
+                                    skip_collections=["master"])
+        # Undo ke liye Recycle Bin entry (Master ki ek hi entry rehti hai).
+        await _move_to_recycle("master", [original], deleted_by,
+                               group_snapshot=group_snapshot)
+        if mcol is not None and master_doc is not None:
+            await mcol.delete_one({"_id": file_id})
+        return True
+    except Exception as e:
+        logger.error(f"hide_from_master error: {e}")
+        return False
+
+
+async def hide_matching_files(query, deleted_by=None):
+    """Bulk Master-only delete (hide): name/`*` se match karke har file hide karo."""
+    ids = []
+    try:
+        if query == "*":
+            flt = {}
+        else:
+            regex = _build_regex(str(query))
+            if not regex:
+                return 0
+            flt = {"file_name": regex}
+        for col in source_file_collections().values():
+            async for doc in col.find(flt, {"_id": 1}):
+                ids.append(doc["_id"])
+    except Exception as e:
+        logger.error(f"hide_matching_files lookup error: {e}")
+        return 0
+    hidden = 0
+    for fid in dict.fromkeys(ids):
+        if await hide_from_master(fid, deleted_by=deleted_by):
+            hidden += 1
+    return hidden
 
 
 async def delete_single_file(file_id, collection_type="primary", deleted_by=None):
@@ -1637,6 +1700,20 @@ async def restore_recycle_file(recycle_id):
         fid = original.get("_id")
         if fid is None:
             return {"ok": False, "error": "The stored file record is incomplete."}
+        # 🌟 Master-only delete (hide) ka undo: sources zinda hain — sirf unhide
+        # karo, mirror wapas lao, group wapas jodo.
+        if source_col == "master":
+            await propagate_file_fields(fid, unset_fields=["master_hidden"],
+                                        skip_collections=["master"])
+            restored = dict(original)
+            restored.pop("master_hidden", None)
+            await _insert_missing_into_master([restored])
+            await recycle_bin.delete_one({"_id": rid})
+            try:
+                await _restore_group_membership(item.get("group_snapshot"), original, fid)
+            except Exception as e:
+                logger.warning(f"Recycle restore group update failed: {e}")
+            return {"ok": True, "collection": "master"}
         if source_col not in FILE_COLLECTIONS:
             return {"ok": False, "error": "The original collection is no longer valid."}
 

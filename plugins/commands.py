@@ -571,33 +571,49 @@ async def stats(_, message):
 @Client.on_message(filters.command("delete") & filters.user(ADMINS))
 async def delete_file_cmd(client, message):
     if len(message.command) < 3:
-        return await message.reply("Usage: `/delete primary Avengers.mkv`")
+        return await message.reply(
+            "Usage: `/delete primary Avengers.mkv`\n"
+            "Storage: `primary`/`cloud`/`archive` (sirf us copy se), "
+            "`master` (sirf catalog se hide — copies safe), ya `all` (sab jagah se).")
     storage = message.command[1].lower()
-    if storage not in ["primary", "cloud", "archive"]:
-        return await message.reply("❌ Invalid Storage! Use: primary, cloud, archive")
+    if storage not in ["primary", "cloud", "archive", "master", "all"]:
+        return await message.reply("❌ Invalid Storage! Use: primary, cloud, archive, master, all")
 
-    msg = await message.reply("♻️ Moving matching files to Recycle Bin...")
+    msg = await message.reply("🙈 Master catalog se hata rahe hain (copies safe rahengi)..."
+                              if storage == "master" else "♻️ Moving matching files to Recycle Bin...")
     count = await delete_files(" ".join(message.command[2:]), storage,
                                deleted_by=message.from_user.id)
     _clear_web_search_cache()
-    await msg.edit(
-        f"♻️ Moved `{count}` files to Recycle Bin from `{storage}`."
-        if count else "❌ No files found match."
-    )
+    if storage == "master":
+        await msg.edit(
+            f"📚 `{count}` files Master catalog se hata di gayi (Primary/Cloud/Archive me safe). "
+            "Undo: Web → Recycle Bin → Restore."
+            if count else "❌ No files found match."
+        )
+    else:
+        await msg.edit(
+            f"♻️ Moved `{count}` files to Recycle Bin from `{storage}`."
+            if count else "❌ No files found match."
+        )
 
 
 @Client.on_message(filters.command("delete_all") & filters.user(ADMINS))
 async def delete_all_cmd(client, message):
     if len(message.command) < 2:
-        return await message.reply("Usage: `/delete_all primary`")
+        return await message.reply("Usage: `/delete_all primary` (ya `master`/`all`)")
     storage = message.command[1].lower()
-    if storage not in ["primary", "cloud", "archive", "all"]:
+    if storage not in ["primary", "cloud", "archive", "master", "all"]:
         return await message.reply("❌ Invalid Collection Target!")
 
+    is_hide = storage == "master"
     await message.reply(
-        f"⚠️ <b>DANGER ZONE WARNING!</b>\n\nYou are moving ALL documents from `{storage}` to the Recycle Bin.\nThey can be restored from Web → Recycle Bin.\nAre you absolutely sure?",
+        ("⚠️ <b>DANGER ZONE WARNING!</b>\n\nYou are hiding ALL documents from `master` "
+         "(catalog) — Primary/Cloud/Archive copies stay safe.\nUndo: Web → Recycle Bin.\nAre you absolutely sure?")
+        if is_hide else
+        (f"⚠️ <b>DANGER ZONE WARNING!</b>\n\nYou are moving ALL documents from `{storage}` to the Recycle Bin.\nThey can be restored from Web → Recycle Bin.\nAre you absolutely sure?"),
         reply_markup=ui_keyboard([[
-            ui_button("♻️ MOVE ALL TO RECYCLE BIN", callback_data=f"confirm_del#{storage}",
+            ui_button("🙈 HIDE ALL FROM MASTER" if is_hide else "♻️ MOVE ALL TO RECYCLE BIN",
+                      callback_data=f"confirm_del#{storage}",
                       style=enums.ButtonStyle.DANGER),
             ui_button("❌ ABORT", callback_data=f"close_{message.from_user.id}")
         ]])
@@ -750,13 +766,21 @@ async def confirm_del(client, query):
     await query.answer()
 
     storage = query.data.split("#")[1]
-    await query.message.edit("♻️ Moving collection blocks to Recycle Bin... Please stand by.")
+    await query.message.edit("🙈 Master catalog se hata rahe hain... Please stand by."
+                             if storage == "master"
+                             else "♻️ Moving collection blocks to Recycle Bin... Please stand by.")
     count = await delete_files("*", storage, deleted_by=query.from_user.id)
     _clear_web_search_cache()
-    await query.message.edit(
-        f"♻️ Moved `{count}` files to Recycle Bin from `{storage}`. "
-        "Restore them from Web → Recycle Bin."
-    )
+    if storage == "master":
+        await query.message.edit(
+            f"📚 `{count}` files Master catalog se hata di gayi (copies safe). "
+            "Undo: Web → Recycle Bin → Restore."
+        )
+    else:
+        await query.message.edit(
+            f"♻️ Moved `{count}` files to Recycle Bin from `{storage}`. "
+            "Restore them from Web → Recycle Bin."
+        )
 
 
 @Client.on_callback_query(filters.regex(r"^stream#"))

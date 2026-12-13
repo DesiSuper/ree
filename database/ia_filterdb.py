@@ -1009,6 +1009,11 @@ async def _search(col, raw_query: str, regex, offset: int, limit: int, lang=None
     flt, is_text = build_query_filter(raw_query, regex, lang)
     if not flt:
         return [], 0
+    # 🌟 Group tags (actors/caption) — un groups ke saare files bhi aayein.
+    tag_clause = await group_tag_or_clause(raw_query, regex)
+    if tag_clause:
+        flt = {"$or": [flt, tag_clause]}
+        is_text = False
     flt = _apply_group_filter(flt, exclude_grouped, grouped_only)
 
     col_name = col.name.lower()
@@ -1029,6 +1034,9 @@ async def _search(col, raw_query: str, regex, offset: int, limit: int, lang=None
         flt, is_text = build_query_filter("", regex, lang)
         if not flt:
             return [], 0
+        if tag_clause:
+            flt = {"$or": [flt, tag_clause]}
+            is_text = False
         flt = _apply_group_filter(flt, exclude_grouped, grouped_only)
 
     cursor = col.find(flt, FILE_PROJECTION).sort('_id', -1)
@@ -1060,6 +1068,13 @@ async def get_search_results(query, max_results, offset=0, lang=None, collection
     flt, is_text = build_query_filter(raw_query, regex, lang)
     if not flt:
         return [], "", 0, collection_type
+    # 🌟 Group tags (actors/caption) — un groups ke saare files bhi aayein
+    # (user-confirmed: tag match = poori group). OR-wrap ke saath text-score
+    # sort safe nahi, isliye is_text False.
+    tag_clause = await group_tag_or_clause(raw_query, regex)
+    if tag_clause:
+        flt = {"$or": [flt, tag_clause]}
+        is_text = False
     flt = _apply_group_filter(flt, exclude_grouped, grouped_only)
 
     results, total, actual_src = [], 0, collection_type
@@ -1833,8 +1848,56 @@ async def get_file_details(file_id):
 
 GROUP_PROJECTION = {"name": 1, "num": 1, "members": 1, "auto_keys": 1, "excluded": 1,
                     "group_type": 1, "episode_order": 1, "episode_labels": 1,
+                    "actors": 1, "caption": 1,
                     "thumb_fid": 1, "thumb_col": 1, "thumb_url": 1, "thumb_revision": 1, "updated_at": 1,
                     "scanned_at": 1}
+
+
+async def group_tag_gids(raw_query, regex=None, limit=400):
+    """🌟 Group-level tags se match karne wale group ids (str): group.caption +
+    group.actors (Actor list ke naam) + Actor list ke naam/tags ka expansion.
+    Yeh sirf NAYE tag fields dekhta hai — group-name matching purana tareeka hai.
+    Semantics (user-confirmed): tag match = us group ke SAARE files search me."""
+    raw = str(raw_query or "").strip()
+    if not raw:
+        return []
+    try:
+        if regex is None:
+            regex = _build_regex(raw)
+        if not regex:
+            return []
+        out, seen = [], set()
+
+        def _add(doc):
+            gid = str(doc.get("_id") or "")
+            if gid and gid not in seen:
+                seen.add(gid)
+                out.append(gid)
+
+        # 1) direct: group.caption / group.actors per regex
+        cur = groups.find({"$or": [{"caption": regex}, {"actors": regex}]}, {"_id": 1})
+        for d in await cur.to_list(length=limit):
+            _add(d)
+        # 2) Actor list expansion: query actor naam/tags se mile -> un naam wali groups
+        try:
+            acur = actors.find({"$or": [{"name": regex}, {"tags": regex}]}, {"name": 1})
+            names = [a.get("name") for a in await acur.to_list(length=200) if a.get("name")]
+            if names:
+                ecur = groups.find({"actors": {"$in": names}}, {"_id": 1})
+                for d in await ecur.to_list(length=limit):
+                    _add(d)
+        except Exception as exc:
+            logger.debug(f"group_tag_gids actor expansion failed: {exc}")
+        return out
+    except Exception as e:
+        logger.warning(f"group_tag_gids failed: {e}")
+        return []
+
+
+async def group_tag_or_clause(raw_query, regex=None):
+    """File-search filter me jodne wala OR-branch: tag-matched groups ke saare files."""
+    gids = await group_tag_gids(raw_query, regex)
+    return {"group_id": {"$in": gids}} if gids else None
 
 
 async def search_groups(query, limit=600):
@@ -1848,12 +1911,33 @@ async def search_groups(query, limit=600):
         strict = _strict_text_query(raw)
         docs = []
         if strict:
-            cur = groups.find({"$text": {"$search": strict}}, {**GROUP_PROJECTION, "score": {"$meta": "textScore"}})
-            cur = cur.sort([("score", {"$meta": "textScore"})]).limit(limit)
-            docs = await cur.to_list(length=limit)
+            try:
+                cur = groups.find({"$text": {"$search": strict}}, {**GROUP_PROJECTION, "score": {"$meta": "textScore"}})
+                cur = cur.sort([("score", {"$meta": "textScore"})]).limit(limit)
+                docs = await cur.to_list(length=limit)
+            except Exception as exc:
+                # text index na ho (tests/legacy) to regex chalega — fail nahi.
+                logger.warning(f"search_groups text search unavailable, using regex: {exc}")
+                docs = []
         if not docs and regex:
-            docs = await groups.find({"$or": [{"name": regex}, {"files.name": regex}]},
+            docs = await groups.find({"$or": [{"name": regex}, {"files.name": regex},
+                                             {"caption": regex}, {"actors": regex}]},
                                      GROUP_PROJECTION).limit(limit).to_list(length=limit)
+        # 🌟 Tag fields (caption/actors + Actor-list expansion) text-index me nahi
+        # hote — unhe alag se milao; fail-safe.
+        if regex:
+            try:
+                tag_ids = await group_tag_gids(raw, regex)
+                if tag_ids:
+                    extra = await groups.find({"_id": {"$in": tag_ids}},
+                                              GROUP_PROJECTION).limit(limit).to_list(length=limit)
+                    have = {d["_id"] for d in docs}
+                    for d in extra:
+                        if d["_id"] not in have:
+                            have.add(d["_id"])
+                            docs.append(d)
+            except Exception as exc:
+                logger.warning(f"search_groups tag merge failed: {exc}")
         return docs
     except Exception as e:
         logger.warning(f"search_groups failed: {e}")

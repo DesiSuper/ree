@@ -1,0 +1,145 @@
+"""Group tags (actors + caption/search-tags): group-level fields bhi searchable.
+
+User-confirmed semantics:
+- group.caption aur group.actors ke words se search hota hai, bilkul file-caption jaisa;
+- tag match = us group ke SAARE files search results me (poori group);
+- Actor list (name/tags) ka expansion: actor ka naam/tag likho, uski poori group mile;
+- editor me Actor chips (Actor list se) + Search tags/caption fields.
+"""
+import os
+import re
+import unittest
+from unittest.mock import patch
+
+for key, value in {
+    "API_ID": "1", "API_HASH": "test", "BOT_TOKEN": "1:test", "ADMINS": "1",
+    "LOG_CHANNEL": "-1001", "BIN_CHANNEL": "-1002",
+    "DATABASE_URL": "mongodb://localhost:27017", "URL": "https://example.com",
+    "UPI_ID": "test@upi", "UPI_NAME": "Test Merchant", "RECEIPT_SEND_USERNAME": "@admin",
+}.items():
+    os.environ.setdefault(key, value)
+
+from mongomock_motor import AsyncMongoMockClient
+
+from database import ia_filterdb as db_layer
+
+
+class GroupTagSearchTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.mongo = AsyncMongoMockClient()
+        store = self.mongo.test
+        self.cols = {
+            "primary": store.Primary,
+            "cloud": store.Cloud,
+            "archive": store.Archive,
+            "master": store.Master,
+        }
+        self.groups = store.QualityGroups
+        self.actors = store.Actors
+        self.patches = [
+            patch.object(db_layer, "COLLECTIONS", {**self.cols, "actors": self.actors}),
+            patch.object(db_layer, "FILE_COLLECTIONS", dict(self.cols)),
+            patch.object(db_layer, "primary", self.cols["primary"]),
+            patch.object(db_layer, "cloud", self.cols["cloud"]),
+            patch.object(db_layer, "archive", self.cols["archive"]),
+            patch.object(db_layer, "master", self.cols["master"]),
+            patch.object(db_layer, "groups", self.groups),
+            patch.object(db_layer, "actors", self.actors),
+        ]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    async def _seed(self):
+        """Do member files (naam me query word NAHI) + ek group jiske tags me word hai."""
+        for fid, name in (("f1", "Alpha 720p"), ("f2", "Alpha 1080p")):
+            await self.cols["primary"].insert_one({
+                "_id": fid, "file_name": name, "file_size": 1024,
+                "mime_type": "video/mp4", "file_type": "video",
+                "group_id": "101",
+            })
+        await self.groups.insert_one({
+            "_id": "101", "num": 101, "name": "Alpha Pack",
+            "members": ["f1", "f2"],
+            "files": [{"id": "f1", "name": "Alpha 720p"}, {"id": "f2", "name": "Alpha 1080p"}],
+            "caption": "romantic 2019 dual audio",
+            "actors": ["Rajpal Yadav"],
+            "group_type": "quality",
+        })
+
+    async def test_group_caption_words_surface_whole_group(self):
+        # File-caption jaisa: group.caption ke shabd se search -> poori group.
+        await self._seed()
+        with patch.object(db_layer, "build_query_filter",
+                          lambda raw, regex, lang=None: ({"file_name": regex}, False)):
+            docs, _, _, _ = await db_layer.get_search_results(
+                "romantic", 10, collection_type="primary")
+        self.assertEqual({d["_id"] for d in docs}, {"f1", "f2"})
+
+    async def test_group_actor_chips_match_by_name(self):
+        # Group.actors = Actor list ke naam — partial naam bhi match.
+        await self._seed()
+        with patch.object(db_layer, "build_query_filter",
+                          lambda raw, regex, lang=None: ({"file_name": regex}, False)):
+            docs, _, _, _ = await db_layer.get_search_results(
+                "rajpal", 10, collection_type="primary")
+        self.assertEqual({d["_id"] for d in docs}, {"f1", "f2"})
+
+    async def test_actor_list_expansion_surfaces_group(self):
+        # Actor list ka naam/tag likho (jo group.caption/actors me NAHI) ->
+        # expansion se us actor ki poori group mile.
+        await self._seed()
+        await self.actors.insert_one({"name": "Rajpal Yadav", "tags": ["comedy", "90s"]})
+        with patch.object(db_layer, "build_query_filter",
+                          lambda raw, regex, lang=None: ({"file_name": regex}, False)):
+            docs, _, _, _ = await db_layer.get_search_results(
+                "comedy", 10, collection_type="primary")
+        self.assertEqual({d["_id"] for d in docs}, {"f1", "f2"})
+
+    async def test_no_tag_match_keeps_plain_file_search(self):
+        await self._seed()
+        with patch.object(db_layer, "build_query_filter",
+                          lambda raw, regex, lang=None: ({"file_name": regex}, False)):
+            docs, _, _, _ = await db_layer.get_search_results(
+                "nomatchword", 10, collection_type="primary")
+        self.assertEqual(list(docs), [])
+
+    async def test_search_groups_includes_tag_matches(self):
+        # Group-card lookup (All view) bhi tags se — card bhi aaye.
+        await self._seed()
+        docs = await db_layer.search_groups("romantic")
+        self.assertIsNotNone(docs)
+        self.assertEqual({d["_id"] for d in docs}, {"101"})
+        docs = await db_layer.search_groups("rajpal")
+        self.assertEqual({d["_id"] for d in docs}, {"101"})
+
+    async def test_group_tag_gids_shape(self):
+        await self._seed()
+        gids = await db_layer.group_tag_gids("romantic")
+        self.assertEqual(gids, ["101"])
+        clause = await db_layer.group_tag_or_clause("romantic")
+        self.assertEqual(clause, {"group_id": {"$in": ["101"]}})
+        self.assertIsNone(await db_layer.group_tag_or_clause("kuchbhinahi999"))
+
+
+class GroupTagUiLockTests(unittest.TestCase):
+    """Editor fields + suggest API — string locks (UI regressions rokne ke liye)."""
+
+    def test_editor_has_actor_chips_and_caption_fields(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "web", "dashboard_routes.py"), encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn("gmActorInput", src)
+        self.assertIn("gmChipsHtml", src)
+        self.assertIn("gmActorSuggestRun", src)
+        self.assertIn("SEARCH TAGS / CAPTION", src)
+        self.assertIn("upd.actors=GM.actors.slice()", src)
+
+    def test_search_api_persists_tags_and_suggests_actors(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "web", "search_api.py"), encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn("/api/actor_suggest", src)
+        self.assertIn("_clean_group_tags", src)
+        self.assertIn('"actors": clean_actors or []', src)
+        self.assertIn('upd["actors"] = clean_actors', src)

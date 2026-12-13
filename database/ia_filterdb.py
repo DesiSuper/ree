@@ -529,6 +529,10 @@ async def apply_media_meta_update(col, file_id, media, current_type=None, probed
         {"_id": file_id},
         {"$set": set_payload, "$unset": {"meta.err": ""}},
     )
+    # 🌟 Meta/duration/file_type bhi file ka hissa hai: repair ka fresh/probed
+    # data (ground truth) SARI copies par force apply hota hai.
+    await propagate_file_fields(file_id, set_fields=set_payload,
+                                unset_fields=["meta.err"], skip_collections=[col])
     return meta
 
 
@@ -786,6 +790,42 @@ async def master_needs_backfill():
         return False
 
 
+async def propagate_file_fields(file_id, set_fields=None, unset_fields=None,
+                                guard=None, skip_collections=()):
+    """Ek file ke changed fields uski SARI copies (Primary/Cloud/Archive/Master) par.
+
+    Ek file ka thumbnail/caption/meta jahan bhi index ho — sab jagah SAME rehna
+    chahiye, isliye ek copy par hua badlav har collection ki copy me apply hota hai.
+
+    • `guard`: optional extra filter jo HAR copy par lagta hai — jaise auto-fill
+      admin ke permanent thumb ko kabhi overwrite na kare.
+    • `skip_collections`: copies jo caller ne khud update ki hain (collection key,
+      collection name ya collection object — sab chalte hain).
+    • Ek copy fail ho to sirf warning — main write kabhi block nahi hota.
+    """
+    upd = {}
+    clean_set = {k: v for k, v in (set_fields or {}).items()}
+    if clean_set:
+        upd["$set"] = clean_set
+    if unset_fields:
+        upd["$unset"] = {k: "" for k in unset_fields}
+    if not upd:
+        return
+    skip_items = tuple(skip_collections)
+    skip = {str(name).lower() for name in skip_items}
+    for cname, col in FILE_COLLECTIONS.items():
+        if (cname in skip or str(col.name).lower() in skip
+                or any(item is col for item in skip_items)):
+            continue
+        flt = {"_id": file_id}
+        if guard:
+            flt.update(guard)
+        try:
+            await col.update_one(flt, upd)
+        except Exception:
+            logger.warning("File field propagate failed (%s)", cname, exc_info=True)
+
+
 async def propagate_file_edit(file_id, *, name=None, caption=None,
                               quality=None, clear_quality=False):
     """Ek file ki rename/caption/quality edit ko uski SARI copies par le jao.
@@ -802,16 +842,11 @@ async def propagate_file_edit(file_id, *, name=None, caption=None,
         set_fields["caption"] = caption
     if quality:
         set_fields["quality_override"] = quality
-    upd = {"$set": set_fields} if set_fields else {}
-    if clear_quality:
-        upd.setdefault("$unset", {})["quality_override"] = ""
-    if not upd:
-        return
-    for cname, col in FILE_COLLECTIONS.items():
-        try:
-            await col.update_one({"_id": file_id}, upd)
-        except Exception:
-            logger.warning("File edit propagate failed (%s)", cname, exc_info=True)
+    await propagate_file_fields(
+        file_id,
+        set_fields=set_fields or None,
+        unset_fields=["quality_override"] if clear_quality else None,
+    )
 
 # ─────────────────────────────────────────────────────────
 # 🔍 REGEX BUILDER WITH SHORT-QUERY SHIELD

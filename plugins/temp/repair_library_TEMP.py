@@ -17,7 +17,7 @@ from keyboards import ui_button, ui_keyboard
 
 from database.ia_filterdb import (
     FILE_COLLECTIONS, META_SCHEMA_VERSION, apply_media_meta_update, groups,
-    build_meta_migration_query, msg_media,
+    build_meta_migration_query, msg_media, propagate_file_fields,
 )
 from info import ADMINS, BIN_CHANNEL, LOG_CHANNEL, MEDIA_STORAGE_CHANNEL
 from media_probe import probe_telegram_file, should_probe_media
@@ -121,8 +121,23 @@ async def _update_thumb(collection, doc, value, run):
         {"$and": [{"_id": doc["_id"], "thumb_url": observed_thumb}, THUMB_QUERY]},
         {"$set": {**value, "thumb_revision": revision}})
     if result.modified_count:
+        # 🌟 Thumb file ka hissa hai — same file ka naya thumb SARI copies ke
+        # khali slots me bhar do. Asli thumb mile to NO_THUMB wali stale copies
+        # bhi sahi ho jayen; NO_THUMB kabhi kisi bhare hue thumb ko mitata nahi.
+        empty_slots = [{"thumb_url": {"$exists": False}}, {"thumb_url": ""},
+                       {"thumb_url": None}]
+        if str(value.get("thumb_url", "")).startswith("TG_ID:"):
+            empty_slots.append({"thumb_url": "NO_THUMB"})
+        await propagate_file_fields(
+            doc["_id"],
+            set_fields={**value, "thumb_revision": revision},
+            guard={"$or": empty_slots},
+            skip_collections=[collection],
+        )
         try:
-            await groups.update_many({"thumb_fid": doc["_id"], "thumb_col": collection.name.lower()},
+            # Cover revision har us group ko bump karo jo ye file dikha raha ho
+            # — thumb_col koi bhi collection ho.
+            await groups.update_many({"thumb_fid": doc["_id"]},
                                      {"$set": {"thumb_revision": revision}})
         except Exception:
             run.errors += 1
@@ -130,7 +145,8 @@ async def _update_thumb(collection, doc, value, run):
             logger.warning("Thumbnail saved but group cover revision failed for %s; refresh group cover manually",
                            doc["_id"], exc_info=True)
         finally:
-            thumb_cache.pop(f"{collection.name.lower()}:{doc['_id']}", None)
+            for _cname in FILE_COLLECTIONS:
+                thumb_cache.pop(f"{_cname}:{doc['_id']}", None)
             _invalidate_search_caches()
     return result
 

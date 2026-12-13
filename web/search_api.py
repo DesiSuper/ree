@@ -26,7 +26,7 @@ from utils import temp, get_size, is_premium, get_duration_str
 from stream_security import sign_params, STREAM_TTL, verify
 from info import BIN_CHANNEL, ADMINS, BOT_TOKEN, MAX_WEB_RESULTS, MAX_THUMB_CACHE, IS_PREMIUM, MEDIA_STORAGE_CHANNEL
 # यहाँ db_stats के लिए 'db as filter_db' ऐड किया गया है
-from database.ia_filterdb import COLLECTIONS, FILE_COLLECTIONS, groups, group_seq, group_search_cursors, get_files_by_ids, find_phrase_files, search_groups, get_groups_by_ids, get_search_results, get_recent_files, db as filter_db, delete_single_file, build_media_meta, doc_resolution_text, msg_media, FILE_PROJECTION, FILE_PROJECTION_SCORED, GROUP_PROJECTION, _build_regex, _strict_text_query, build_query_filter, build_actor_search_filter, unpack_new_file_id, propagate_file_edit
+from database.ia_filterdb import COLLECTIONS, FILE_COLLECTIONS, groups, group_seq, group_search_cursors, get_files_by_ids, find_phrase_files, search_groups, get_groups_by_ids, get_search_results, get_recent_files, db as filter_db, delete_single_file, build_media_meta, doc_resolution_text, msg_media, FILE_PROJECTION, FILE_PROJECTION_SCORED, GROUP_PROJECTION, _build_regex, _strict_text_query, build_query_filter, build_actor_search_filter, unpack_new_file_id, propagate_file_edit, propagate_file_fields
 from web.utils.custom_dl import TGCustomYield
 from web.utils.media_info import get_media_info, prime_media_info
 from media_probe import probe_telegram_file, should_probe_media
@@ -191,6 +191,14 @@ async def _get_or_fetch_thumb(fid, col_name="primary", is_retry=False, version="
                                 {"_id": fid, "thumb_url": observed_thumb, "is_thumb_permanent": {"$ne": True}},
                                 {"$set": {"thumb_url": f"TG_ID:{saved_thumb_id}"}}
                             )
+                            # 🌟 Same file, same poster: extracted thumb SARI copies
+                            # par fill ho — admin ke permanent posters safe rahenge.
+                            await propagate_file_fields(
+                                fid,
+                                set_fields={"thumb_url": f"TG_ID:{saved_thumb_id}"},
+                                guard={"is_thumb_permanent": {"$ne": True}},
+                                skip_collections=[col_name],
+                            )
                             return img_bytes
                     else:
                         thumb_cache[cache_key] = "NO_THUMB"
@@ -266,6 +274,17 @@ async def _backfill_media_meta(col, fid, existing, msg):
         # the probe was running. Never overwrite a changed snapshot.
         observed_meta = existing.get("meta", {"$exists": False})
         saved = await col.update_one({"_id": fid, "meta": observed_meta}, {"$set": set_payload})
+        if saved.matched_count:
+            # 🌟 Meta bhi file ka hissa hai — same file, same meta. Probe
+            # (ground truth) safal raha to force; warna sirf missing copies.
+            if "meta.v" in set_payload:
+                await propagate_file_fields(fid, set_fields=set_payload, skip_collections=[col])
+            else:
+                await propagate_file_fields(
+                    fid, set_fields=set_payload,
+                    guard={"$or": [{"meta.w": {"$exists": False}}, {"meta.w": 0}]},
+                    skip_collections=[col],
+                )
         if saved.matched_count and pdur > 0:
             # Duration backfill runs before the probe; accept that value or the
             # original snapshot, but not a concurrent writer's newer value.
@@ -277,7 +296,10 @@ async def _backfill_media_meta(col, fid, existing, msg):
             allowed = [observed]
             if not observed and media_duration > 0:
                 allowed.append(media_duration)
-            await col.update_one({"_id": fid, "duration": {"$in": allowed}}, {"$set": {"duration": pdur}})
+            dur_saved = await col.update_one({"_id": fid, "duration": {"$in": allowed}}, {"$set": {"duration": pdur}})
+            if dur_saved.matched_count:
+                # 🌟 Probed duration ground truth hai — SARI copies par force.
+                await propagate_file_fields(fid, set_fields={"duration": pdur}, skip_collections=[col])
     except Exception as e:
         logger.debug(f"Media meta backfill skipped for {fid}: {e}")
 
@@ -298,7 +320,15 @@ async def _backfill_duration(col, fid, existing, msg):
         duration = int(getattr(media, "duration", 0) or 0)
         if duration > 0:
             observed = (existing or {}).get("duration", {"$exists": False})
-            await col.update_one({"_id": fid, "duration": observed}, {"$set": {"duration": duration}})
+            saved = await col.update_one({"_id": fid, "duration": observed}, {"$set": {"duration": duration}})
+            if saved.matched_count:
+                # 🌟 Duration file ka hissa hai — missing copies par bhar do
+                # (jo copy pehle se koi duration rakhti ho use chhedo mat).
+                await propagate_file_fields(
+                    fid, set_fields={"duration": duration},
+                    guard={"$or": [{"duration": {"$exists": False}}, {"duration": 0}, {"duration": None}]},
+                    skip_collections=[col],
+                )
     except Exception as e:
         logger.debug(f"Duration backfill skipped for {fid}: {e}")
 
@@ -3318,16 +3348,29 @@ async def api_upload_thumb(req):
         if not result.matched_count:
             return web.json_response({"error": "File not found in database."}, status=404, dumps=fast_json)
 
+        # 🌟 Ek file ka poster — jahan bhi copy ho, sab jagah SAME. Uploaded
+        # thumb file ki SARI copies (Primary/Cloud/Archive/Master) par apply.
+        await propagate_file_fields(
+            file_id_field,
+            set_fields={"thumb_url": db_save_value, "thumb_revision": revision,
+                        "thumb_source": "web", "is_thumb_permanent": True},
+            skip_collections=[collection_field],
+        )
+
         # Group covers that point at this member have their own versioned URL.
         # Invalidate cached search data even if updating the group metadata fails.
         try:
-            await groups.update_many({"thumb_fid": file_id_field, "thumb_col": collection_field},
+            # Cover revision har us group ko bump karo jo ye file dikha raha ho
+            # — thumb_col koi bhi collection ho.
+            await groups.update_many({"thumb_fid": file_id_field},
                                      {"$set": {"thumb_revision": revision}})
         except Exception as exc:
             logger.error(f"Thumbnail saved, but group cover revision failed: {exc}")
             return web.json_response({"partial": True, "error": "Could not refresh the selected group cover. Edit the group to retry."}, status=500, dumps=fast_json)
         finally:
             thumb_cache.pop(cache_k, None)
+            for _copy_col in FILE_COLLECTIONS:
+                thumb_cache.pop(f"{_copy_col}:{file_id_field}", None)
             _invalidate_search_caches()
 
         return web.json_response({"success": True, "thumb_revision": revision}, dumps=fast_json)

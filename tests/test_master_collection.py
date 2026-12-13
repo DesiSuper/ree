@@ -7,7 +7,8 @@ User rules under test:
 - groups build from Master; default bot search comes from Master;
 - deleting the last source copy removes the stale Master mirror;
 - deleting from Master removes the file everywhere (recycle per source copy);
-- restoring a file re-creates its Master mirror.
+- restoring a file re-creates its Master mirror;
+- per-file changes (thumbnail, caption, meta) apply to ALL collection copies.
 """
 import os
 import unittest
@@ -267,3 +268,116 @@ class SearchModeCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Archive", labels)
         self.assertIn("All", labels)
         self.assertIn("Master", text)
+
+class FileFieldSyncTests(unittest.IsolatedAsyncioTestCase):
+    """Ek file ka thumbnail/caption/meta jahan bhi copy ho — sab jagah SAME.
+
+    User rule: file ki koi bhi field (thumb, caption, meta) badlo to badlav
+    SARI collections (Primary/Cloud/Archive/Master) par apply hona chahiye.
+    """
+
+    async def asyncSetUp(self):
+        self.mongo = AsyncMongoMockClient()
+        store = self.mongo.test
+        self.cols = {
+            "primary": store.Primary,
+            "cloud": store.Cloud,
+            "archive": store.Archive,
+            "master": store.Master,
+        }
+        self.groups = store.QualityGroups
+        self.patches = [
+            patch.object(db_layer, "FILE_COLLECTIONS", dict(self.cols)),
+            patch.object(db_layer, "groups", self.groups),
+        ]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    async def test_propagate_file_fields_force_guard_and_skip(self):
+        for key in self.cols:
+            await self.cols[key].insert_one({"_id": "f1", "file_name": "A"})
+
+        # Force (admin upload jaisa): har copy par lagta hai; skip wali copy chhoot-ti hai.
+        await db_layer.propagate_file_fields(
+            "f1",
+            set_fields={"thumb_url": "TG_ID:new", "thumb_revision": "r1",
+                        "is_thumb_permanent": True},
+            skip_collections=["primary"],
+        )
+        primary = await self.cols["primary"].find_one({"_id": "f1"})
+        self.assertNotIn("thumb_url", primary)
+        for key in ("cloud", "archive", "master"):
+            doc = await self.cols[key].find_one({"_id": "f1"})
+            self.assertEqual(doc.get("thumb_url"), "TG_ID:new", key)
+            self.assertEqual(doc.get("thumb_revision"), "r1", key)
+            self.assertIs(doc.get("is_thumb_permanent"), True, key)
+
+        # Guard (auto-fill jaisa): permanent thumbs chhoote hain, khali slots bharte hain.
+        await self.cols["archive"].update_one({"_id": "f1"}, {"$set": {"thumb_url": ""}, "$unset": {"is_thumb_permanent": ""}})
+        await db_layer.propagate_file_fields(
+            "f1", set_fields={"thumb_url": "TG_ID:auto"},
+            guard={"is_thumb_permanent": {"$ne": True}},
+        )
+        self.assertEqual((await self.cols["cloud"].find_one({"_id": "f1"}))["thumb_url"], "TG_ID:new")
+        self.assertEqual((await self.cols["master"].find_one({"_id": "f1"}))["thumb_url"], "TG_ID:new")
+        self.assertEqual((await self.cols["archive"].find_one({"_id": "f1"}))["thumb_url"], "TG_ID:auto")
+        self.assertEqual((await self.cols["primary"].find_one({"_id": "f1"}))["thumb_url"], "TG_ID:auto")
+
+        # Unset bhi propagate hota hai (quality_override clear jaisa).
+        await self.cols["cloud"].update_one({"_id": "f1"}, {"$set": {"quality_override": "4K"}})
+        await db_layer.propagate_file_fields("f1", unset_fields=["quality_override"])
+        self.assertNotIn("quality_override", (await self.cols["cloud"].find_one({"_id": "f1"})))
+
+    async def test_apply_media_meta_update_propagates_to_copies(self):
+        for key in self.cols:
+            await self.cols[key].insert_one(
+                {"_id": "f1", "file_type": "document", "duration": 12,
+                 "meta": {"err": "bad", "v": 1, "w": 0, "h": 0, "mime": ""}})
+        media = SimpleNamespace(width=1920, height=1080, mime_type="video/mp4", duration=125)
+        with patch.object(db_layer, "media_true_type", return_value="video"):
+            await db_layer.apply_media_meta_update(self.cols["primary"], "f1", media,
+                                                   current_type="document")
+        for key, col in self.cols.items():
+            doc = await col.find_one({"_id": "f1"})
+            self.assertEqual(doc["meta"]["w"], 1920, key)
+            self.assertEqual(doc["meta"]["h"], 1080, key)
+            self.assertEqual(doc["meta"]["mime"], "video/mp4", key)
+            self.assertNotIn("err", doc["meta"], key)
+            self.assertEqual(doc["duration"], 125, key)
+            self.assertEqual(doc["file_type"], "video", key)
+
+    async def test_repair_update_thumb_fills_all_copies_and_any_group_cover(self):
+        from plugins.temp import repair_library_TEMP as repair
+        for key in ("primary", "cloud", "master"):
+            await self.cols[key].insert_one({"_id": "f1", "file_name": "A", "file_ref": "ref-f1"})
+        await self.cols["archive"].insert_one({"_id": "f1", "thumb_url": "NO_THUMB"})
+        await self.groups.insert_one({"_id": "g1", "members": ["f1"],
+                                      "thumb_fid": "f1", "thumb_col": "archive"})
+        run = SimpleNamespace(errors=0, group_errors=0)
+        with patch.object(repair, "groups", self.groups), \
+             patch.object(repair, "FILE_COLLECTIONS", dict(self.cols)):
+            result = await repair._update_thumb(
+                self.cols["primary"], {"_id": "f1"},
+                {"thumb_url": "TG_ID:fresh", "is_thumb_permanent": True}, run)
+        self.assertTrue(result.modified_count)
+        for key in ("primary", "cloud", "master"):
+            doc = await self.cols[key].find_one({"_id": "f1"})
+            self.assertEqual(doc.get("thumb_url"), "TG_ID:fresh", key)
+            self.assertIs(doc.get("is_thumb_permanent"), True, key)
+            self.assertIn("thumb_revision", doc, key)
+        # Asli thumb mile to stale NO_THUMB copy bhi sahi hoti hai.
+        archive = await self.cols["archive"].find_one({"_id": "f1"})
+        self.assertEqual(archive["thumb_url"], "TG_ID:fresh")
+        # Group cover revision bina thumb_col ke bhi bump hota hai.
+        group = await self.groups.find_one({"_id": "g1"})
+        self.assertEqual(group["thumb_revision"],
+                         (await self.cols["primary"].find_one({"_id": "f1"}))["thumb_revision"])
+
+        # NO_THUMB value kabhi kisi bhare hue thumb ko mitata nahi.
+        await self.cols["primary"].update_one({"_id": "f1"}, {"$unset": {"thumb_url": "", "is_thumb_permanent": ""}})
+        result = await repair._update_thumb(
+            self.cols["primary"], {"_id": "f1"}, {"thumb_url": "NO_THUMB"}, run)
+        self.assertTrue(result.modified_count)
+        self.assertEqual((await self.cols["primary"].find_one({"_id": "f1"}))["thumb_url"], "NO_THUMB")
+        self.assertEqual((await self.cols["cloud"].find_one({"_id": "f1"}))["thumb_url"], "TG_ID:fresh")

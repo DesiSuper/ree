@@ -129,6 +129,34 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('v=' + data['thumb_revision'], api._build_results_list([file_doc], 'tg')[0]['tg_thumb'])
         self.assertNotEqual(revisions[0], revisions[1])
 
+    async def test_upload_thumb_syncs_every_collection_copy_and_any_group_cover(self):
+        # File ki ek hi poster sab jagah SAME: upload ek copy par ho, apply SARI
+        # copies (yahan Master samet) par ho — aur group cover revision bhi
+        # tab bhi bump ho jab thumb_col upload wali collection na ho.
+        store_cols = dict(self.cols)
+        master = self.mongo["editor_test"]["Master"]
+        store_cols["master"] = master
+        for col in store_cols.values():
+            await col.insert_one({'_id': 'f1', 'file_name': 'Film'})
+        await self.groups.insert_one({'_id': '5', 'members': ['f1'], 'thumb_fid': 'f1', 'thumb_col': 'master'})
+        fd = FormData()
+        fd.add_field('file_id', 'f1')
+        fd.add_field('collection', 'primary')
+        fd.add_field('image', b'jpeg', filename='poster.jpg', content_type='image/jpeg')
+        with patch.object(api, 'FILE_COLLECTIONS', store_cols), \
+                patch.object(db, 'FILE_COLLECTIONS', store_cols):
+            response = await self.client.post('/api/upload_thumb', data=fd)
+        self.assertEqual(response.status, 200)
+        revision = (await response.json())['thumb_revision']
+        for key, col in store_cols.items():
+            doc = await col.find_one({'_id': 'f1'})
+            self.assertEqual(doc.get('thumb_url'), 'TG_ID:same-photo', key)
+            self.assertEqual(doc.get('thumb_revision'), revision, key)
+            self.assertIs(doc.get('is_thumb_permanent'), True, key)
+            self.assertEqual(doc.get('thumb_source'), 'web', key)
+        group = await self.groups.find_one({'_id': '5'})
+        self.assertEqual(group['thumb_revision'], revision)
+
     async def test_thumbnail_partial_failure_is_reported_and_cache_invalidated(self):
         await self.cols['primary'].insert_one({'_id': 'f1', 'file_name': 'Film', 'thumb_url': 'TG_ID:old'})
         api._GH_CACHE['stale'] = (9999999999, ['old'])

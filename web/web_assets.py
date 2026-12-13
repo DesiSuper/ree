@@ -235,6 +235,18 @@ CSS = """
 .show-group-btn{display:none;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:3;padding:8px 14px;border-radius:10px;border:0;background:#7c3aed;color:#fff;font-size:12px;font-weight:700;cursor:pointer;box-shadow:0 6px 18px rgba(0,0,0,.45);white-space:nowrap}
 .file-card.group-peek .show-group-btn{display:block}
 .file-card.admin-active .show-group-btn{display:block;top:34%}
+.sgm-title{font-size:17px;font-weight:800;margin:2px 0 8px;letter-spacing:.2px}
+.sgm-meta{display:flex;gap:8px;align-items:center;margin:0 0 12px;flex-wrap:wrap}
+.sgm-gid{background:#3b0764;color:#d8b4fe;border:1px solid #a855f7;border-radius:20px;padding:3px 10px;font-size:10px;font-weight:800;letter-spacing:.5px}
+.sgm-count{background:rgba(168,85,247,.18);color:#c4b5fd;border:1px solid rgba(168,85,247,.4);border-radius:20px;padding:3px 10px;font-size:10px;font-weight:800;letter-spacing:.5px}
+.sgm-list{display:flex;flex-direction:column;gap:10px}
+.sgm-item{border:1px solid var(--border,rgba(255,255,255,.1));border-radius:14px;overflow:hidden;background:rgba(255,255,255,.03)}
+.sgm-item .file-card{border:0;border-radius:0;box-shadow:none;margin:0}
+.sgm-actions{display:flex;gap:8px;padding:8px 10px;border-top:1px solid rgba(255,255,255,.07)}
+.sgm-actions a{flex:1;text-align:center;padding:9px 10px;border-radius:10px;font-size:12px;font-weight:700;text-decoration:none;cursor:pointer;font-family:inherit}
+.sgm-watch{background:#2563eb;color:#fff}
+.sgm-dl{background:rgba(255,255,255,.12);color:var(--text,#e5e7eb)}
+.sgm-close{width:100%;padding:11px;border-radius:12px;border:1px solid var(--border,rgba(255,255,255,.2));background:transparent;color:var(--text,#e5e7eb);cursor:pointer;font-size:13px;font-weight:700;font-family:inherit;margin-top:12px}
 
 .fc-body{padding:10px 11px 12px;flex:1;display:flex;flex-direction:column;justify-content:center}
 .fc-name{color:var(--text);font-family:inherit;font-size:12.5px;font-weight:600;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;cursor:pointer;transition:color .18s;text-decoration:none;text-align:left;border:0;padding:0;background:none;width:fit-content;max-width:100%}
@@ -400,61 +412,66 @@ function posterTap(card,e){
     document.querySelectorAll('.file-card.group-peek').forEach(function(c){c.classList.remove('group-peek');});
     if(!was)card.classList.add('group-peek');
 }
-function sgRow(it){
-    var row=document.createElement('div');
-    row.style.cssText='display:flex;gap:10px;align-items:center;padding:8px;border:1px solid rgba(255,255,255,.1);border-radius:10px;margin:6px 0';
-    var img=document.createElement('img');
-    img.loading='lazy';img.style.cssText='width:56px;height:40px;object-fit:cover;border-radius:6px;background:#1f2937';
-    img.src='/api/thumb?file_id='+encodeURIComponent(it.file_id||'')+'&col=master';
-    img.addEventListener('error',function(){img.style.visibility='hidden';});
-    row.appendChild(img);
-    var info=document.createElement('div');info.style.cssText='flex:1;min-width:0';
-    var nm=document.createElement('div');nm.style.cssText='font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
-    nm.textContent=it.name||'Untitled';info.appendChild(nm);
-    var meta=document.createElement('div');meta.style.cssText='font-size:10px;opacity:.65';
-    meta.textContent=[it.label,it.duration,it.size].filter(Boolean).join(' · ');info.appendChild(meta);
-    row.appendChild(info);
-    var fid=encodeURIComponent(it.file_id||'');
-    var watch=document.createElement('a');
-    watch.href='/setup_stream?file_id='+fid+'&mode=watch';watch.target='_blank';
-    watch.style.cssText='padding:6px 10px;border-radius:8px;background:#2563eb;color:#fff;font-size:11px;font-weight:700;text-decoration:none;white-space:nowrap';
-    watch.textContent='Watch';row.appendChild(watch);
-    var dl=document.createElement('a');
-    dl.href='/setup_stream?file_id='+fid+'&mode=download';
-    dl.style.cssText='padding:6px 10px;border-radius:8px;background:rgba(255,255,255,.12);color:#e5e7eb;font-size:11px;font-weight:700;text-decoration:none;white-space:nowrap';
-    dl.textContent='Download';row.appendChild(dl);
-    return row;
+function sgWatch(fid){
+    window.open('/setup_stream?file_id='+encodeURIComponent(fid||'')+'&mode=watch','_blank','noopener');
+}
+function sgRow(it,epLabel,group){
+    // Group-nam click jaisa UI: wahi nested file-card (renderMediaFile) + actions.
+    var mode=(typeof pMode!=='undefined'&&pMode)?pMode:'tg';
+    var raw=String(it.file_id||'');
+    var f={
+        file_id:raw,
+        name:it.name||'Untitled',
+        size:it.size||'',
+        duration:it.duration||'',
+        res:it.label||'',
+        tg_thumb:'/api/thumb?file_id='+encodeURIComponent(raw)+'&col=master',
+        raw_collection:'master',
+        gid:(group&&group.id)||'',
+        group_type:(group&&group.type)||'',
+        episode_label:epLabel||''
+    };
+    var card=(typeof renderMediaFile==='function')
+        ? renderMediaFile(f,mode,{nested:true,play:"sgWatch('"+raw.replace(/'/g,'')+"')"})
+        : '<div style="padding:12px;font-size:13px;font-weight:600">'+String(f.name)+'</div>';
+    var fid=encodeURIComponent(raw);
+    return '<div class="sgm-item">'+card+'<div class="sgm-actions">'+
+        '<a class="sgm-watch" href="/setup_stream?file_id='+fid+'&mode=watch" target="_blank" rel="noopener">&#9654; Watch</a>'+
+        '<a class="sgm-dl" href="/setup_stream?file_id='+fid+'&mode=download">&#11015; Download</a>'+
+        '</div></div>';
 }
 function showGroupModal(fid){
     var old=document.getElementById('showGroupModal');if(old)old.remove();
     var wrap=document.createElement('div');wrap.id='showGroupModal';
-    wrap.style.cssText='position:fixed;inset:0;z-index:230;display:flex;align-items:center;justify-content:center;background:rgba(5,8,18,.66)';
+    wrap.style.cssText='position:fixed;inset:0;z-index:230;display:flex;align-items:center;justify-content:center;background:rgba(5,8,18,.66);backdrop-filter:blur(3px);padding:14px';
     var box=document.createElement('div');
-    box.style.cssText='width:min(92vw,460px);max-height:86vh;overflow:auto;background:#111827;border:1px solid rgba(255,255,255,.15);border-radius:16px;padding:18px;color:#e5e7eb;font-family:inherit';
+    box.style.cssText='width:min(94vw,520px);max-height:88vh;overflow:auto;background:var(--card,#111827);border:1px solid var(--border,rgba(255,255,255,.15));border-radius:18px;padding:16px;color:var(--text,#e5e7eb);font-family:inherit';
     wrap.appendChild(box);document.body.appendChild(wrap);
     wrap.addEventListener('click',function(e){if(e.target===wrap)wrap.remove();});
-    var title=document.createElement('div');title.style.cssText='font-size:15px;font-weight:700;margin:0 0 4px';
-    title.textContent='Group files';box.appendChild(title);
-    var list=document.createElement('div');list.style.margin='10px 0';list.textContent='Loading...';box.appendChild(list);
-    var close=document.createElement('button');
-    close.style.cssText='width:100%;padding:10px;border-radius:10px;border:1px solid rgba(255,255,255,.2);background:transparent;color:#e5e7eb;cursor:pointer;font-size:13px;font-weight:600';
-    close.textContent='Close';close.addEventListener('click',function(){wrap.remove();});box.appendChild(close);
+    var title=document.createElement('div');title.className='sgm-title';title.textContent='Group files';box.appendChild(title);
+    var meta=document.createElement('div');meta.className='sgm-meta';
+    meta.innerHTML='<span class="sgm-gid"></span><span class="sgm-count"></span>';box.appendChild(meta);
+    var list=document.createElement('div');list.className='sgm-list';list.textContent='Loading...';box.appendChild(list);
+    var close=document.createElement('button');close.className='sgm-close';close.textContent='Close';
+    close.addEventListener('click',function(){wrap.remove();});box.appendChild(close);
     fetch('/api/file/switches?file_id='+encodeURIComponent(fid||'')).then(function(r){return r.json();}).then(function(d){
         list.textContent='';
         if(!d||!d.group){list.textContent='No group found for this file.';return;}
-        title.textContent='Group '+String(d.group.name||d.group.num||'')+' ('+String(d.group.count||0)+' files)';
+        var g=d.group,isSeries=(g.type==='series')||!!(d.episodes&&d.episodes.length);
+        title.textContent='Group '+String(g.name||g.num||'');
+        meta.querySelector('.sgm-gid').textContent='GROUP #'+String(g.num||g.id||'');
+        var n=isSeries?(g.episode_count||(d.episodes||[]).length):(g.count||((d.items||[]).length));
+        meta.querySelector('.sgm-count').textContent=String(n)+(isSeries?' EPISODES':' QUALITY');
+        var rows=[];
         if(d.episodes&&d.episodes.length){
             d.episodes.forEach(function(ep){
-                var head=document.createElement('div');
-                head.style.cssText='margin:10px 0 4px;font-size:12px;font-weight:700;color:#c4b5fd';
-                head.textContent=ep.label||ep.custom||'Episode';
-                list.appendChild(head);
-                (ep.items||[]).forEach(function(it){list.appendChild(sgRow(it));});
+                (ep.items||[]).forEach(function(it){rows.push(sgRow(it,ep.label||ep.custom||'',g));});
             });
         }else{
-            (d.items||[]).forEach(function(it){list.appendChild(sgRow(it));});
+            (d.items||[]).forEach(function(it){rows.push(sgRow(it,'',g));});
         }
-        if(!list.children.length)list.textContent='No group files found.';
+        if(!rows.length){list.textContent='No group files found.';return;}
+        list.innerHTML=rows.join('');
     }).catch(function(){list.textContent='Could not load group. Please try again.';});
 }
 document.addEventListener('click',function(){

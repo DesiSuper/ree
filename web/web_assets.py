@@ -495,23 +495,32 @@ function sgRow(it,epLabel,group){
         '</div></div>';
 }
 function toggleShowGroup(btn,fid){
-    // Show Group = usi file ke niche grid me ASLI group card khulta hai —
-    // bilkul wahi jo group naam click karne par khulta hai (koi box/modal nahi).
+    // Show Group = usi card ki jagah ASLI group card khulta hai (card hat ke);
+    // naam click se band karo to file card wapas aa jata hai.
     var card=btn&&btn.closest?btn.closest('.file-card'):null;
     if(!card||!card.parentNode)return;
+    if(card.closest('.grp-card'))return;   // wo file to group ke andar hi hai — kuch nahi karna
     var next=card.nextElementSibling;
     if(next&&next.classList&&next.classList.contains('sg-inline')){
-        next.remove();btn.classList.remove('sg-on');return;   // dobara click = band
+        next.remove();card.style.display='';btn.classList.remove('sg-on');return;   // band = card wapas
     }
-    document.querySelectorAll('.sg-inline').forEach(function(p){p.remove();});
+    document.querySelectorAll('.sg-inline').forEach(function(p){
+        if(p._srcCard)p._srcCard.style.display='';
+        if(p._sgClose&&p._sgClose.parentNode)p._sgClose.remove();
+        p.remove();
+    });
     document.querySelectorAll('.show-group-btn.sg-on').forEach(function(b){b.classList.remove('sg-on');});
+    if(card._sgLoading)return;
+    card._sgLoading=1;
+    card.style.display='none';   // 🌟 card hat gaya — group yahin khulega
     fetch('/api/file/switches?file_id='+encodeURIComponent(fid||'')).then(function(r){return r.json();}).then(function(d){
-        if(!d||!d.group)return;
-        if(!card.parentNode)return;   // beech me grid re-render ho gaya
+        card._sgLoading=0;
+        if(!d||!d.group||!card.parentNode){card.style.display='';return;}
         var chk=card.nextElementSibling;
-        if(chk&&chk.classList&&chk.classList.contains('sg-inline')){chk.remove();return;}
+        if(chk&&chk.classList&&chk.classList.contains('sg-inline')){chk.remove();card.style.display='';return;}
         var panel=document.createElement('div');
         panel.className='sg-inline';
+        panel._srcCard=card;
         card.parentNode.insertBefore(panel,card.nextSibling);
         btn.classList.add('sg-on');
         var g=sgBuildGroup(d);
@@ -521,12 +530,13 @@ function toggleShowGroup(btn,fid){
                 panel.innerHTML=groupHtml(g);
                 if(typeof staggerCards==='function'){staggerCards(panel);}
                 else{panel.querySelectorAll('.card-enter').forEach(function(c){c.classList.remove('card-enter');});}
-                // Group naam click = band; band = poora panel hat jaaye (shell na rahe).
+                // Group naam click = band; band = panel hat jaaye + file card wapas.
                 var gc=panel.querySelector('.grp-card');
                 if(gc&&window.MutationObserver){
                     new MutationObserver(function(){
                         if(!gc.classList.contains('open')){
                             if(panel.parentNode)panel.remove();
+                            card.style.display='';
                             btn.classList.remove('sg-on');
                         }
                     }).observe(gc,{attributes:true,attributeFilter:['class']});
@@ -542,7 +552,16 @@ function toggleShowGroup(btn,fid){
             (d.items||[]).forEach(function(it){rows.push(sgRow(it,'',d.group));});
         }
         panel.innerHTML=rows.length?rows.join(''):'No group files found.';
-    }).catch(function(){});
+        var cb=document.createElement('button');
+        cb.className='sgm-close';cb.textContent='Close';
+        cb.addEventListener('click',function(){
+            if(panel.parentNode)panel.remove();
+            card.style.display='';
+            btn.classList.remove('sg-on');
+        });
+        panel._sgClose=cb;
+        panel.appendChild(cb);
+    }).catch(function(){card._sgLoading=0;card.style.display='';});
 }
 document.addEventListener('click',function(){
     document.querySelectorAll('.file-card.admin-active').forEach(function(c){setFileMenu(c,false);});

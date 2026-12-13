@@ -1611,7 +1611,13 @@ async def _grouped_cursor_page(q, col, offset, lim, mode, gf):
 
 async def actor_ordered_file_page(reg_flt, col, offset, limit):
     """Read actor-matched files in Primary → Cloud → Archive order with cross-collection skip."""
-    sources = ('primary', 'cloud', 'archive') if col == 'all' else (col,)
+    # 🌟 All = Master catalog (user rule: web par All matlab Master) — jaisa
+    # dashboard `_ordered_file_page`; ek file ek baar, badge "ALL". Master na
+    # ho (tests/legacy) to purana 3-source fallback.
+    if col == 'all':
+        sources = ('master',) if FILE_COLLECTIONS.get('master') is not None else ('primary', 'cloud', 'archive')
+    else:
+        sources = (col,)
     result, skip = [], offset
     target = limit + 1
     for source in sources:

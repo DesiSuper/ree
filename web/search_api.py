@@ -1732,32 +1732,39 @@ async def _group_records_query(q):
         if is_group_id_query(q):
             return {'_id': {'$in': await group_tag_gids(q)}}, projection, sorting
         regex = _build_regex(q)
-        strict = _strict_text_query(q)
-        text_query = {'$text': {'$search': strict}} if strict else None
-        use_text = False
-        if text_query:
-            try:
-                use_text = bool(await groups.find(text_query, {'_id': 1}).limit(1).to_list(length=1))
-            except Exception as exc:
-                logger.warning(f'group text search unavailable, using filename search: {exc}')
+        tag_ids = await group_tag_gids(q, regex)
         clauses = []
-        if use_text:
-            clauses.append(text_query)
         if regex:
             clauses.append({'$or': [{'name': regex}, {'files.name': regex},
                                     {'caption': regex}, {'actors': regex}]})
-        tag_ids = await group_tag_gids(q, regex)
         if tag_ids:
             clauses.append({'_id': {'$in': tag_ids}})
-        if not clauses:
-            return None, projection, sorting
-        if len(clauses) == 1:
-            query = clauses[0]
-        else:
-            query = {'$or': clauses}
-        if use_text and len(clauses) == 1:
-            projection = {**GROUP_PROJECTION, 'score': {'$meta': 'textScore'}}
-            sorting = [('score', {'$meta': 'textScore'}), ('_id', -1)]
+        # ⚠️ $text ko kabhi regex/_id ke saath ek hi $or me mix mat karo —
+        # MongoDB planner TEXT-under-OR me non-indexed branches reject karta
+        # hai (code 291: NoQueryExecutionPlans) aur pura group search fail ho
+        # jaata tha (Atlas par "group search failed"). Regex/tag aur text do
+        # alag strategies hain — jo pehle match de, wahi plan.
+        if clauses:
+            union = clauses[0] if len(clauses) == 1 else {'$or': clauses}
+            try:
+                hit = await groups.find(union, {'_id': 1}).limit(1).to_list(length=1)
+            except Exception:
+                hit = True      # probe unavailable — union hi primary strategy hai
+            if hit:
+                return union, projection, sorting
+        # Text-only fallback: regex/tags ke bina bache queries (chhote words,
+        # out-of-order multi-word) ke liye indexed $text strategy.
+        strict = _strict_text_query(q)
+        text_query = {'$text': {'$search': strict}} if strict else None
+        if text_query:
+            try:
+                if await groups.find(text_query, {'_id': 1}).limit(1).to_list(length=1):
+                    return (text_query,
+                            {**GROUP_PROJECTION, 'score': {'$meta': 'textScore'}},
+                            [('score', {'$meta': 'textScore'}), ('_id', -1)])
+            except Exception as exc:
+                logger.warning(f'group text search unavailable: {exc}')
+        return None, projection, sorting
     return query, projection, sorting
 
 

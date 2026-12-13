@@ -173,6 +173,44 @@ class GroupTagSearchTests(unittest.IsolatedAsyncioTestCase):
             docs2 = await self.groups.find(q2, proj2).to_list(length=50)
             self.assertEqual({d["_id"] for d in docs2}, {"101"})
 
+    async def test_group_records_query_never_mixes_text_under_or(self):
+        # Regression: MongoDB planner error 291 (NoQueryExecutionPlans) —
+        # $text ko $or ke andar non-indexed regex branches ke saath mix karna
+        # production me pura group search fail kar raha tha ("Fliz" search:
+        # "Failed to produce a solution for TEXT under OR").
+        from web import search_api as api
+        await self._seed()
+        await self.groups.insert_one({
+            "_id": "202", "num": 202, "name": "Movie #101 Special",
+            "members": [], "files": [], "caption": "", "actors": [], "group_type": "quality"})
+
+        def text_under_or(node):
+            if isinstance(node, dict):
+                for k, v in node.items():
+                    if k == "$or" and isinstance(v, list):
+                        for branch in v:
+                            if "$text" in repr(branch):
+                                return True
+                    if text_under_or(v):
+                        return True
+            elif isinstance(node, list):
+                return any(text_under_or(x) for x in node)
+            return False
+
+        with patch.object(api, "groups", self.groups):
+            for q in ("Fliz", "romantic", "avengers endgame", "#101", "xy", "a", "Movie"):
+                plan, _proj, _sort = await api._group_records_query(q)
+                if plan is None:
+                    continue
+                self.assertFalse(text_under_or(plan),
+                                 f"{q!r} plan mixes $text under $or: {plan}")
+
+        # Behavior bhi wahi: "romantic" tag se group 101 milta hai (union plan).
+        with patch.object(api, "groups", self.groups):
+            q2, proj2, _s2 = await api._group_records_query("romantic")
+            docs2 = await self.groups.find(q2, proj2).to_list(length=50)
+            self.assertEqual({d["_id"] for d in docs2}, {"101"})
+
     async def test_group_tag_cache_speeds_repeat_searches(self):
         # Repeat search (pagination/prefetch) par tag-lookup cache se — 0 extra
         # queries; group edit par invalidate_group_tag_cache() se fresh.

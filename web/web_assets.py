@@ -247,6 +247,8 @@ CSS = """
 .sgm-watch{background:#2563eb;color:#fff}
 .sgm-dl{background:rgba(255,255,255,.12);color:var(--text,#e5e7eb)}
 .sgm-close{width:100%;padding:11px;border-radius:12px;border:1px solid var(--border,rgba(255,255,255,.2));background:transparent;color:var(--text,#e5e7eb);cursor:pointer;font-size:13px;font-weight:700;font-family:inherit;margin-top:12px}
+.sg-inline{grid-column:1/-1;width:100%;margin:8px 0}
+.show-group-btn.sg-on{background:rgba(239,68,68,.18);border-color:rgba(239,68,68,.45);color:#f87171}
 
 .fc-body{padding:10px 11px 12px;flex:1;display:flex;flex-direction:column;justify-content:center}
 .fc-name{color:var(--text);font-family:inherit;font-size:12.5px;font-weight:600;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;cursor:pointer;transition:color .18s;text-decoration:none;text-align:left;border:0;padding:0;background:none;width:fit-content;max-width:100%}
@@ -492,48 +494,45 @@ function sgRow(it,epLabel,group){
         '<a class="sgm-dl" href="/setup_stream?file_id='+fid+'&mode=download">&#11015; Download</a>'+
         '</div></div>';
 }
-function showGroupModal(fid){
-    var old=document.getElementById('showGroupModal');if(old)old.remove();
-    var wrap=document.createElement('div');wrap.id='showGroupModal';
-    wrap.style.cssText='position:fixed;inset:0;z-index:230;display:flex;align-items:center;justify-content:center;background:rgba(5,8,18,.66);backdrop-filter:blur(3px);padding:14px';
-    var box=document.createElement('div');
-    box.style.cssText='width:min(94vw,560px);max-height:90vh;overflow:auto;background:var(--card,#111827);border:1px solid var(--border,rgba(255,255,255,.15));border-radius:18px;padding:12px;color:var(--text,#e5e7eb);font-family:inherit';
-    wrap.appendChild(box);document.body.appendChild(wrap);
-    wrap.addEventListener('click',function(e){if(e.target===wrap)wrap.remove();});
-    var list=document.createElement('div');list.className='sgm-list';list.textContent='Loading...';box.appendChild(list);
-    var close=document.createElement('button');close.className='sgm-close';close.textContent='Close';
-    close.addEventListener('click',function(){wrap.remove();});box.appendChild(close);
+function toggleShowGroup(btn,fid){
+    // Show Group = usi file ke niche grid me ASLI group card khulta hai —
+    // bilkul wahi jo group naam click karne par khulta hai (koi box/modal nahi).
+    var card=btn&&btn.closest?btn.closest('.file-card'):null;
+    if(!card||!card.parentNode)return;
+    var next=card.nextElementSibling;
+    if(next&&next.classList&&next.classList.contains('sg-inline')){
+        next.remove();btn.classList.remove('sg-on');return;   // dobara click = band
+    }
+    document.querySelectorAll('.sg-inline').forEach(function(p){p.remove();});
+    document.querySelectorAll('.show-group-btn.sg-on').forEach(function(b){b.classList.remove('sg-on');});
     fetch('/api/file/switches?file_id='+encodeURIComponent(fid||'')).then(function(r){return r.json();}).then(function(d){
-        list.textContent='';
-        if(!d||!d.group){list.textContent='No group found for this file.';return;}
-        var g=sgBuildGroup(d),usedReal=false;
+        if(!d||!d.group)return;
+        if(!card.parentNode)return;   // beech me grid re-render ho gaya
+        var chk=card.nextElementSibling;
+        if(chk&&chk.classList&&chk.classList.contains('sg-inline')){chk.remove();return;}
+        var panel=document.createElement('div');
+        panel.className='sg-inline';
+        card.parentNode.insertBefore(panel,card.nextSibling);
+        btn.classList.add('sg-on');
+        var g=sgBuildGroup(d);
         if(typeof groupHtml==='function'&&typeof openGroups!=='undefined'&&typeof renderMediaFile==='function'){
-            // 🌟 Asli group card UI — bilkul wahi jo group naam click karne par khulta hai.
             try{
                 openGroups[g.key]=1;
-                list.innerHTML=groupHtml(g);
-                // card-enter opacity:0 se shuru hota hai — reveal yahan khud karna padega.
-                if(typeof staggerCards==='function'){staggerCards(list);}
-                else{list.querySelectorAll('.card-enter').forEach(function(c){c.classList.remove('card-enter');});}
-                usedReal=true;
-                // Name click = player khule to modal hat jaaye (warna peeche chhup jata hai).
-                list.addEventListener('click',function(e){
-                    if(e.target.closest('.fc-name'))setTimeout(function(){wrap.remove();},0);
-                });
-            }catch(e){usedReal=false;}
+                panel.innerHTML=groupHtml(g);
+                if(typeof staggerCards==='function'){staggerCards(panel);}
+                else{panel.querySelectorAll('.card-enter').forEach(function(c){c.classList.remove('card-enter');});}
+                return;
+            }catch(e){/* fallback niche */}}
+        var rows=[];
+        if(d.episodes&&d.episodes.length){
+            d.episodes.forEach(function(ep){
+                (ep.items||[]).forEach(function(it){rows.push(sgRow(it,ep.label||ep.custom||'',d.group));});
+            });
+        }else{
+            (d.items||[]).forEach(function(it){rows.push(sgRow(it,'',d.group));});
         }
-        if(!usedReal){
-            var rows=[];
-            if(d.episodes&&d.episodes.length){
-                d.episodes.forEach(function(ep){
-                    (ep.items||[]).forEach(function(it){rows.push(sgRow(it,ep.label||ep.custom||'',d.group));});
-                });
-            }else{
-                (d.items||[]).forEach(function(it){rows.push(sgRow(it,'',d.group));});
-            }
-            list.innerHTML=rows.length?rows.join(''):'No group files found.';
-        }
-    }).catch(function(){list.textContent='Could not load group. Please try again.';});
+        panel.innerHTML=rows.length?rows.join(''):'No group files found.';
+    }).catch(function(){});
 }
 document.addEventListener('click',function(){
     document.querySelectorAll('.file-card.admin-active').forEach(function(c){setFileMenu(c,false);});

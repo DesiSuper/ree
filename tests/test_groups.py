@@ -52,7 +52,8 @@ class GroupingUnitTests(unittest.TestCase):
         self.assertIn('Show Group', media)
         self.assertIn('posterTap', media)
         assets = (root / 'web' / 'web_assets.py').read_text()
-        self.assertIn('function showGroupModal', assets)
+        self.assertIn('function toggleShowGroup', assets)
+        self.assertIn('sg-inline', assets)
         self.assertIn('function posterTap', assets)
         # Show Group modal = group-nam-click jaisa nested file-card UI —
         # aur ab modal ASLI groupHtml() card hi call karta hai.

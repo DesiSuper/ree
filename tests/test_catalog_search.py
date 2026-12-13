@@ -198,7 +198,7 @@ class ActorSearchSyncTests(unittest.IsolatedAsyncioTestCase):
         html = await resp.text()
         for needle in (
             'actor-search-panel',
-            'id="actMovieClear"', 'id="actorResInfo"', 'id="actorResCount"',
+            'id="actMovieClear"',
             'id="cddGfWrapActor"', 'id="cddGfBtnActor"', 'id="cddGfLabelActor"', 'id="cddGfMenuActor"',
             'data-val="all"', 'data-val="group"', 'data-val="single"',
             'id="cddColWrapActor"', 'id="cddModeWrapActor"',

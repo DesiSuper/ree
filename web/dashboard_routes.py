@@ -8,7 +8,7 @@ dashboard_routes = web.RouteTableDef()
 
 SEARCH_PANEL_CSS = """
 <style>
-/* ── Search zone ── */
+
 .search-zone{padding:16px 20px 0;max-width:1400px;margin:0 auto}
 .search-row1{display:flex;align-items:center;gap:10px;margin-bottom:10px}
 .search-row2{display:flex;align-items:center;justify-content:center;gap:10px}
@@ -16,7 +16,7 @@ SEARCH_PANEL_CSS = """
 .actor-search-panel{margin-bottom:16px}
 @media(min-width:768px){
   .search-zone{padding:24px 24px 10px}
-  /* Keep the mobile markup/order but place every desktop filter below search. */
+  
   .home-search-panel,.actor-search-panel{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-areas:'search search search' 'group collection mode';gap:10px}
   .home-search-panel .search-row1,.home-search-panel .search-row2,
   .actor-search-panel .search-row1,.actor-search-panel .search-row2{display:contents}
@@ -49,7 +49,7 @@ SEARCH_PANEL_CSS = """
   border-radius:999px;
   transition:background-color 9999s ease-in-out 0s;
 }
-/* The surrounding control and menu use the same shared directory filter CSS. */
+
 .home-search-panel .cdd-btn,.actor-search-panel .cdd-btn{background:none;border:0;padding:0;color:inherit;font:inherit;text-align:left;min-width:0;flex:1;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center}
 .home-search-panel .cdd-kicker,.actor-search-panel .cdd-kicker{font-size:11px;font-weight:600;color:var(--muted);margin-right:5px;flex-shrink:0}
 @media(max-width:767px){.home-search-panel .cdd-kicker,.actor-search-panel .cdd-kicker{display:none}}
@@ -74,10 +74,10 @@ GROUP_CARD_CSS = """
 <style>
 .source-pill.master{background:#3b0764;color:#d8b4fe;border:1px solid #a855f7}
 .source-pill.master .source-dot{background:#a855f7}
-/* ── Quality group card (master thumbnail = single file jaisa bada poster) ── */
+
 .grp-card{background:var(--card);border:1px solid var(--border);border-radius:10px;overflow:hidden;display:flex;flex-direction:column;position:relative;cursor:pointer;box-shadow:0 4px 10px rgba(0,0,0,.2);transition:all .3s cubic-bezier(.25,.8,.25,1)}
 .grp-card.open{border-color:var(--accent)}
-/* ✅ same hover/press animation as file-card (not on an open group) */
+
 .grp-card:not(.open):hover{transform:translateY(-6px) scale(1.02);border-color:var(--accent);box-shadow:0 15px 35px rgba(0,0,0,.6),0 0 15px rgba(229,9,20,.3);z-index:2}
 .grp-card:not(.open):active{transform:scale(.96);transition:transform .1s}
 .grp-card:not(.open) .grp-title{transition:color .18s;text-decoration:none}
@@ -122,13 +122,13 @@ body.light .grp-card.open .grp-open-title{color:#d40813;background:rgba(229,9,20
 .grp-variants{display:none;border-top:1px solid var(--border)}
 .grp-card.open .grp-variants{display:grid;grid-template-columns:1fr;gap:8px;padding:10px}
 @media(min-width:600px){.grp-card.open .grp-variants{grid-template-columns:repeat(3,1fr)}}
-/* Animate only the hovered file, not every poster in the open group. */
+
 @keyframes groupFileEnter{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
 .grp-card.open .grp-variants .file-card:nth-child(-n+12){animation:groupFileEnter .24s ease-out}
 @media(hover:hover){.grp-variants .file-card:hover{transform:translateY(-3px) scale(1.01)}}
 .grp-variants .file-card:active{transform:scale(.98)}
 @media(prefers-reduced-motion:reduce){.grp-card.open .grp-variants .file-card:nth-child(-n+12){animation:none}.grp-variants .file-card,.grp-variants .fc-poster{transition:none}.grp-variants .file-card:hover,.grp-variants .file-card:active,.grp-variants .file-card:hover .fc-poster{transform:none}}
-/* ── Group select mode + modal (admin) ── */
+
 .sel-mode .file-card{cursor:pointer}
 .sel-mode .file-card::after{content:'';position:absolute;top:8px;right:8px;width:22px;height:22px;border-radius:50%;border:2px solid #fff;background:rgba(0,0,0,.55);z-index:7;display:flex;align-items:center;justify-content:center;color:#fff;font-size:13px;font-weight:900}
 .file-card.sel{outline:2px solid #22c55e;outline-offset:-2px}
@@ -195,7 +195,7 @@ body.light .grp-card.open .grp-open-title{color:#d40813;background:rgba(229,9,20
 .gm-pick span:first-child{min-width:0;overflow-wrap:anywhere}.gm-pick span:last-child{color:var(--muted);font-size:10px;white-space:nowrap}
 .gm-pick.on{border-color:#22c55e;color:#22c55e}
 .gm-btn:disabled{opacity:.45;cursor:not-allowed}
-/* A reviewed destination is required before files or groups are moved. */
+
 .merge-card{max-width:560px!important;padding:24px!important}
 .merge-source,.merge-warning{border:1px solid var(--border);border-radius:10px;background:var(--bg3);padding:11px 12px;margin-top:14px;color:var(--text);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
 .merge-source small{display:block;color:var(--muted);font-size:10px;font-weight:800;letter-spacing:.7px;text-transform:uppercase;margin-bottom:4px}
@@ -217,8 +217,8 @@ GROUP_ENGINE_JS = """
 var isAdminView=false;
 var openGroups={};
 
-/* 📄 Ek file ka card (pehle doSearch ke andar forEach me tha — bina badle yahan aa gaya).
-   nested=true: group variants animate on opening, independently of page entrance. */
+
+
 function dashboardFileAction(button, action){
     var card=button.closest('.file-card'), f=card&&FILE_DATA[card.dataset.fid];
     if(!f)return;
@@ -245,7 +245,7 @@ function groupIdChip(id,pending){
 }
 function qlabel(f){var m=String(f.res||'').match(/(\\d{3,5})\\D+(\\d{3,5})/);if(m){var h=Math.max(+m[2],Math.round(+m[1]*9/16));var L=[[4000,'8K'],[2000,'2160p'],[1300,'1440p'],[1000,'1080p'],[650,'720p'],[450,'480p'],[330,'360p'],[220,'240p']];for(var i=0;i<L.length;i++){if(h>=L[i][0])return L[i][1];}return h+'p';}return f.ql||'?';}
 
-/* One clear card per saved group; its type and stable ID stay visible in both modes. */
+
 function groupHtml(g){
     GROUP_DATA[g.key]=g;
     g.variants.forEach(function(v){FILE_DATA[v.file_id]=v;});
@@ -297,7 +297,7 @@ function groupHtml(g){
         '<div class="grp-variants" id="gv-'+esc(g.key)+'">'+inner+'</div>'+
     '</div>';
 }
-/* Thumbnail click: admin ko edit popup, baaki users ke liye group khulta hai (title click se bhi khulta hai) */
+
 function grpPoster(el,e){
     var card=el.closest('.grp-card');
     e.stopPropagation();
@@ -331,7 +331,7 @@ function toggleGroup(el){
     else{delete openGroups[k];if(focusWasHead&&title)title.focus();}
 }
 
-/* ───────── 🛠️ ADMIN: group banana / edit / select-mode ───────── */
+
 async function grpPost(url,body){
     var r=await fetch(url,{method:'POST',body:JSON.stringify(body),headers:{'Content-Type':'application/json'}});
     var d={};try{d=await r.json();}catch(e){}
@@ -457,7 +457,7 @@ async function gmActorSuggestRun(){
             return '<button type="button" class="gm-suggest-item" data-name="'+esc(it.name)+'" onclick="gmActorPick(this)">'+esc(it.name)+'</button>';
         }).join('');
         box.hidden=false;
-    }catch(e){/* abort ya offline */}
+    }catch(e){}
 }
 function editGroup(key){
     var g=GROUP_DATA[key];if(!g)return;
@@ -574,8 +574,8 @@ async function submitMerge(){
         state.saving=false;mergeSetBusy(false);
         var message=e.code==='target_changed'?'Destination changed. Please review the updated group again.':
             ('Move failed: '+e.message+'. Check the latest group information before retrying.');
-        // A failed response can follow a partial write. Refresh the page data and
-        // require a fresh preview/confirmation instead of blindly retrying.
+        
+        
         if(e.code!=='target_changed')refreshGridAfterEdit();
         mergeLookup(true,message);
     }
@@ -874,8 +874,8 @@ async function saveGroupModal(){
         if(savedAny||GM.savedGid){
             showToast('Group #'+(num||gid)+' saved, but '+e.message+'. Please retry the remaining changes.','error');
         }else{showToast(e.message,'error');}
-        // The request may have committed before the network failed. Show any
-        // saved changes immediately, but keep an existing editor open for retry.
+        
+        
         refreshGridAfterEdit();
         if(GM.savedGid){closeGroupModal();toggleSelMode(false);}
         else{btn.disabled=false;btn.textContent='Save group';gmSyncSaveButton();}
@@ -886,7 +886,7 @@ async function saveGroupModal(){
 JS_ENGINE = ("""
 var curOff=0,nextOff='',curCol='all',curPage=1;
 var searchReqId=0, nextPagePrefetch=null;
-// Shared preference keeps media and catalogue views in sync.
+
 var pMode=MediaView.media('__DEFAULT_MEDIA_MODE__');
 
 var CDDS={col:['cddColMenu','cddColBtn'],mode:['cddModeMenu','cddModeBtn'],gf:['cddGfMenu','cddGfBtn']};
@@ -953,7 +953,7 @@ document.querySelectorAll('.cdd-menu').forEach(function(m){
 });
 """.replace("__DEFAULT_MEDIA_MODE__", DEFAULT_MEDIA_MODE)) + GROUP_ENGINE_JS + ("""
 async function doSearch(o,allowEmpty,fresh){
-    // After an edit, start a fresh snapshot so moved/new groups appear immediately.
+    
     if(fresh&&typeof o==='string'&&/^g[12]_/.test(o))o=0;
     var q=document.getElementById('q').value.trim();
     if(!q && !allowEmpty){showToast('Please enter a movie name','error');return;}
@@ -1001,7 +1001,7 @@ async function doSearch(o,allowEmpty,fresh){
             renderSelBar();return;
         }
         var h='';
-        /* Group ka poora card ek hi baar: pichhle pages par dikh chuka ho to dobara nahi */
+        
         var earlier={};
         offHist.forEach(function(oo){(pageGroups[oo]||[]).forEach(function(k){earlier[k]=1;});});
         var rows=d.results.filter(function(f){return !(f.group&&earlier[f.key]);});
@@ -1022,7 +1022,7 @@ async function doSearch(o,allowEmpty,fresh){
         if(nextOff) {
             var nextUrl='/api/search?q='+encodeURIComponent(q)+'&offset='+encodeURIComponent(nextOff)+'&col='+curCol+'&mode='+pMode+'&group=1&gf='+curGF;
             var request=fetch(nextUrl,{cache:'no-store'}).then(function(response){if(!response.ok)throw new Error('Prefetch failed');return response;});
-            // Consume errors even if navigation never uses the prefetch.
+            
             request.catch(function(){});
             nextPagePrefetch={url:nextUrl,request:request,started:Date.now()};
         }

@@ -1,4 +1,3 @@
-// Run against a fresh group_ui_fixture.py; exercises real pages and shared mode.
 const {chromium}=require('playwright-core');
 const assert=require('node:assert/strict');
 (async()=>{

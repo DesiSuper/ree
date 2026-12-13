@@ -1,4 +1,3 @@
-// Run with a freshly started tests/group_ui_fixture.py.
 const {chromium}=require('playwright-core');
 const assert=require('node:assert/strict');
 (async()=>{
@@ -13,7 +12,7 @@ const assert=require('node:assert/strict');
  await page.goto(base+'/dashboard');
  const file=page.locator('.file-card[data-fid="f1"]').first();await file.waitFor();
  await file.locator('.fc-text-info').click();
- // Compare the real migration dialog and file editor for exactly the same group.
+
  await file.locator('.text-admin-row button').filter({hasText:'Merge'}).click();
  await page.locator('#mergeId').fill('12');await page.locator('#mergePreview .target-name').waitFor();
  const migrationHtml=await page.locator('#mergePreview .target-preview').innerHTML();
@@ -38,7 +37,7 @@ const assert=require('node:assert/strict');
  assert.equal(await modal.locator('#emGroupPreview .target-preview').innerHTML(),migrationHtml);
  assert.ok(!(await modal.locator('#emGroupPreview').textContent()).includes('Episode 1.mp4'));
  assert.equal(await modal.locator('#emGroupMove').isDisabled(),true);
- // Exercise covers, broken/missing images and hostile API content on the shared renderer.
+
  let mode='cover';
  await page.route('**/api/group/preview?*',async route=>{
    const response=await route.fetch(), data=await response.json();
@@ -65,7 +64,7 @@ const assert=require('node:assert/strict');
  await checkMode('mismatch');await modal.locator('#emGroupStatus').filter({hasText:'Could not verify'}).waitFor();
  assert.equal(await modal.locator('#emGroupPreview').isHidden(),true);assert.equal(await modal.locator('#emGroupMove').isDisabled(),true);
  mode='';await modal.locator('#emGroupCheck').click();await modal.locator('#emGroupPreview .target-name').filter({hasText:'The Long Way Home'}).waitFor();
- // Even a non-abortable slow response cannot replace a newer checked destination.
+
  await page.evaluate(()=>{const original=window.fetch;window.__editorSlowStarted=false;window.fetch=function(input,init){
    if(typeof input==='string'&&input.includes('/api/group/preview?id=11')){
      window.__editorSlowStarted=true;const options={...init};delete options.signal;
@@ -80,7 +79,7 @@ const assert=require('node:assert/strict');
  await page.evaluate(()=>document.documentElement.classList.add('light'));
  assert.equal(await modal.locator('#emGroupPreview .target-preview').isVisible(),true);
  await page.evaluate(()=>document.documentElement.classList.remove('light'));
- // Destination changed since preview: no move until a fresh preview and confirmation.
+
  let r=await page.request.post(base+'/api/group/update',{data:{group_id:'12',name:'Changed destination'}});assert.equal(r.status(),200);
  await modal.locator('#emGroupConfirm').check();await modal.locator('#emGroupMove').click();
  await modal.locator('#emGroupStatus').filter({hasText:'Destination changed'}).waitFor();

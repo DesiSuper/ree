@@ -115,7 +115,7 @@ DIRECTORY_CSS = """
         .pg-btn:disabled { opacity:0.4; cursor:not-allowed; }
         .pg-info { color:var(--text); font-weight:800; font-size:14px; background:var(--bg3); padding:6px 14px; border-radius:6px; border:1px solid var(--border); }
 
-        /* 📄 Text View mode overrides */
+        
         .card-body { display: none; }
         .grid-text-mode .poster-wrap { display: none !important; }
         .grid-text-mode .act-card { display:flex; align-items:center; padding:5px; background:var(--card); }
@@ -128,7 +128,7 @@ CSS = """
 .search-box{background:var(--card);border:1px solid var(--border);padding:16px;border-radius:12px;margin-bottom:25px;box-shadow:0 4px 15px rgba(0,0,0,.1)}
 *{box-sizing:border-box;margin:0;padding:0}:root{--bg:#0a0a0c;--bg2:#111116;--bg3:#1d1d26;--bg4:#2a2a38;--accent:#e50914;--accent-hover:#b30710;--text:#ffffff;--muted:#a0a0b0;--border:#262636;--card:#14141f;--sidebar-w:260px;--primary-p:0%;--cloud-p:0%;--archive-p:0%}.light{--bg:#f4f5f7;--bg2:#ffffff;--bg3:#eef0f4;--bg4:#dbdee6;--text:#0a0a0c;--muted:#62627a;--border:#d2d5df;--card:#ffffff}body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min-height:100vh;overflow-x:hidden;transition:.2s}.topbar{background:var(--bg2);padding:0 4%;display:flex;align-items:center;height:68px;position:sticky;top:0;z-index:100;gap:15px;box-shadow:0 4px 20px rgba(0,0,0,0.4);border-bottom:1px solid var(--border)}.ham-btn{background:0 0;border:0;cursor:pointer;color:var(--text);display:flex;flex-direction:column;gap:5px;padding:6px}.ham-line{width:22px;height:2px;background:currentColor;transition:.2s}.logo{font-size:18px;font-weight:900;letter-spacing:1px;color:var(--accent);display:flex;align-items:center;gap:8px;text-decoration:none;flex:1}.theme-btn{margin-left:auto;background:0 0;border:1px solid var(--border);border-radius:4px;padding:6px 12px;font-size:12px;font-weight:700;color:var(--text);cursor:pointer}.theme-btn:hover{background:var(--bg3)}.sidebar-overlay{position:fixed;inset:0;background:rgba(0,0,0,.7);z-index:150;opacity:0;pointer-events:none;transition:.2s}.sidebar-overlay.open{opacity:1;pointer-events:all}.sidebar{position:fixed;top:0;left:0;height:100%;width:var(--sidebar-w);background:var(--bg2);border-right:1px solid var(--border);z-index:160;display:flex;flex-direction:column;transform:translateX(-100%);transition:.3s}.sidebar.open{transform:translateX(0)}.sb-header{padding:20px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between}.sb-logo{font-size:14px;font-weight:900;color:var(--accent);display:flex;align-items:center;gap:8px}.sb-close{background:0 0;border:0;color:var(--muted);font-size:22px;cursor:pointer}.sb-nav{padding:15px 10px;flex:1}.sb-section{font-size:11px;font-weight:700;color:var(--muted);padding:8px 12px}.sb-link{display:flex;padding:12px 15px;border-radius:4px;text-decoration:none;color:var(--muted);font-size:15px;font-weight:500;margin-bottom:4px}.sb-link.active{background:var(--accent);color:#fff}.sb-footer{padding:15px 10px;border-top:1px solid var(--border)}.sb-logout{display:block;padding:12px;border-radius:4px;text-align:center;text-decoration:none;color:var(--text);font-weight:700;border:1px solid var(--border)}.search-zone{padding:20px 4%;background:var(--bg)}.search-row{display:flex;gap:10px;flex-wrap:wrap}.search-wrap{flex:1;position:relative;min-width:200px}.s-icon{position:absolute;left:15px;top:50%;transform:translateY(-50%);color:var(--muted)}.search-input{width:100%;background:var(--bg2);border:1px solid var(--border);border-radius:4px;padding:12px 15px 12px 42px;color:var(--text);font-size:15px;outline:0}.search-btn{background:var(--accent);color:#fff;border:0;border-radius:4px;padding:12px 24px;font-weight:700;cursor:pointer}.main{padding:0 4% 40px;max-width:1400px;margin:0 auto}.stats-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:20px;margin-bottom:30px}.scard{background:var(--card);padding:24px;border-radius:8px;position:relative;box-shadow:0 8px 32px rgba(0,0,0,0.2);border:1px solid var(--border);transition:0.3s}.scard:hover{transform:translateY(-2px);box-shadow:0 12px 40px rgba(0,0,0,0.4)}.scard-label{font-size:12px;font-weight:700;color:var(--muted);margin-bottom:10px;text-transform:uppercase;letter-spacing:1px}.scard-val{font-size:36px;font-weight:900;color:var(--text);margin-bottom:8px;font-family:'Courier New',monospace}.scard-sub{font-size:13px;color:var(--muted);display:flex;justify-content:between;align-items:center}.big-stat{background:linear-gradient(135deg, var(--card) 0%, var(--bg2) 100%);padding:40px 20px;border-radius:8px;text-align:center;margin-bottom:30px;border:1px solid var(--border);box-shadow:0 10px 40px rgba(0,0,0,0.3)}.big-stat-val{font-size:72px;font-weight:900;color:var(--accent);margin-bottom:10px;letter-spacing:-1px;font-family:'Courier New',monospace}.big-stat-label{font-size:14px;color:var(--muted);font-weight:700;letter-spacing:3px;text-transform:uppercase}.custom-progress-container{width:100%;height:6px;background:var(--bg4);border-radius:3px;margin:12px 0 6px;overflow:hidden}.custom-progress-bar{height:100%;border-radius:3px;transition:width 1s cubic-bezier(0.4, 0, 0.2, 1)}.custom-progress-bar.primary-fill{background:#3399ff;width:var(--primary-p)}.custom-progress-bar.cloud_fill{background:#ff9933;width:var(--cloud-p)}.custom-progress-bar.archive-fill{background:#9933ff;width:var(--archive-p)}.mode-none .poster-box{display:none}
 .empty{text-align:center;padding:80px 20px;color:var(--muted);grid-column:1/-1}.empty-icon{font-size:40px;margin-bottom:15px}.toast{position:fixed;bottom:20px;right:20px;background:var(--accent);color:#fff;padding:12px 20px;border-radius:4px;font-weight:700;z-index:300;transform:translateX(150%);transition:.3s}.toast.show{transform:translateX(0)}.toast.error{background:#000;border:1px solid var(--accent)}.login-bg{background:linear-gradient(rgba(0,0,0,.8) 0,rgba(0,0,0,.4) 50%,rgba(0,0,0,.8) 100%),url('https://assets.nflxext.com/ffe/siteui/vlv3/f841d4c7-10e1-40af-bcae-07a3f8dc141a/f6d7434e-d6de-4185-a6d4-c77a2d08737b/IN-en-20220502-popsignuptwoweeks-perspective_alpha_website_medium.jpg') center/cover;background-attachment:fixed;min-height:100vh;display:flex;flex-direction:column}.light .login-bg{background:linear-gradient(rgba(255,255,255,.85) 0,rgba(255,255,255,.6) 50%,rgba(255,255,255,.9) 100%),url('https://assets.nflxext.com/ffe/siteui/vlv3/f841d4c7-10e1-40af-bcae-07a3f8dc141a/f6d7434e-d6de-4185-a6d4-c77a2d08737b/IN-en-20220502-popsignuptwoweeks-perspective_alpha_website_medium.jpg') center/cover;background-attachment:fixed}.login-wrap{flex:1;display:flex;align-items:center;justify-content:center;padding:20px;min-height:calc(100vh - 68px)}.login-card{background:var(--card);padding:50px;border-radius:12px;width:100%;max-width:450px;box-shadow:0 15px 40px rgba(0,0,0,.3);border:1px solid var(--border)}.login-card h2{font-size:32px;margin-bottom:28px;color:var(--text)}.login-card input{width:100%;background:var(--bg);border:1px solid var(--border);padding:16px;color:var(--text);margin-bottom:16px;border-radius:6px;outline:none}.login-card input:focus{border-color:var(--accent)}.login-card .submit-btn{width:100%;background:var(--accent);color:#fff;border:0;padding:16px;font-weight:700;margin-top:24px;border-radius:6px;cursor:pointer}.err-box{background:#e87c03;color:#fff;padding:10px 20px;border-radius:4px;margin-bottom:16px}.success-box{background:#28a745;color:#fff;padding:10px 20px;border-radius:4px;margin-bottom:16px}.big-stat{background:var(--card);padding:40px 20px;border-radius:4px;text-align:center;margin-bottom:30px}.big-stat-val{font-size:64px;font-weight:900;color:var(--accent);margin-bottom:10px}.big-stat-label{font-size:16px;color:var(--muted);font-weight:700;letter-spacing:2px}.edit-modal{position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:200;display:flex;align-items:center;justify-content:center;opacity:0;pointer-events:none;transition:.2s;overflow-y:auto;padding:20px 10px}.edit-modal.open{opacity:1;pointer-events:all}.em-card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:25px;width:100%;max-width:480px;box-shadow:0 10px 30px rgba(0,0,0,.5);position:relative;margin:auto}.em-close{position:absolute;top:15px;right:20px;background:0 0;border:0;color:var(--muted);font-size:24px;cursor:pointer;z-index:10}.em-title{font-size:18px;font-weight:700;margin-bottom:20px;display:flex;align-items:center;gap:8px}.em-input{width:100%;background:var(--bg);border:1px solid var(--border);padding:12px;color:var(--text);margin-bottom:15px;border-radius:6px;outline:none;font-size:14px}.em-input:focus{border-color:var(--accent)}.thumb-preview-box{width:100%;aspect-ratio:16/9;background:var(--bg3);border:1px solid var(--border);border-radius:6px;margin-bottom:15px;overflow:hidden;position:relative;display:flex;align-items:center;justify-content:center}.t-prev-img{max-width:100%;max-height:100%;object-fit:contain}.em-upload-btn{display:block;text-align:center;background:var(--bg4);border:1px dashed var(--border);padding:12px;border-radius:6px;cursor:pointer;font-weight:700;font-size:13px;margin-bottom:20px;transition:0.2s}.em-upload-btn:hover{background:var(--bg3);border-color:var(--text)}.em-save-btn{width:100%;background:var(--accent);color:#fff;border:0;padding:14px;font-weight:700;border-radius:6px;cursor:pointer;font-size:15px;transition:0.2s}.em-save-btn:hover{background:var(--accent-hover)}.em-save-btn:disabled{opacity:.5;cursor:not-allowed}.cropper-container-box{width:100%;aspect-ratio:16/9;margin-bottom:15px;border-radius:6px;overflow:hidden;display:none;background:#000;position:relative}.cropper-container-box cropper-canvas{position:absolute;inset:0;width:100%;height:100%}
-/* Shared destination group preview, used by the file editor and move dialogs. */
+
 .target-preview{border:1px solid rgba(34,197,94,.45);border-radius:11px;background:var(--bg3);padding:12px;margin-top:10px;color:var(--text)}
 .target-head{display:flex;align-items:flex-start;gap:12px;min-width:0}.target-image-wrap{flex:0 0 96px;min-width:0;text-align:center}
 .target-image{position:relative;display:flex;align-items:center;justify-content:center;aspect-ratio:16/9;border-radius:8px;overflow:hidden;background:var(--bg4);color:var(--muted);font-size:22px}
@@ -137,7 +137,7 @@ CSS = """
 .target-meta{min-width:0;flex:1}.target-name{font-size:15px;font-weight:800;line-height:1.35;overflow-wrap:anywhere}.target-badges{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px}
 .target-badge{border-radius:6px;background:var(--bg4);color:var(--text);padding:4px 7px;font-size:10px;font-weight:800;overflow-wrap:anywhere}.target-badge.id{background:#39230b;color:#ffd58a}.target-badge.kind{background:#103b55;color:#c2eaff}
 @media(max-width:480px){.target-image-wrap{flex-basis:76px}}
-/* File editor — scoped so other editing dialogs keep their own layouts. */
+
 #editCombinedModal .file-editor{max-width:760px;max-height:calc(100dvh - 32px);overflow-y:auto;padding:0;border-radius:18px;background:var(--bg2);box-shadow:0 24px 70px rgba(0,0,0,.5)}
 .file-editor-head{padding:25px 28px 21px;border-bottom:1px solid var(--border);background:linear-gradient(115deg,rgba(229,9,20,.10),transparent 68%)}
 .file-editor-kicker{font-size:10px;letter-spacing:1.5px;text-transform:uppercase;font-weight:900;color:var(--accent)}
@@ -151,7 +151,7 @@ CSS = """
 .file-editor-footer{display:flex;align-items:center;justify-content:flex-end;gap:10px;padding:16px 28px;border-top:1px solid var(--border)}.file-editor-footer button{font-family:inherit}.file-editor-cancel{background:var(--bg3);border:1px solid var(--border);border-radius:9px;padding:12px 18px;color:var(--text);font-size:13px;font-weight:700;cursor:pointer}.file-editor-footer .em-save-btn{width:auto;min-width:150px;border-radius:9px;padding:12px 20px;font-size:13px}
 @media(max-width:600px){#editCombinedModal .file-editor{max-height:calc(100dvh - 20px)}.file-editor-head{padding:21px 18px 17px}.file-editor-content{grid-template-columns:1fr;gap:8px;padding:20px 18px}.file-editor-group{padding:18px}.file-editor-footer{padding:14px 18px}.file-editor-footer .em-save-btn{flex:1;min-width:0}}
 
-/* --- Global Admin Edit Buttons --- */
+
 .poster-admin{position:absolute;bottom:0;left:0;right:0;display:flex;gap:6px;padding:7px 8px;opacity:0;visibility:hidden;transform:translateY(8px);transition:opacity .2s ease,transform .22s ease;pointer-events:none;z-index:4}
 .file-card.admin-active .poster-admin{opacity:1;visibility:visible;transform:translateY(0);pointer-events:all}
 .text-admin-row{display:none;gap:5px;padding:5px 11px 0;flex-wrap:wrap}
@@ -165,23 +165,23 @@ CSS = """
 .btn-edit:hover{background:rgba(255,255,255,.30);border-color:rgba(255,255,255,.55)}
 .btn-del{background:rgba(229,9,20,.88);backdrop-filter:blur(10px);color:#fff;border:1px solid rgba(255,255,255,.22)}
 .btn-del:hover{background:#ff2330;border-color:#ff2330}
-/* Light theme: frosted-white edit controls, solid red destructive controls. */
+
 .light .btn-edit{background:rgba(255,255,255,.96);color:var(--text);border-color:rgba(10,10,12,.16);box-shadow:0 2px 8px rgba(0,0,0,.12)}
 .light .btn-edit:hover{background:var(--bg3);color:var(--accent);border-color:var(--accent)}
 .light .btn-del{background:var(--accent);color:#fff;border-color:var(--accent)}
 .light .btn-del:hover{background:var(--accent-hover);border-color:var(--accent-hover)}
 
-/* ── MASTER UNIVERSAL ASSET CARD & GRID (DRY OPTIMIZED & NEW ANIMATIONS) ── */
+
 .res-grid{display:grid;grid-template-columns:1fr;gap:4px;margin-bottom:24px}
 @media(min-width:600px){.res-grid{grid-template-columns:repeat(3,1fr);gap:14px}}
 .res-grid.mode-none .poster-box{display:none}
 
-/* ✅ NEW PREMIUM 3D HOVER EFFECT - Global For All Pages */
+
 .file-card{background:var(--card);border-radius:10px;overflow:hidden;border:1px solid var(--border);display:flex;flex-direction:column;transition:all .3s cubic-bezier(.25,.8,.25,1);cursor:pointer;position:relative;box-shadow:0 4px 10px rgba(0,0,0,0.2)}
 .file-card:hover{transform:translateY(-6px) scale(1.02);border-color:var(--accent);box-shadow:0 15px 35px rgba(0,0,0,.6),0 0 15px rgba(229,9,20,.3);z-index:2}
 .file-card:active{transform:scale(.96);transition:transform .1s}
 
-/* ── STAGGERED CARD ENTRANCE ANIMATION ── */
+
 @keyframes cardEnter{
   0%  {opacity:0;transform:translateY(36px) scale(0.93)}
   55% {opacity:1;transform:translateY(-5px) scale(1.015)}
@@ -191,11 +191,11 @@ CSS = """
 .card-enter{opacity:0}
 .card-enter.card-visible{animation:cardEnter .6s cubic-bezier(.34,1.2,.64,1) forwards}
 
-/* ── Poster box (With Shimmer Effect) ── */
+
 .poster-box{position:relative;padding-top:56.25%;background:linear-gradient(90deg, var(--bg3) 0px, var(--bg4) 50%, var(--bg3) 100%);background-size:200% 100%;animation:shimmer 1.5s infinite linear;overflow:hidden;width:100%}
 @keyframes shimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}
 
-/* ✅ ENHANCED POSTER ZOOM REVEAL */
+
 .fc-poster{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .3s ease,transform .5s cubic-bezier(.25,1,.5,1)}
 .fc-poster.loaded{opacity:1}
 .file-card:hover .fc-poster{transform:scale(1.08)}
@@ -245,7 +245,7 @@ CSS = """
 .spinner{width:36px;height:36px;border:3px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 
-/* ✅ GLOBAL PREMIUM PAGINATION (For Dashboard & Other Pages) */
+
 .pagination{display:none;align-items:center;justify-content:center;gap:12px;margin-top:8px;padding-bottom:20px}
 .pg-btn{background:var(--bg4);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:8px 18px;font-size:12px;font-weight:700;cursor:pointer;transition:background .15s,transform .15s,box-shadow .15s}
 .pg-btn:disabled{background:var(--bg3);color:var(--muted);cursor:not-allowed;opacity:.45}
@@ -253,12 +253,12 @@ CSS = """
 .pg-btn:not(:disabled):active{transform:scale(.93);box-shadow:none}
 .pg-info{color:var(--muted);font-size:12px;font-weight:600}
 
-/* ── ACTOR DIRECTORY CARD (DRY GLOBAL) ── */
+
 .act-card{background:var(--card);border:1px solid var(--border);border-radius:10px;overflow:hidden;transition:transform .22s cubic-bezier(.4,0,.2,1),border-color .22s,box-shadow .22s;cursor:pointer;box-shadow:0 4px 10px rgba(0,0,0,0.2)}
 .act-card:hover{transform:translateY(-6px);border-color:rgba(229,9,20,.6);box-shadow:0 8px 22px rgba(229,9,20,.25)}
 .act-card:active{transform:scale(0.95);transition:transform .1s}
 
-/* act-card uses .card-enter (shared) */
+
 .act-poster{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transition:transform .4s cubic-bezier(.4,0,.2,1)}
 .act-card:hover .act-poster{transform:scale(1.1)}
 .act-text-card:active{transform:scale(0.98);transition:transform .06s}
@@ -291,7 +291,7 @@ JS = """
 function toggleThemeFixed(){var l=document.documentElement.classList.toggle('light');localStorage.setItem('theme',l?'light':'dark');}
 function openSidebar(){document.getElementById('sidebar').classList.add('open');document.getElementById('sbOverlay').classList.add('open');document.getElementById('hamBtn').classList.add('open');}
 function closeSidebar(){document.getElementById('sidebar').classList.remove('open');document.getElementById('sbOverlay').classList.remove('open');document.getElementById('hamBtn').classList.remove('open');}
-// One validated lookup and one compact preview for every group move surface.
+
 async function fetchGroupPreview(id,signal){
     var r=await fetch('/api/group/preview?id='+encodeURIComponent(id),{cache:'no-store',signal:signal});
     var d={};try{d=await r.json();}catch(e){}
@@ -320,9 +320,9 @@ var _thumbRetries = {};
 function handleThumbError(fileId) {
     var img = document.getElementById('img-poster-' + fileId);
     var tries = _thumbRetries[fileId] || 0;
-    // Telegram auth can finish a few seconds after the web port opens. Retry
-    // the poster quietly instead of leaving a permanent "thumbnail failed"
-    // card on a page that was opened during that startup window.
+    
+    
+    
     if (img && tries < 8) {
         _thumbRetries[fileId] = tries + 1;
         var oldErr = document.getElementById('thumb-err-' + fileId);
@@ -402,7 +402,7 @@ function sgWatch(fid){
 }
 function sgEsc(x){return String(x==null?'':x).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
 function sgBuildGroup(d){
-    // /api/file/switches -> wahi g object jo groupHtml() ko chahiye (real group card UI).
+    
     var g0=d.group||{},isSeries=(g0.type==='series')||!!(d.episodes&&d.episodes.length);
     var raws=[];
     if(d.episodes&&d.episodes.length){
@@ -453,7 +453,7 @@ function sgBuildGroup(d){
     };
 }
 function sgRow(it,epLabel,group){
-    // Fallback (bina GROUP_ENGINE_JS page): wahi nested file-card + actions.
+    
     var mode=(typeof pMode!=='undefined'&&pMode)?pMode:'tg';
     var raw=String(it.file_id||'');
     var f={
@@ -478,14 +478,14 @@ function sgRow(it,epLabel,group){
         '</div></div>';
 }
 function toggleShowGroup(btn,fid){
-    // Show Group = usi card ki jagah ASLI group card khulta hai (card hat ke);
-    // naam click se band karo to file card wapas aa jata hai.
+    
+    
     var card=btn&&btn.closest?btn.closest('.file-card'):null;
     if(!card||!card.parentNode)return;
-    if(card.closest('.grp-card'))return;   // wo file to group ke andar hi hai — kuch nahi karna
+    if(card.closest('.grp-card'))return;   
     var next=card.nextElementSibling;
     if(next&&next.classList&&next.classList.contains('sg-inline')){
-        next.remove();card.style.display='';btn.classList.remove('sg-on');return;   // band = card wapas
+        next.remove();card.style.display='';btn.classList.remove('sg-on');return;   
     }
     document.querySelectorAll('.sg-inline').forEach(function(p){
         if(p._srcCard)p._srcCard.style.display='';
@@ -495,14 +495,14 @@ function toggleShowGroup(btn,fid){
     document.querySelectorAll('.show-group-btn.sg-on').forEach(function(b){b.classList.remove('sg-on');});
     if(card._sgLoading)return;
     card._sgLoading=1;
-    card.style.display='none';   // 🌟 card hat gaya — group yahin khulega
+    card.style.display='none';   
     var ac=(window.AbortController)?new AbortController():null;
     var to=ac?setTimeout(function(){try{ac.abort();}catch(e){}},10000):null;
     fetch('/api/file/switches?file_id='+encodeURIComponent(fid||''),ac?{signal:ac.signal}:undefined).then(function(r){return r.json();}).then(function(d){
         card._sgLoading=0;
         if(to)clearTimeout(to);
         if(!d||!d.group||!card.parentNode){card.style.display='';return;}
-        // Race-proof: doosre file ka panel khula ho to band + uska card wapas (last click jeet-ta hai).
+        
         document.querySelectorAll('.sg-inline').forEach(function(p){
             if(p._sgObs){try{p._sgObs.disconnect();}catch(e){}}
             if(p._srcCard)p._srcCard.style.display='';
@@ -522,7 +522,7 @@ function toggleShowGroup(btn,fid){
                 panel.innerHTML=groupHtml(g);
                 if(typeof staggerCards==='function'){staggerCards(panel);}
                 else{panel.querySelectorAll('.card-enter').forEach(function(c){c.classList.remove('card-enter');});}
-                // Group naam click = band; band = panel hat jaaye + file card wapas.
+                
                 var gc=panel.querySelector('.grp-card');
                 if(gc&&window.MutationObserver){
                     var mo=new MutationObserver(function(){
@@ -537,7 +537,7 @@ function toggleShowGroup(btn,fid){
                     panel._sgObs=mo;
                 }
                 return;
-            }catch(e){/* fallback niche */}}
+            }catch(e){}}
         var rows=[];
         if(d.episodes&&d.episodes.length){
             d.episodes.forEach(function(ep){
@@ -709,8 +709,8 @@ async function moveFileFromEditor(){
     finally{fileSaveInProgress=false;document.getElementById('emSaveBtn').disabled=false;document.getElementById('emGroupCheck').disabled=!fileGroupReady;document.getElementById('emGroupId').disabled=false;document.getElementById('emGroupConfirm').disabled=false;}
 }
 
-// Cropper.js 2 uses custom elements and an asynchronous canvas export.
-// Keep the 16:9 selection inside the image when moving, resizing or zooming.
+
+
 function createThumbCropper(img){
     var lib=window.Cropper;
     if(!lib||typeof lib.Cropper!=='function'||!lib.DEFAULT_TEMPLATE)return null;
@@ -720,8 +720,8 @@ function createThumbCropper(img){
     var selection=cropper.getCropperSelection(),image=cropper.getCropperImage(),canvas=cropper.getCropperCanvas();
     if(!selection||!image||!canvas){cropper.destroy();throw new Error('Could not initialize crop tool.');}
     function contains(rect,sel){return sel.x>=rect.x-1&&sel.y>=rect.y-1&&sel.x+sel.width<=rect.x+rect.width+1&&sel.y+sel.height<=rect.y+rect.height+1;}
-    // Wait for the image and layout before sizing the selection. Cropper's default
-    // initial coverage can extend past portrait images or a resized modal.
+    
+    
     cropper.thumbReady=image.$ready().then(function(){return new Promise(function(resolve){requestAnimationFrame(resolve);});}).then(function(){
         if(!canvas.isConnected)return;
         var ir=image.getBoundingClientRect(),cr=canvas.getBoundingClientRect();
@@ -736,7 +736,7 @@ function createThumbCropper(img){
             if(selection.width&&selection.height&&!contains(e.detail,selection))e.preventDefault();
         });
     });
-    // The promise is also awaited on save; this prevents an unhandled rejection.
+    
     cropper.thumbReady.catch(function(){});
     return cropper;
 }
@@ -747,8 +747,8 @@ async function exportThumbCrop(cropper){
     if(!selection.width||!selection.height)throw new Error('The image is not ready to crop. Please try again.');
     var canvas=await selection.$toCanvas({width:1280,height:720});
     if(!canvas)throw new Error('Could not prepare the thumbnail.');
-    // Selection coordinates are rounded by Cropper, so its output dimensions
-    // may be slightly off 16:9. Normalize the final JPEG to exactly 1280×720.
+    
+    
     var output=document.createElement('canvas');output.width=1280;output.height=720;
     output.getContext('2d').drawImage(canvas,0,0,1280,720);
     var blob=await new Promise(function(resolve){output.toBlob(resolve,'image/jpeg',0.9);});
@@ -814,8 +814,8 @@ async function saveAllChanges(){
         showToast((thumbUpdated?'Thumbnail saved, but other changes failed: ':'')+(e.message||'Network error. Please retry.'),'error');
     }finally{
         fileSaveInProgress=false;btn.disabled=false;btn.textContent='Save Changes';
-        // Re-fetch even on errors: a request may have saved before the response failed.
-        // This also refreshes group cards, names, captions, and collection moves together.
+        
+        
         if(writeAttempted||finished)refreshGridAfterEdit();
     }
 }

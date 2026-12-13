@@ -1,4 +1,3 @@
-// Run against a freshly started tests/group_ui_fixture.py.
 const {chromium}=require('playwright-core');
 const assert=require('node:assert/strict');
 (async()=>{
@@ -19,9 +18,9 @@ const assert=require('node:assert/strict');
  await page.locator('.file-card[data-fid="oldgroup00"]').waitFor();
  assert.equal(await page.locator('#results > .grp-card').count(),0);
  const first=await page.locator('#results > .file-card').evaluateAll(es=>es.map(e=>e.dataset.fid));
- assert.deepEqual(first.slice(0,12),[...singles].reverse()); // Primary's newest standalone files stay first.
+ assert.deepEqual(first.slice(0,12),[...singles].reverse());
  assert.ok(first.includes('oldgroup00'));
- // Membership is retained and editable even though its badge is hidden.
+
  const f=page.locator('.file-card[data-fid="oldgroup00"]');await f.locator('.fc-text-info').click();await f.locator('.text-admin-row .btn-edit').first().click();
  await page.locator('#emCurrentGroup').filter({hasText:'#19'}).waitFor();await page.locator('#editCombinedModal .file-editor-cancel').click();
  const all=[...first];let pageNum=1;

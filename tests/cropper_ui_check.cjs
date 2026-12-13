@@ -1,4 +1,3 @@
-// Run against a fresh group_ui_fixture.py with Playwright and cropperjs 2.3.1 installed.
 const {chromium}=require('playwright-core');
 const assert=require('node:assert/strict');
 const cropperPath=require.resolve('cropperjs/dist/cropper.min.js');
@@ -36,7 +35,7 @@ const base=process.env.ALL2_UI_URL||'http://127.0.0.1:8765';
    const info=await verify('cropperInstance');assert.deepEqual([info.width,info.height,info.type],[1280,720,'image/jpeg']);assert.ok(info.size>100);
    await page.evaluate(()=>closeCombinedModal());
  }
- // Actual editor upload: capture JPEG payload from the multipart request.
+
  let fileUpload;
  await page.route('**/api/upload_thumb',r=>{fileUpload=r.request().postDataBuffer();return r.fulfill({json:{success:true}});});
  await page.route('**/api/edit_name',r=>r.fulfill({json:{success:true}}));
@@ -45,7 +44,7 @@ const base=process.env.ALL2_UI_URL||'http://127.0.0.1:8765';
  await page.locator('#emFile').setInputFiles({name:'portrait.png',mimeType:'image/png',buffer:await image(400,600)});
  await page.waitForFunction(()=>window.cropperInstance&&window.cropperInstance.thumbReady);
  await page.evaluate(()=>saveAllChanges());assert.ok(fileUpload&&fileUpload.includes(Buffer.from([0xff,0xd8,0xff])));
- // Group cover uses the same crop path and multipart upload.
+
  let groupUpload;
  await page.route('**/api/group/update',r=>r.fulfill({json:{success:true}}));
  await page.route('**/api/group/upload_thumb',r=>{groupUpload=r.request().postDataBuffer();return r.fulfill({json:{success:true}});});
@@ -54,7 +53,7 @@ const base=process.env.ALL2_UI_URL||'http://127.0.0.1:8765';
  await page.waitForFunction(()=>window.gmCropper&&window.gmCropper.thumbReady);
  assert.equal((await verify('gmCropper')).width,1280);
  await page.evaluate(()=>saveGroupModal());assert.ok(groupUpload&&groupUpload.includes(Buffer.from([0xff,0xd8,0xff])));
- // If the CDN fails, both editors retain original-file upload.
+
  await page.evaluate(()=>window.Cropper=undefined);
  await page.evaluate(()=>editFile('f1','primary','test.mp4',''));await page.waitForFunction(()=>window.fileEditorLoaded);
  const original=await image(400,600);await page.locator('#emFile').setInputFiles({name:'fallback.png',mimeType:'image/png',buffer:original});

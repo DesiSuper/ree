@@ -1,4 +1,3 @@
-// Run against the group UI fixture: search failure, retry and stale responses.
 const {chromium} = require('playwright-core');
 const assert = require('node:assert/strict');
 (async () => {

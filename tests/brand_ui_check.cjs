@@ -1,4 +1,3 @@
-// Run against a freshly started group_ui_fixture.py.
 const {chromium}=require('playwright-core');
 const assert=require('node:assert/strict');
 (async()=>{
@@ -43,7 +42,7 @@ const assert=require('node:assert/strict');
  await page.locator('#sbOverlay').click({position:{x:300,y:400}});
  const dark=await logo.locator('.brand-word').evaluate(el=>getComputedStyle(el).color);
  await page.locator('.theme-btn').click();
- const light=await logo.locator('.brand-word').evaluate(el=>getComputedStyle(el).color);assert.equal(dark,light); // Original red wordmark in both themes.
+ const light=await logo.locator('.brand-word').evaluate(el=>getComputedStyle(el).color);assert.equal(dark,light);
  assert.equal(await logo.locator('.brand-mark').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(229, 9, 20)');
  await page.screenshot({path:'/tmp/fastfinder-brand.png'});
  await page.goto(base+'/posts');assert.equal(await page.locator('.topbar .brand-word').innerText(),'FAST FINDER');

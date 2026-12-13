@@ -12,11 +12,11 @@
 body.light{--bg:#f4f5f7;--bg2:#ffffff;--bg3:#eef0f4;--bg4:#dbdee6;--card:#ffffff;--txt:#0a0a0c;--mu:#62627a;--br:#d2d5df;--text:#0a0a0c;--muted:#62627a;--border:#d2d5df}
 body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--txt);min-height:100vh;overflow-x:hidden;padding-bottom:40px;-webkit-user-select:none;user-select:none}
 
-/* topbar */
+
 .tb{background:var(--bg2);padding:0 16px;height:52px;display:flex;align-items:center;position:sticky;top:0;z-index:100;border-bottom:1px solid var(--br);backdrop-filter:blur(10px)}
 .logo{font-size:17px;font-weight:900;letter-spacing:1px;color:var(--ac);display:flex;align-items:center;gap:8px}
 
-/* search zone — shared by both tabs */
+
 .sz{padding:12px 16px 0;background:var(--bg);position:sticky;top:52px;z-index:90;box-shadow:0 4px 12px rgba(0,0,0,.3);overflow:visible}
 .sr{display:flex;align-items:center;gap:8px;margin-bottom:10px}
 .sw{flex:1;min-width:0;display:flex;align-items:center;background:var(--bg3);border:1.5px solid var(--br);border-radius:12px;padding:0 6px 0 14px;gap:8px;min-height:38px;transition:border-color .18s}
@@ -27,7 +27,7 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--txt);min-
 .sw.loading .ssp{display:inline-block}
 @keyframes ssSpin{to{transform:rotate(360deg)}}
 
-/* filters / cdd */
+
 .fi{display:flex;gap:8px;padding-bottom:16px;overflow:visible}
 .cw{flex:1;min-width:0;position:relative;user-select:none}
 .cb{width:100%;box-sizing:border-box;background:var(--bg3);color:var(--txt);border:1.5px solid var(--br);border-radius:999px;padding:8px 28px 8px 14px;font-size:11px;font-weight:700;cursor:pointer;font-family:inherit;display:inline-flex;align-items:center;justify-content:flex-start;gap:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:border-color .15s,box-shadow .15s;position:relative}
@@ -46,12 +46,12 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--txt);min-
 .cd{width:7px;height:7px;border-radius:50%;background:var(--ac);display:none}
 .ci.sel .cd{display:block}
 
-/* pages */
+
 .page{display:none}.page.active{display:block}
 
-/* video results */
+
 .main{padding:12px 12px 0;max-width:1500px;margin:0 auto;width:100%}
-/* 🖥️ desktop: search bar + filters chhote rakho, poore screen pe mat phailao */
+
 @media(min-width:700px){.sr{max-width:600px}.fi{max-width:600px}}
 .rg{display:grid;grid-template-columns:1fr;gap:4px;margin-bottom:24px}
 @media(min-width:480px){.rg{grid-template-columns:repeat(2,1fr);gap:10px}}
@@ -61,21 +61,21 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--txt);min-
 @media(min-width:1600px){.rg{grid-template-columns:repeat(6,1fr);gap:16px}}
 .rg.mn .pb{display:none}
 
-/* file card */
+
 .fc{background:var(--card);border-radius:8px;overflow:hidden;border:1px solid var(--br);cursor:pointer;transition:border-color .2s}
 .fc:active{border-color:rgba(229,9,20,.5);transform:scale(.96);transition:transform .1s}
-/* 🖥️ desktop: mouse hover pe card lift + title highlight */
+
 @media(hover:hover){
   .fc{transition:border-color .2s,transform .2s}
   .fc:hover{border-color:rgba(229,9,20,.55);transform:translateY(-3px)}
   .fc:hover .fn{color:var(--ac)}
 }
 
-/* shimmer — shared by poster-box & act-card poster */
+
 @keyframes shimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}
 .sh{background:linear-gradient(90deg,var(--bg3) 0,#2a2a38 50%,var(--bg3) 100%);background-size:200% 100%;animation:shimmer 1.5s infinite linear}
 
-/* poster box (video) */
+
 .pb{position:relative;padding-top:56.25%;overflow:hidden}
 .pb{background:linear-gradient(90deg,var(--bg3) 0,#2a2a38 50%,var(--bg3) 100%);background-size:200% 100%;animation:shimmer 1.5s infinite linear}
 .fp{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .3s}
@@ -83,9 +83,9 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--txt);min-
 .pt{position:absolute;top:0;left:0;right:0;z-index:2;display:flex;align-items:center;align-content:flex-start;flex-wrap:wrap;gap:5px;padding:7px 8px}
 .tc{background:rgba(0,0,0,.75);backdrop-filter:blur(8px);color:#fff;border-radius:5px;padding:2px 7px;font-size:10px;font-weight:800;letter-spacing:.8px;border:1px solid rgba(255,255,255,.14)}
 .sc{background:rgba(0,0,0,.6);backdrop-filter:blur(8px);color:#e0e0e0;border-radius:5px;padding:2px 7px;font-size:10px;font-weight:600;border:1px solid rgba(255,255,255,.08)}
-/* ⏱️ video duration chips */
+
 .dc{background:rgba(0,0,0,.75);backdrop-filter:blur(8px);color:#fff;border-radius:5px;padding:2px 7px;font-size:10px;font-weight:700;letter-spacing:.3px;border:1px solid rgba(255,255,255,.14);font-variant-numeric:tabular-nums}
-/* 🖼️ resolution chip — 1280×720 → "720p", 1920×1080 → "1080p" (khali to banta hi nahi) */
+
 .rc{background:rgba(0,0,0,.75);backdrop-filter:blur(8px);color:#ffd166;border-radius:5px;padding:2px 7px;font-size:10px;font-weight:800;letter-spacing:.3px;border:1px solid rgba(255,209,102,.35)}
 .td{color:var(--mu);font-size:11px;font-weight:600;font-variant-numeric:tabular-nums}
 .tr{color:#ffd166;font-size:11px;font-weight:800}
@@ -103,7 +103,7 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--txt);min-
 .te span{font-size:10px;color:var(--mu);text-align:center}
 .rb{background:var(--ac);color:#fff;border:none;padding:5px 12px;border-radius:4px;font-size:11px;font-weight:700;cursor:pointer;font-family:inherit}
 
-/* text mode */
+
 .ti{display:flex;align-items:center;gap:6px;padding:9px 10px 0;flex-wrap:wrap;margin-bottom:4px}
 .tt{background:var(--bg4);color:var(--mu);border-radius:5px;padding:2px 7px;font-size:9px;font-weight:800;letter-spacing:.8px;border:1px solid var(--br)}
 .ts{color:var(--mu);font-size:11px}
@@ -113,17 +113,17 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--txt);min-
 .tp.archive{background:#7c2d12;color:#fdba74;border:1px solid #fb923c}
 .tp.master{background:#3b0764;color:#d8b4fe;border:1px solid #a855f7}
 
-/* card body */
+
 .fb{padding:9px 10px 11px}
 .fn{color:var(--txt);font-size:12.5px;font-weight:600;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;cursor:pointer;transition:color .18s}
 .fn:active{color:var(--ac)}
 
-/* state box — shared */
+
 .stb{text-align:center;padding:60px 20px;color:var(--mu);grid-column:1/-1;font-weight:500;line-height:1.6}
 .sti{font-size:40px;margin-bottom:12px}
 .stt{font-size:15px;font-weight:700;color:var(--txt);margin-bottom:6px}
 
-/* pagination — shared */
+
 .pg{display:none;justify-content:center;align-items:center;gap:12px;padding:16px 0 10px}
 .pb2{background:var(--bg4);color:var(--txt);border:1px solid var(--br);border-radius:8px;padding:8px 20px;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit;transition:background .15s,transform .15s}
 .pb2:disabled{opacity:.35;cursor:not-allowed}
@@ -134,12 +134,12 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--txt);min-
 
 
 
-/* card entrance animation */
+
 @keyframes cardEnter{0%{opacity:0;transform:translateY(36px) scale(.93)}55%{opacity:1;transform:translateY(-5px) scale(1.015)}75%{transform:translateY(2px) scale(.998)}100%{opacity:1;transform:translateY(0) scale(1)}}
 .ce{opacity:0}
 .ce.cv{animation:cardEnter .6s cubic-bezier(.34,1.2,.64,1) forwards}
 
-/* toast */
+
 .toast{position:fixed;bottom:68px;left:50%;transform:translateX(-50%) translateY(100px);background:var(--ac);color:#fff;padding:10px 22px;border-radius:30px;font-weight:700;font-size:13px;transition:.3s;z-index:100001;white-space:nowrap;box-shadow:0 4px 15px rgba(0,0,0,.4);border:1px solid rgba(255,255,255,.1);pointer-events:none}
 .toast.show{transform:translateX(-50%) translateY(0)}
 __BRAND_CSS__
@@ -149,7 +149,7 @@ __BRAND_CSS__
 
 <div class="tb"><div class="logo" aria-label="FastFinder">__BRAND_MARKUP__</div></div>
 
-<!-- VIDEOS PAGE -->
+
 
   <div class="sz">
     <div class="sr">
@@ -186,7 +186,7 @@ __BRAND_CSS__
   </div>
 
 
-<!-- TOAST -->
+
 <div class="toast" id="toast"></div>
 
 __PLAYER_UI__
@@ -201,14 +201,14 @@ const ID=tg.initData||'';
 const H={'X-Telegram-Init-Data':ID};
 window.INLINE_PLAYER_HEADERS=H;
 
-// state
+
 let curOff=0,nextOff='',curCol='all',curPage=1,offHist=[];
 let searchReqId=0;
-let pMode=MediaView.media('__DEFAULT_MEDIA_MODE__'); /* 🎛️ default injected from web_assets.DEFAULT_MEDIA_MODE */
+let pMode=MediaView.media('__DEFAULT_MEDIA_MODE__'); 
 let miniMediaFiles={};
 
 
-// init mode
+
 if(pMode==='none'){
   Q('#cmMode .ci').forEach(i=>i.classList.remove('sel'));
   Q1('#cmMode [data-val="none"]').classList.add('sel');
@@ -224,7 +224,7 @@ MediaView.subscribe(value=>{
   Q1('#results').classList.toggle('mn',mode==='none');doSearch(0,true);
 });
 
-// helpers
+
 function Q(s,p=document){return p.querySelectorAll(s)}
 function Q1(s,p=document){return p.querySelector(s)}
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
@@ -249,7 +249,7 @@ function stagger(el){
   cards.forEach(c=>obs.observe(c));
 }
 
-// CDD (custom dropdown)
+
 function tCdd(id){
   let btn=Q1('#cb'+id),menu=Q1('#cm'+id),open=menu.classList.contains('open');
   Q('.cm').forEach(m=>m.classList.remove('open'));
@@ -280,7 +280,7 @@ document.addEventListener('click',e=>{
 
 
 
-// video search
+
 let qLiveTimer;
 Q1('#q').addEventListener('input',()=>{
   clearTimeout(qLiveTimer);
@@ -357,14 +357,14 @@ async function doSearch(off,allowEmpty){
   }catch(e){if(myReq===searchReqId){qWrap.classList.remove('loading');showErr('generic','Connection fail. Dobara try karo.');}}
 }
 
-// Playback uses the shared unified player from web/player_assets.py.
+
 window.showToast=toast;
 function miniPlayFile(card){let f=miniMediaFiles[card.dataset.fid];if(f)openInlinePlayer(f.file_id,f.name);}
 
 function next(){if(nextOff){offHist.push(curOff);curPage++;doSearch(nextOff);}}
 function prev(){if(curPage>1){curPage--;doSearch(offHist.length?offHist.pop():0,true);}}
 
-// initial load — restore last search this session, else show recent files
+
 if(ID){
   let savedQ=sessionStorage.getItem('ff_ma_q');
   if(savedQ){Q1('#q').value=savedQ;doSearch(0);}else{doSearch(0,true);}

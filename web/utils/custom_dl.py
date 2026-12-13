@@ -45,8 +45,8 @@ _RETRY_ERRORS = tuple(
 
 
 # ─────────────────────────────────────────────────────────
-# ✅ FIX: async हटाया — ये pure math functions हैं,
-#         await करने की कोई ज़रूरत नहीं थी
+# ✅ FIX: async removed — these are pure math functions,
+#         there was no need to await them
 # ─────────────────────────────────────────────────────────
 def chunk_size(length):
     return 2 ** max(min(math.ceil(math.log2(length / 1024)), 10), 2) * 1024

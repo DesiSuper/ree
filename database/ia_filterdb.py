@@ -39,16 +39,16 @@ db = client[DATABASE_NAME]
 primary = db["Primary"]
 cloud   = db["Cloud"]
 archive = db["Archive"]
-# 🌟 Master — Primary + Cloud + Archive का automatic, deduped union. Index के
-# समय हर फाइल यहाँ भी आती है (mirror), पर एक ही file_id दोबारा insert नहीं
-# होता — चाहे वो दूसरे source collection से क्यों न आ रही हो। ग्रुप-बिल्डिंग
-# और डिफ़ॉल्ट सर्च इसी से चलते हैं, इसलिए एक ही फाइल बार-बार scan/search
-# नहीं होती और सब कुछ तेज़ रहता है।
+# 🌟 Master — automatic, deduped union of Primary + Cloud + Archive. At index
+# time every file also lands here (mirror), but the same file_id is never
+# inserted twice — even when it comes from another source collection. Group
+# building and default search run on this, so one file is never scanned or
+# searched repeatedly and everything stays fast.
 master  = db["Master"]
-actors  = db["Actors"]  # 🎭 एक्टर प्रोफाइल के लिए डेटाबेस कलेक्शन
-posts   = db["Posts"]   # 📝 नया पोस्ट्स (CMS) कलेक्शन
+actors  = db["Actors"]  # 🎭 Database collection for actor profiles
+posts   = db["Posts"]   # 📝 New Posts (CMS) collection
 groups  = db["QualityGroups"]      # 🗂️ Quality/series groups; legacy collection name, separate from bot chats
-group_seq = db["QualityGroupSeq"]  # ग्रुप नंबर (1, 2, 3...) का counter
+group_seq = db["QualityGroupSeq"]  # Counter for group numbers (1, 2, 3...)
 group_search_cursors = db["GroupSearchCursors"]  # Expiring large grouped-search snapshots
 recycle_bin = db["RecycleBin"]  # 🗑 Deleted files kept for admin-only restore
 
@@ -60,12 +60,12 @@ COLLECTIONS = {
     "actors":  actors,
 }
 
-# ✅ DRY: COLLECTIONS में "actors" भी है, पर उसका schema फाइलों जैसा (file_ref /
-# file_name / thumb_url) नहीं है। इसलिए ensure_indexes(), delete_files() और
-# warmup.py — तीनों में अलग-अलग `if name == "actors": continue` लिखा गया था
-# (warmup.py में दो बार)। एक जगह छूट जाने पर actor के ObjectId को Telegram
-# file_id समझकर भेजने की कोशिश होती थी। अब सिर्फ़ file-schema वाले collections
-# का यह subset इस्तेमाल होता है, exclusion की कोई कॉपी नहीं बची।
+# ✅ DRY: COLLECTIONS also contains "actors", but its schema is not file-like
+# (file_ref / file_name / thumb_url). That is why ensure_indexes(), delete_files()
+# and warmup.py each had their own `if name == "actors": continue` checks
+# (twice in warmup.py). Miss one spot and it would try to send an actor's
+# ObjectId as a Telegram file_id. Now only this file-schema subset is used;
+# no duplicate exclusions remain.
 FILE_COLLECTIONS = {k: v for k, v in COLLECTIONS.items() if k != "actors"}
 
 
@@ -206,7 +206,7 @@ STATS_CACHE_TTL = 60
 # ⚡ INDEXES — Dynamic Configuration
 # ─────────────────────────────────────────────────────────
 async def ensure_indexes():
-    # 1. File-collection Indexes (actors का schema अलग है, उसके indexes नीचे बने हैं)
+    # 1. File-collection indexes (actors has a different schema; its indexes are built below)
     for name, col in FILE_COLLECTIONS.items():
         try:
             if USE_CAPTION_FILTER:
@@ -230,7 +230,7 @@ async def ensure_indexes():
         if "already exists" not in str(e) and "IndexKeySpecsConflict" not in str(e) and "IndexOptionsConflict" not in str(e):
             logger.warning(f"Actor Index warning: {e}")
 
-    # 2b. Quality-groups indexes (+ पहले गलती से बॉट के "Groups" कलेक्शन पर बने 2 index साफ़)
+    # 2b. Quality-groups indexes (+ cleanup of the 2 indexes accidentally built on the bot's "Groups" collection)
     for _old in ("groups_members_idx", "groups_name_idx"):
         try:
             await db["Groups"].drop_index(_old)
@@ -336,13 +336,13 @@ async def get_saved_group_counts():
 
 # ─────────────────────────────────────────────────────────
 # 🗂️ UNIVERSAL DIRECTORY COUNTS (actors / apps / websites)
-# ✅ DRY + FAST: यह 4-लाइन वाला ब्लॉक 3 जगह कॉपी था (commands./stats,
-# commands.ui_cb, web/stats_routes)। अब एक ही helper है, और तीनों count_documents
-# पहले sequentially चलते थे (3 round-trips) — अब asyncio.gather से parallel हैं,
-# यानी stats page/command पर ~2 round-trip का समय बचता है।
+# ✅ DRY + FAST: this 4-line block was copied in 3 places (commands./stats,
+# commands.ui_cb, web/stats_routes). Now there is one helper, and the three
+# count_documents calls used to run sequentially (3 round-trips) — they are now
+# parallel via asyncio.gather, saving ~2 round-trips on the stats page/command.
 # ─────────────────────────────────────────────────────────
 async def get_directory_counts():
-    """(total, actors, apps, websites) लौटाता है; DB फेल हो तो सब 0।"""
+    """Returns (total, actors, apps, websites); all 0 on DB failure."""
     try:
         total, apps, websites = await asyncio.gather(
             actors.count_documents({}),
@@ -357,13 +357,13 @@ async def get_directory_counts():
 
 # ─────────────────────────────────────────────────────────
 # 📝 POSTS CMS CATEGORY COUNTS
-# ✅ DRY: यही aggregation commands.py (_get_post_stats) और web/stats_routes.py दोनों
-# में अलग-अलग लिखी थी। पूरा array RAM में लोड करने की बजाय MongoDB ही group-by
-# करता है। posts collection handle भी अब एक ही है (web/post_routes.py पहले अपना
-# अलग `motor_db.db["Posts"]` बनाता था)।
+# ✅ DRY: this same aggregation was written separately in commands.py (_get_post_stats)
+# and web/stats_routes.py. Instead of loading the whole array into RAM, MongoDB
+# does the group-by. The posts collection handle is also shared now
+# (web/post_routes.py used to build its own `motor_db.db["Posts"]`).
 # ─────────────────────────────────────────────────────────
 async def get_post_category_counts():
-    """(total, movies, web_series, app_video, adult) लौटाता है।"""
+    """Returns (total, movies, web_series, app_video, adult)."""
     counts = {}
     try:
         pipeline = [{"$group": {"_id": {"$ifNull": ["$category", "Uncategorized"]},
@@ -903,7 +903,7 @@ def _build_regex(query: str):
     except Exception: return re.compile(re.escape(query), flags=re.IGNORECASE)
 
 # ─────────────────────────────────────────────────────────
-# 📑 SHARED PROJECTION (पहले यह 7 जगह हुबहू टाइप किया गया था)
+# 📑 SHARED PROJECTION (previously typed out verbatim in 7 places)
 # ✅ meta bhi projection me hai — web/search API ko resolution & container
 # chahiye hoti hai (filter/dropdown ke liye), aur yeh sirf ~40 bytes/doc ka hai.
 # ─────────────────────────────────────────────────────────
@@ -957,19 +957,19 @@ def doc_resolution_text(doc):
 
 # ─────────────────────────────────────────────────────────
 # 🧩 QUERY → MONGO FILTER BUILDER (single source of truth)
-# ✅ DRY: यह वही logic है जो पहले _search() और get_search_results() दोनों में
-# अलग-अलग लिखा था (clean_query → strict_query → $text, वरना regex $or, और lang
-# होने पर $and wrap)। दोनों copies में कभी भी divergence हो सकता था — यानी bot
-# और web एक ही query पर अलग filter चला सकते थे। अब एक ही जगह बनता है।
+# ✅ DRY: this is the same logic that was written separately in both _search()
+# and get_search_results() before (clean_query → strict_query → $text, else
+# regex $or, and $and wrap when lang is set). The two copies could diverge at
+# any time — bot and web could run different filters on the same query; now it is built in one place.
 # ─────────────────────────────────────────────────────────
 def _strict_text_query(raw_query: str) -> str:
-    """quotes हटाकर हर शब्द को individually quoted strict $text query बनाता है"""
+    """Strips quotes and builds a strict $text query with each word individually quoted"""
     clean = (raw_query or "").replace('"', '').replace("'", "").strip()
     words = clean.split()
     return " ".join(f'"{w}"' for w in words)
 
 def build_query_filter(raw_query: str, regex, lang=None):
-    """(mongo_filter, is_text_search) लौटाता है; कुछ भी match न बन पाए तो (None, False)"""
+    """Returns (mongo_filter, is_text_search); (None, False) when no match can be built"""
     strict_query = _strict_text_query(raw_query)
     if strict_query:
         flt = {"$text": {"$search": strict_query}}
@@ -996,7 +996,7 @@ def _apply_group_filter(flt, exclude_grouped=False, grouped_only=False):
 
 
 def _tag_docs(docs, col_name: str):
-    """हर doc पर file_id/source_col भरता है (UI/JSON दोनों को चाहिए)"""
+    """Fills file_id/source_col on each doc (needed by both UI and JSON)"""
     for doc in docs:
         doc["file_id"] = doc["_id"]
         doc["source_col"] = col_name
@@ -1029,7 +1029,7 @@ async def _search(col, raw_query: str, regex, offset: int, limit: int, lang=None
         # differently sorted regex stream midway would repeat or skip files.
         if offset and await col.find(flt, {"_id": 1}).limit(1).to_list(length=1):
             return [], 0
-        # text-search खाली आया तो नीचे regex fallback चलता है
+        # text search came back empty — the regex fallback below runs
         flt, is_text = build_query_filter("", regex, lang)
         if not flt:
             return [], 0
@@ -1059,8 +1059,8 @@ async def get_search_results(query, max_results, offset=0, lang=None, collection
     raw_query  = str(query).strip()
     regex      = _build_regex(raw_query)
 
-    # ✅ DRY: पहले यहाँ query-cleaning दोबारा inline लिखी थी; अब वही shared
-    # build_query_filter() इस्तेमाल होता है जो _search() भी use करता है।
+    # ✅ DRY: query-cleaning used to be written inline here a second time; now the
+    # shared build_query_filter() is used — the same one _search() uses.
     flt, is_text = build_query_filter(raw_query, regex, lang)
     if not flt:
         return [], "", 0, collection_type
@@ -1100,10 +1100,10 @@ async def get_search_results(query, max_results, offset=0, lang=None, collection
 
     if collection_type == "all":
 
-        # ✅ FIX: filter.py (bot साइड) पहले से computed counts (cached_counts) भेजता है
-        # ताकि सिर्फ़ page बदलने पर तीनों collections को दोबारा count_documents ना
-        # करना पड़े (fast pagination)। bypass_count यहाँ हमेशा False रहता है (bot
-        # हमेशा असली गिनती चाहता है, web अलग से bypass_count=True भेजता है)।
+        # ✅ FIX: filter.py (bot side) sends pre-computed counts (cached_counts)
+        # so changing pages does not count_documents all three collections again
+        # (fast pagination). bypass_count is always False here (the bot always
+        # wants the real count; web sends bypass_count=True separately).
         if cached_counts and all(k in cached_counts for k in ("primary", "cloud", "archive")):
             cnt_p, cnt_c, cnt_a = cached_counts["primary"], cached_counts["cloud"], cached_counts["archive"]
         else:
@@ -1113,8 +1113,8 @@ async def get_search_results(query, max_results, offset=0, lang=None, collection
                 get_count(archive, flt, bypass_count)
             )
 
-        # ✅ FIX: caller (bot) को असली breakdown counts वापस दो ताकि UI में दिखा सके
-        # और अगली बार cached_counts के तौर पर वापस भेज सके
+        # ✅ FIX: return real breakdown counts to the caller (bot) so the UI can
+        # show them and send them back as cached_counts next time
         if counts_out is not None:
             counts_out["primary"], counts_out["cloud"], counts_out["archive"] = cnt_p, cnt_c, cnt_a
 
@@ -1163,7 +1163,7 @@ async def get_search_results(query, max_results, offset=0, lang=None, collection
                                        cached_total=cached_total)
         actual_src = "All" if collection_type == "master" else collection_type.capitalize()
         if not results: total = 0
-        # ✅ FIX: single-collection टैब (primary/cloud/archive) के लिए भी counts_out भरो
+        # ✅ FIX: also fill counts_out for single-collection tabs (primary/cloud/archive)
         if counts_out is not None:
             counts_out[collection_type] = total
 
@@ -1322,8 +1322,8 @@ async def _find_db_spell_suggestions(query, limit, collection_type):
 
 
 # ─────────────────────────────────────────────────────────
-# 🆕 RECENT FILES (कोई query ना हो तब dashboard पर दिखाने के लिए
-# — सबसे नई अपलोड की गई फाइलें, ताकि पेज खाली ना लगे)
+# 🆕 RECENT FILES (shown on the dashboard when there is no query
+# — the newest uploaded files, so the page never looks empty)
 # ─────────────────────────────────────────────────────────
 async def get_recent_files(max_results, offset=0, collection_type="all"):
     if collection_type == "all" and _master_col() is not None:
@@ -1332,7 +1332,7 @@ async def get_recent_files(max_results, offset=0, collection_type="all"):
     proj = {**FILE_PROJECTION, "added_on": 1}
 
     if collection_type == "all":
-        take = offset + max_results + 1  # +1 ताकि has_more पता चल सके
+        take = offset + max_results + 1  # +1 so has_more can be detected
         merged = []
         for col in (primary, cloud, archive):
             cursor = col.find({}, proj).sort([('added_on', -1), ('_id', -1)]).limit(take)
@@ -1360,23 +1360,23 @@ async def get_recent_files(max_results, offset=0, collection_type="all"):
 
 
 # ─────────────────────────────────────────────────────────
-# 🗑 DELETE FILES  (✅ DELETE_CHANNEL बैकअप इंजन)
-# सिर्फ़ /delete (regex targeted delete) और web के /api/delete में डिलीट होने से
-# पहले फाइल DELETE_CHANNEL में फॉरवर्ड होती है। /delete_all (पूरा collection wipe)
-# में बैकअप जानबूझकर स्किप किया गया है।
+# 🗑 DELETE FILES  (✅ DELETE_CHANNEL backup engine)
+# Before a delete via /delete (regex targeted delete) or web /api/delete, the
+# file is forwarded to DELETE_CHANNEL. /delete_all (full collection wipe)
+# deliberately skips the backup.
 # ─────────────────────────────────────────────────────────
 async def _backup_before_delete(doc):
-    """किसी फाइल डॉक्युमेंट को डिलीट से पहले DELETE_CHANNEL में बैकअप भेजता है।
-    बैकअप फेल हो जाए तो भी डिलीट को नहीं रोकता — बस warning log करके आगे बढ़ता है
-    (ताकि Telegram flood/network दिक्कत की वजह से admin का delete operation अटके नहीं)।"""
+    """Backs up a file document to DELETE_CHANNEL before deleting it.
+    A failed backup never blocks the delete — it just logs a warning and moves on
+    (so a Telegram flood or network hiccup never stalls an admin's delete operation)."""
     if not DELETE_CHANNEL or not getattr(temp, "BOT", None):
         return
     file_ref = doc.get("file_ref")
     if not file_ref:
         return
-    # सिर्फ़ असली कैप्शन (अगर था) वरना फाइल का नाम — कोई extra टेक्स्ट/इमोजी नहीं
+    # Only the real caption (if any), else the file name — no extra text/emoji
     caption = doc.get("caption") or doc.get("file_name") or ""
-    for _attempt in range(2):  # 1 असली कोशिश + 1 FloodWait के बाद रिट्राई
+    for _attempt in range(2):  # 1 real try + 1 retry after FloodWait
         try:
             await temp.BOT.send_cached_media(chat_id=DELETE_CHANNEL, file_id=file_ref, caption=caption)
             return
@@ -2184,7 +2184,7 @@ def build_actor_search_filter(actor_name, tags_list=None):
 
 
 async def get_actor_search_results(actor_name, tags_list, max_results, offset=0, collection_type="all"):
-    """नाम और सभी कस्टमाइज्ड टैग्स को मिलाकर सिंक करता है ताकि वाइल्डकार्ड क्रैश न हो।"""
+    """Syncs the name with all customized tags so wildcards never crash."""
     _, reg_flt, _ = build_actor_search_filter(actor_name, tags_list)
     if not reg_flt:
         return [], ""
@@ -2217,7 +2217,7 @@ async def get_actor_search_results(actor_name, tags_list, max_results, offset=0,
 # 🗑️ ACTOR PROFILE & GALLERY ELEMENT PURGE PIPELINE (NEW UPGRADE)
 # ─────────────────────────────────────────────────────────
 async def delete_actor_profile(actor_id):
-    """डेटाबेस से एक्टर की पूरी प्रोफाइल डिलीट करता है।"""
+    """Deletes an actor's full profile from the database."""
     try:
         res = await actors.delete_one({"_id": ObjectId(actor_id)})
         return bool(res.deleted_count)

@@ -24,7 +24,7 @@ async def restart_bot(c, m):
     with open('restart.txt', 'w') as f:
         f.write(f"{m.chat.id} {msg.id}")
 
-    # सॉकेट्स क्लोज़ करें और गार्बेज कलेक्ट करके फ्रेश पाइथन इंस्टेंस चालू करें
+    # close sockets, garbage-collect, and start a fresh Python instance
     gc.collect()
     os.execl(sys.executable, sys.executable, "bot.py")
 

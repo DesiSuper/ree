@@ -5,7 +5,7 @@ from bson.objectid import ObjectId
 from utils import temp
 from info import MAX_WEB_RESULTS, MEDIA_STORAGE_CHANNEL
 from database.ia_filterdb import actors, delete_actor_profile, delete_gallery_image_by_index
-# ✅ DRY: fast_json + DIRECTORY_CSS अब web_assets से आते हैं (पहले दोनों यहाँ copy थे)
+# ✅ DRY: fast_json + DIRECTORY_CSS now come from web_assets (both used to be copied here)
 from web.web_assets import build_page, get_auth, fast_json, DIRECTORY_CSS, DIRECTORY_FILTER_CSS, DEFAULT_CATALOG_MODE, DEFAULT_MEDIA_MODE, render_category_picker
 from web.search_api import actor_search_page, _invalidate_search_caches, _GroupCursorLimitError, _GroupCursorStorageError
 from web.dashboard_routes import SEARCH_PANEL_CSS, GROUP_CARD_CSS, GROUP_ENGINE_JS
@@ -232,8 +232,8 @@ async def api_directory_search(req):
 
 
 # ─────────────────────────────────────────────────────────
-# 🧩 SHARED PROFILE FORM (Create + Edit दोनों इसी से बनते हैं)
-#    नया फ़ील्ड जोड़ना हो तो सिर्फ यहाँ जोड़ें — दोनों फॉर्म में अपने-आप आ जाएगा।
+# 🧩 SHARED PROFILE FORM (both Create + Edit are built from this)
+#    To add a new field, add it only here — it will appear in both forms automatically.
 # ─────────────────────────────────────────────────────────
 def _clean_link(v):
     """Accept web links only, including scheme-less domains; never truncate URLs."""
@@ -611,10 +611,10 @@ async def actor_profile_display(req):
     if not gallery_list:
         gallery_grid_html += '<div class="actor-gallery-empty">🖼️ The gallery is empty.</div>'
     else:
-        # ✅ CACHE FIX: /api/actor/photo 1-साल immutable cache भेजता है — बिना version
-        # param के delete/upload के बाद browser पुरानी image (पुराने gallery_idx URL से)
-        # दिखाता रहता था, जिससे लगता था कि photo delete ही नहीं हुई। अब &v={gallery_v}
-        # हर बदलाव पर URL बदल देता है।
+        # ✅ CACHE FIX: /api/actor/photo sends a 1-year immutable cache — without a version
+        # param, after delete/upload the browser kept showing the old image (from the old gallery_idx URL),
+        # which looked like the photo had not been deleted. Now &v={gallery_v}
+        # changes the URL on every change.
         gallery_v = actor.get("gallery_revision") or int(actor.get("gallery_updated_at") or actor.get("photo_updated_at") or actor.get("created_at") or 0)
         gallery_urls = [f"/api/actor/photo?id={actor_id}&gallery_idx={i}&v={gallery_v}" for i in range(len(gallery_list))]
         g_items = "".join([f'<div class="gallery-item-wrap actor-gal-enter" role="button" tabindex="0" aria-label="Enlarge image" data-src="{gallery_urls[i]}" data-idx="{i}" onclick="openLightbox(\'{gallery_urls[i]}\',{i})"><img src="{gallery_urls[i]}" class="gallery-item" loading="lazy" onload="this.classList.add(\'on\')" onerror="this.classList.add(\'on\')">' + (f'<button class="gallery-del-btn" title="Remove" onclick="deleteGalleryImage(\'{actor_id}\', {i}, event)">✕</button>' if role=='admin' else "") + '</div>' for i in range(len(gallery_list))])
@@ -1130,8 +1130,8 @@ async def api_actor_delete(req):
     if role != 'admin': return web.json_response({"error": "Unauthorized"}, status=403, dumps=fast_json)
     if not req.query.get("id"): return web.json_response({"error": "Missing ID"}, status=400, dumps=fast_json)
     try:
-        # ✅ DUPLICATION FIX: database/ia_filterdb.py का delete_actor_profile()
-        # पहले से मौजूद था, यहाँ दोबारा actors.delete_one() लिखने की जरूरत नहीं।
+        # ✅ DUPLICATION FIX: database/ia_filterdb.py's delete_actor_profile()
+        # already existed — no need to write actors.delete_one() again here.
         ok = await delete_actor_profile(req.query.get("id"))
         if not ok: return web.json_response({"error": "Actor not found"}, status=404, dumps=fast_json)
         return web.json_response({"success": True}, dumps=fast_json)

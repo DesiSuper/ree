@@ -8,20 +8,20 @@ from pyrogram import enums
 from pyrogram.errors import FloodWait
 
 from info import TIME_ZONE
-# ✅ DRY: premium plan का reset-state dict database layer से ही आता है (एक ही जगह
-# define है), ताकि utils/premium/users_chats_db तीनों में वही 11 keys रहें।
+# ✅ DRY: the premium plan's reset-state dict comes from the database layer itself
+# (defined in one place) so utils/premium/users_chats_db all keep the same 11 keys.
 from database.users_chats_db import db
 
 logger = logging.getLogger(__name__)
 
 # ─────────────────────────────────────────────
 # 🧠 TEMP RUNTIME STORAGE (Central context bucket)
-# ✅ FIX: USER_SESSIONS और REG_PENDING पहले यहाँ declared नहीं थे — login_routes.py
-# में `hasattr()` चेक करके runtime पर बनाए जाते थे, और web_assets.py / dashboard_
-# routes.py / users_chats_db.py में फिर `hasattr()` से पढ़े जाते थे। उसका नतीजा यह
-# था कि पहले login से पहले users_chats_db.get_today_logged_in_users_count() का
-# RAM-session वाला हिस्सा चुपचाप skip हो जाता था। अब सारे buckets एक ही जगह
-# declared हैं, इसलिए कहीं भी hasattr guard की ज़रूरत नहीं।
+# ✅ FIX: USER_SESSIONS and REG_PENDING were not declared here before — login_routes.py
+# created them at runtime after a `hasattr()` check, and web_assets.py / dashboard_
+# routes.py / users_chats_db.py then read them via `hasattr()` again. The result was
+# that before the first login, the RAM-session part of
+# users_chats_db.get_today_logged_in_users_count() was silently skipped. All buckets
+# are now declared in one place, so no hasattr guards are needed anywhere.
 # ─────────────────────────────────────────────
 class temp(object):
     START_TIME = 0
@@ -80,12 +80,12 @@ async def react_to_message(message, reactions, big=False):
 _rate_limits = {}
 
 def is_rate_limited(user_id, action, seconds):
-    """हैवी प्रीमियम कमांड्स पर स्पैम रोकता है और रैम को फ़ोर्स फ्लश करता है।"""
+    """Blocks spam on heavy premium commands and force-flushes RAM."""
     key = f"{user_id}:{action}"
     now = time.time()
     
-    # स्मार्ट पीरियोдिक क्लीनअप (Koyeb RAM Safe Protection)
-    if len(_rate_limits) > 300: # रैम लीक गार्ड थ्रेशोल्ड लिमिट 300 पर लॉक
+    # smart periodic cleanup (Koyeb RAM Safe Protection)
+    if len(_rate_limits) > 300: # RAM leak guard threshold locked at 300
         cutoff = now - 60 
         expired_keys = [k for k, v in _rate_limits.items() if v < cutoff]
         for k in expired_keys:
@@ -112,12 +112,12 @@ async def is_check_admin(bot, chat_id, user_id):
 # ─────────────────────────────────────────────
 # 🌍 SHARED LOCAL-TIME HELPER (naive datetime, TIME_ZONE-aware)
 # ─────────────────────────────────────────────
-# ⚠️ नोट: database/users_chats_db.py में भी एक get_local_now() है, लेकिन वो
-# tzinfo-AWARE datetime लौटाता है (delete-queue scheduling के लिए)। यह वाला
-# जानबूझकर naive (tzinfo-stripped) रखा गया है क्योंकि premium plan के 'expire'
-# स्ट्रिंग्स strptime से naive datetime के रूप में पार्स होते हैं और naive vs
-# tz-aware datetime compare करने पर Python TypeError देता है। इसलिए दोनों को
-# जानबूझकर अलग रखा गया है, मर्ज मत करना।
+# ⚠️ Note: database/users_chats_db.py also has a get_local_now(), but that one returns
+# a tzinfo-AWARE datetime (for delete-queue scheduling). This one is deliberately kept
+# naive (tzinfo-stripped) because premium plan 'expire' strings parse via strptime as
+# naive datetimes, and comparing naive vs tz-aware datetimes raises TypeError in
+# Python. The two are therefore kept separate on purpose — do not merge them.
+# Deliberately kept separate — do not merge them.
 def get_local_now():
     tz = ZoneInfo(TIME_ZONE)
     return datetime.now(tz).replace(tzinfo=None)
@@ -125,8 +125,8 @@ def get_local_now():
 # ─────────────────────────────────────────────
 # 💎 PREMIUM AUTO-VALIDATOR (Perfect info.py TIME_ZONE Sync)
 # ─────────────────────────────────────────────
-# ❌ FIX: 'broadcast_messages' (पुराना भारी ब्रॉडकास्ट इंजन कबाड़) पूरी तरह डिलीटेड। 
-# इससे नो-रिपिटिशन रूल और क्लीन आर्किटेक्चर लागू होता है।
+# ❌ FIX: 'broadcast_messages' (the old heavy broadcast-engine junk) is fully deleted.
+# This enforces the no-repetition rule and a clean architecture.
 
 # ─────────────────────────────────────────────
 # ⚙️ TTL SETTINGS CACHE (Bounded Memory Leak Proof)
@@ -143,7 +143,7 @@ async def get_settings(group_id):
             
     data = await db.get_settings(group_id)
     
-    # ✅ FIX: इन-मेमोरी डिक्शनरी को अनकैप्ड बढ़ने से रोकने के लिए बाउंडेड कैशे गार्ड
+    # ✅ FIX: bounded cache guard to stop the in-memory dictionary from growing uncapped
     if len(_settings_cache) > 200:
         _settings_cache.clear()
         
@@ -197,19 +197,19 @@ def get_duration_str(seconds):
     return f"{minutes}:{secs:02d}"
 
 def get_wish():
-    # ✅ FIX: कचरा टेक्स्ट और अशुद्धियों को हटाकर कस्टमाइज्ड टाइमज़ोन विश इंजन सिंक किया गया
+    # ✅ FIX: garbage text and typos removed; synced with the custom timezone wish engine
     tz = ZoneInfo(TIME_ZONE)
     h = datetime.now(tz).hour
     return "ɢᴏᴏᴅ ᴍᴏʀɴɪɴɢ 🌞" if h < 12 else "ɢᴏᴏᴅ ᴀꜰᴛᴇʀɴᴏᴏɴ 🌗" if h < 18 else "ɢᴏᴏᴅ ᴇᴠᴇɴɪɴɢ 🌘"
 
 async def get_seconds(time_string):
-    # ✅ BUG FIX: पहले सिर्फ़ पूरे शब्द (min/hour/day) ही मान्य थे, आम shorthand
-    # जैसे "1m"/"1h"/"1d" (जो admins आमतौर पर टाइप करते हैं, और जो खुद
-    # get_readable_time() भी आउटपुट में इस्तेमाल करता है) रेगेक्स से मैच ही नहीं
-    # होते थे — चुपचाप 0 return होता, जिससे "5m" वाला default delay लग जाता और
-    # keyword में गलती से यूज़र का दिया समय (जैसे "1m") जुड़ जाता।
-    # ⚠️ ऑर्डर ज़रूरी है: लंबे शब्द ("month","hour") पहले लिखे हैं ताकि रेगेक्स
-    # उन्हें छोटे prefix ("m","h") के तौर पर गलती से आधा-अधूरा मैच न कर ले।
+    # ✅ BUG FIX: previously only full words (min/hour/day) were valid; common shorthand
+    # like "1m"/"1h"/"1d" (which admins usually type, and which get_readable_time()
+    # itself outputs) never matched the regex — it silently returned 0, so the default
+    # "5m" delay got applied and the user's time (e.g. "1m") was appended to the
+    # keyword by mistake.
+    # ⚠️ Order matters: longer words ("month","hour") come first so the regex does not
+    # accidentally half-match them as the shorter prefixes ("m","h").
     match = re.match(
         r"(\d+)\s*(month|min|mo|m|hour|hr|h|day|d|year|y|sec|s)",
         time_string.strip(),
@@ -236,11 +236,11 @@ def parse_expire_time(e):
     except: 
         return None
 
-# ❌ DEAD CODE REMOVED: यहाँ एक get_ist_str() था जो dt में +5:30 जोड़कर फॉर्मेट
-# करता था। पूरे repo में इसकी एक भी call नहीं थी (plugins/premium.py का अपना
-# format_plan_expiry() ही असली इस्तेमाल होता है, और वो +5:30 नहीं जोड़ता क्योंकि
-# premium का expire पहले से local time में स्टोर है)। नाम एक जैसा होने से यह सिर्फ़
-# confusion पैदा करता था, इसलिए हटा दिया गया।
+# ❌ DEAD CODE REMOVED: there used to be a get_ist_str() that added +5:30 to dt and
+# formatted it. Nothing in the whole repo called it (plugins/premium.py's own
+# format_plan_expiry() is what is really used, and it does not add +5:30 because
+# premium expiry is already stored in local time). The near-identical name only
+# created confusion, so it was removed.
 
 async def safe_del(c, cid, mids):
     try: 

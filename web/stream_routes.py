@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 @routes.get("/", allow_head=True)
 async def root_route_handler(request):
     role, _ = await get_auth(request)
-    if role:                                   # लॉगिन है → लैंडिंग पेज की जगह सीधे dashboard
+    if role:                                   # logged in → straight to the dashboard instead of the landing page
         raise web.HTTPFound('/dashboard')
     # ✅ BUG FIX: pehle `getattr(temp, 'U_NAME', 'AutoFilterBot')` tha, par temp.U_NAME
     # class me already `None` declared hai — isliye getattr ka default KABHI apply nahi
@@ -138,15 +138,15 @@ async def watch_handler(request):
 
 # ─────────────────────────────────────────────
 # 📐 HTTP RANGE PARSER (extracted + hardened)
-# ✅ BUG FIX: पहले यह parsing media_download() के अंदर inline थी और `r_head` try-block
-# के अंदर assign होकर बाहर इस्तेमाल होता था — अगर `int()` कहीं बीच में फेंकता तो
-# `r_head` unbound रह सकता था। साथ ही unsatisfiable range (start > file_size) पर
-# 416 की जगह आगे बढ़कर negative Content-Length बन सकता था। अब सब एक pure function
-# में है, इसलिए इसे test भी किया जा सकता है।
-# return: (first_byte, last_byte, length, is_partial) या None (416 भेजना है)
+# ✅ BUG FIX: before, this parsing was inline inside media_download() and `r_head`
+# was assigned inside the try-block but used outside — if `int()` threw somewhere
+# `r_head` could stay unbound. Also an unsatisfiable range (start > file_size)
+# could move on past 416 and build a negative Content-Length. Now everything is one pure function
+# so it can be tested too.
+# return: (first_byte, last_byte, length, is_partial) or None (send 416)
 # ─────────────────────────────────────────────
 def parse_range(header, file_size):
-    """Range header को validated (start, end, length, partial) में बदलता है।"""
+    """Converts a validated Range header into (start, end, length, partial)."""
     partial = bool(header)
     try:
         if header:
@@ -208,10 +208,10 @@ def is_message_streaming(message_id: int) -> bool:
 
 
 # ─────────────────────────────────────────────
-# 🧹 RAM TRIM — स्ट्रीम बंद होने के बाद freed memory को OS को लौटाओ
-# Python/glibc free की हुई मेमोरी अपने पास रोक लेता है, इसलिए Koyeb का Memory ग्राफ
-# वीडियो बंद होने पर भी ऊँचा दिखता है। सब स्ट्रीम खत्म होने के कुछ सेकंड बाद gc +
-# malloc_trim चलाते हैं (सिर्फ़ Linux/glibc पर; वरना चुपचाप skip)।
+# 🧹 RAM TRIM — return freed memory to the OS after a stream closes
+# Python/glibc hold on to freed memory, so Koyeb's Memory graph
+# still looks high even after a video ends. A few seconds after every stream ends,
+# run gc + malloc_trim (Linux/glibc only; silently skipped otherwise).
 # ─────────────────────────────────────────────
 _trim_task = None
 
@@ -276,7 +276,7 @@ async def media_download(request, message_id: int):
         mime_type = (guessed_type or ("video/mp4" if info.is_video else "application/octet-stream")) \
             if declared_type in ("", "application/octet-stream", "binary/octet-stream") else declared_type
 
-        # ── Range Header Parse + Clamp/Validate (देखें parse_range) ──
+        # ── Range Header Parse + Clamp/Validate (see parse_range) ──
         parsed = parse_range(request.headers.get('Range'), file_size)
         if parsed is None:
             return web.Response(

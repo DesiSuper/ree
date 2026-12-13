@@ -6,12 +6,12 @@ from aiohttp import web
 from bson.objectid import ObjectId
 from utils import temp
 from info import MEDIA_STORAGE_CHANNEL
-# ✅ DRY: Posts collection handle अब ia_filterdb से आता है — पहले यहाँ अलग से
-# `motor_db.db["Posts"]` बनाया जाता था, जबकि ia_filterdb.py में वही collection
-# पहले से मौजूद था (और उस पर text index भी बनता है)। दो handle एक ही collection
-# पर रखने का कोई फायदा नहीं था।
+# ✅ DRY: the Posts collection handle now comes from ia_filterdb — before, a separate
+# `motor_db.db[\"Posts\"]` was created here, while ia_filterdb.py already had the same collection
+# (and it even has a text index on it). Keeping two handles to one collection
+# had no benefit.
 from database.ia_filterdb import posts as posts_col
-# ✅ DRY: fast_json + DIRECTORY_CSS अब web_assets से आते हैं (पहले दोनों यहाँ copy थे)
+# ✅ DRY: fast_json + DIRECTORY_CSS now come from web_assets (both used to be copied here)
 from web.web_assets import build_page, get_auth, fast_json, DIRECTORY_CSS, DEFAULT_CATALOG_MODE
 from web.post_editor import build_post_editor, post_image_src
 from web.catalog_cards import render_catalog_card

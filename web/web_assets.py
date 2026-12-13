@@ -12,11 +12,11 @@ from web.player_assets import PLAYER_UI
 
 # ─────────────────────────────────────────────
 # ⚡ SHARED JSON DUMPER
-# ✅ DRY: यह function पहले search_api.py, actor_routes.py और post_routes.py — तीनों
-# में अलग-अलग copy-paste था। तीनों route files यहाँ से import करती हैं।
+# ✅ DRY: this function used to be copy-pasted separately in search_api.py,
+# actor_routes.py and post_routes.py — all three now import it from here.
 # ─────────────────────────────────────────────
 def fast_json(data):
-    """orjson बाइट्स (bytes) में डेटा देता है, aiohttp के लिए इसे स्ट्रिंग में डिकोड करना होता है"""
+    """orjson gives data in bytes; aiohttp needs it decoded to a string"""
     return orjson.dumps(data).decode('utf-8')
 
 
@@ -91,8 +91,8 @@ DEFAULT_MEDIA_MODE = "none" if DEFAULT_VIEW_MODE == "text" else "tg"
 
 # ─────────────────────────────────────────────
 # 🎨 SHARED DIRECTORY CSS
-# ✅ DRY: /actors और /posts दोनों grid pages में यह ~24-rule CSS ब्लॉक हुबहू कॉपी
-# था। Filter styles are also shared with the home page.
+# ✅ DRY: in both the /actors and /posts grid pages this ~24-rule CSS block was an exact copy.
+# The filter styles are also shared with the home page.
 # ─────────────────────────────────────────────
 # Shared filter controls for the home, profile directory and post directory pages.
 DIRECTORY_FILTER_CSS = """<style>
@@ -361,7 +361,7 @@ function handleThumbError(fileId) {
             var div = document.createElement('div');
             div.id = 'thumb-err-' + fileId;
             div.className = 'thumb-error';
-            div.innerHTML = '<div style="position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; background:#1f1f1f; padding:10px;"><span style="font-size:11px; color:var(--muted); text-align:center;">थंबनेल लोड नहीं हुआ</span></div>';
+            div.innerHTML = '<div style=\"position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; background:#1f1f1f; padding:10px;\"><span style=\"font-size:11px; color:var(--muted); text-align:center;\">Thumbnail failed to load</span></div>';
             box.appendChild(div);
         }
     }
@@ -591,10 +591,10 @@ async function deleteFile(fid,col){
 function deleteScopeModal(fid,col,copies){
     var old=document.getElementById('deleteScopeModal');if(old)old.remove();
     var labels={primary:'Primary',cloud:'Cloud',archive:'Archive',master:'All'};
-    var opts=[{k:'all',t:'सभी जगह से डिलीट करें',d:'हर collection की copy + All catalog — सब Recycle Bin से restore हो सकती हैं'}];
-    if(copies.indexOf('master')>=0)opts.push({k:'master',t:'सिर्फ All से छिपाएँ',d:'Search और groups से गायब हो जाएगी; Primary/Cloud/Archive की copies सुरक्षित रहेंगी'});
+    var opts=[{k:'all',t:'Delete from everywhere',d:'Every collection copy + the All catalog — all can be restored from the Recycle Bin'}];
+    if(copies.indexOf('master')>=0)opts.push({k:'master',t:'Hide from All only',d:'Disappears from Search and groups; its Primary/Cloud/Archive copies stay safe'});
     ['primary','cloud','archive'].forEach(function(c){
-        if(copies.indexOf(c)>=0)opts.push({k:c,t:'सिर्फ '+labels[c]+' से',d:'सिर्फ यही copy Recycle Bin में जाएगी; बाकी जहाँ हैं वहाँ रहेंगी'});
+        if(copies.indexOf(c)>=0)opts.push({k:c,t:'From '+labels[c]+' only',d:'Only this copy goes to the Recycle Bin; the rest stay where they are'});
     });
     var def='all';
     for(var i=0;i<opts.length;i++){if(opts[i].k===col){def=col;break;}}
@@ -606,8 +606,8 @@ function deleteScopeModal(fid,col,copies){
     var wrap=document.createElement('div');wrap.id='deleteScopeModal';
     wrap.style.cssText='position:fixed;inset:0;z-index:230;display:flex;align-items:center;justify-content:center;background:rgba(5,8,18,.66);backdrop-filter:blur(3px)';
     wrap.innerHTML='<div style="width:min(92vw,430px);max-height:86vh;overflow:auto;background:#111827;border:1px solid rgba(255,255,255,.15);border-radius:16px;padding:18px;color:#e5e7eb">'+
-        '<div style="font-size:16px;font-weight:700">Delete — कहाँ-कहाँ से?</div>'+
-        '<div style="font-size:12px;opacity:.72;margin:4px 0 6px">File जहाँ-जहाँ मौजूद है, वो copies दिख रही हैं। जहाँ से हटाना है वो चुनें — Recycle Bin से restore कर सकते हैं।</div>'+
+        '<div style=\"font-size:16px;font-weight:700\">Delete — from where?</div>'+
+        '<div style=\"font-size:12px;opacity:.72;margin:4px 0 6px\">The copies of the file are shown below. Choose where to remove it from — you can restore it from the Recycle Bin.</div>'+
         rows+
         '<div style="display:flex;gap:8px;margin-top:12px">'+
         '<button id="dsCancel" style="flex:1;padding:10px;border-radius:10px;border:1px solid rgba(255,255,255,.2);background:transparent;color:#e5e7eb;cursor:pointer">Cancel</button>'+
@@ -624,7 +624,7 @@ function deleteScopeModal(fid,col,copies){
             var r=await fetch('/api/delete',{method:'POST',body:JSON.stringify({file_id:fid,scope:scope}),headers:{'Content-Type':'application/json'}});
             var res=await r.json();
             if(res.success){
-                showToast(scope==='master'?'📚 All से हटा दी गई (baaki copies safe)':'♻️ File moved to Recycle Bin');
+                showToast(scope==='master'?'📚 Removed from All (other copies safe)':'♻️ File moved to Recycle Bin');
                 refreshGridAfterEdit();
             }
             else showToast(res.error||'Delete failed!','error');
@@ -995,7 +995,7 @@ async def get_auth(req):
     s_user = req.cookies.get('user_session')
     session = temp.USER_SESSIONS.get(s_user) if s_user else None
     if s_user and not session:
-        # RAM में नहीं (बॉट रीस्टार्ट हुआ / दूसरा instance) → DB से सेशन वापस लाओ
+        # not in RAM (bot restarted / another instance) → restore the session from the DB
         try:
             session = await web_db.get_session(s_user)
             if session:
@@ -1005,14 +1005,14 @@ async def get_auth(req):
     if session and session['expiry'] > time.time():
         tg_id = int(session['tg_id'])
         if tg_id in ADMINS: return 'admin', tg_id
-        # 🌟 Admin-only app: सिर्फ़ bot admin का session valid है (user: premium hatao,
-        # वही अकाउंट बना पाए/लॉगिन हो पाए जो bot admin हो)। Non-admin session = no access.
+        # 🌟 Admin-only app: only the bot admin's session is valid (premium removed —
+        # only the bot-admin account can be created/logged in). Non-admin session = no access.
         return None, None
     return None, None
 
-# ✅ DRY: पहले admin/user के लिए दो अलग 1-लाइनर nav_links f-strings थीं जिनमें
-# चार लिंक हुबहू दोहराए गए थे (सिर्फ़ "Database Stats" admin-only था) — एक लिंक का label/
-# href बदलना हो तो दोनों लाइनें edit करनी पड़ती थीं। अब एक ही menu list से बनता है।
+# ✅ DRY: before, there were two 1-liner nav_links f-strings (admin/user) where
+# the same four links were duplicated (only \"Database Stats\" was admin-only) —
+# changing one link's label/href meant editing both lines. Now one menu list builds it.
 NAV_MENU = (
     ("dash", "/dashboard", "🏠", "Home"),
     ("posts", "/posts", "📝", "Posts"),
@@ -1022,10 +1022,10 @@ NAV_MENU = (
     ("profile", "/profile", "⚙️", "Profile Settings"),
 )
 
-# ⚡ FAST: head का static हिस्सा (fonts + ~25KB CSS + JS) module-load पर एक ही बार
-# बन जाता है। पहले build_page() हर request पर पूरा CSS/JS दोबारा f-string में
-# इंटरपोलेट करके नई string बनाता था — यानी हर page-view पर ~25KB की बेकार
-# allocation + copy। अब सिर्फ़ title/body जुड़ते हैं।
+# ⚡ FAST: the static part of head (fonts + ~25KB CSS + JS) is built once at module load.
+# Before, build_page() re-interpolated the whole CSS/JS into an f-string for every
+# request to make a new string — i.e. a pointless ~25KB
+# allocation + copy on every page view. Now only title/body are added.
 _HEAD_PRE = '<!DOCTYPE html><html><head>'
 _HEAD_POST = (
     '</title><meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -1035,7 +1035,7 @@ _HEAD_POST = (
     f'<script>{MEDIA_CARD_JS}{JS}</script></head>'
 )
 
-# Admin-only edit modal भी constant है — हर request पर दोबारा evaluate करने की ज़रूरत नहीं
+# The Admin-only edit modal is a constant too — no need to evaluate it again per request
 _ADMIN_MODALS = """
     <div class="edit-modal" id="editCombinedModal" role="dialog" aria-modal="true" aria-labelledby="fileEditorTitle" onclick="if(event.target===this)closeCombinedModal()">
         <div class="em-card file-editor">

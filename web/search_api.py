@@ -21,19 +21,19 @@ from lru import LRU
 from aiohttp import web
 from pymongo import ReturnDocument, UpdateMany
 
-# कस्टमाइज्ड कोर यूटिल्स और कन्फर्म कंट्रोल्स इम्पोर्ट्स
+# customized core utils and confirm controls imports
 from utils import temp, get_size, get_duration_str
 from stream_security import sign_params, STREAM_TTL, verify
 from info import BIN_CHANNEL, ADMINS, BOT_TOKEN, MAX_WEB_RESULTS, MAX_THUMB_CACHE, MEDIA_STORAGE_CHANNEL
-# यहाँ db_stats के लिए 'db as filter_db' ऐड किया गया है
+# 'db as filter_db' is added here for db_stats
 from database.ia_filterdb import COLLECTIONS, FILE_COLLECTIONS, groups, group_seq, group_search_cursors, get_files_by_ids, find_phrase_files, search_groups, get_groups_by_ids, get_search_results, get_recent_files, db as filter_db, delete_single_file, build_media_meta, doc_resolution_text, msg_media, FILE_PROJECTION, FILE_PROJECTION_SCORED, GROUP_PROJECTION, _build_regex, _strict_text_query, build_query_filter, build_actor_search_filter, actors, group_tag_gids, group_tag_or_clause, is_group_id_query, invalidate_group_tag_cache, unpack_new_file_id, propagate_file_edit, propagate_file_fields, hide_from_master
 from web.utils.custom_dl import TGCustomYield
 from web.utils.media_info import get_media_info, prime_media_info
 from media_probe import probe_telegram_file, should_probe_media
 from database.users_chats_db import db
-# ✅ SYNC FIX: cookie-session identity check अब यहाँ दोबारा नहीं लिखा, web_assets से reuse हो रहा है
-# ✅ DRY: fast_json भी अब web_assets से ही आता है (पहले search_api/actor_routes/
-# post_routes तीनों में इसकी अलग-अलग copy थी)।
+# ✅ SYNC FIX: the cookie-session identity check is not written here again; it is reused from web_assets
+# ✅ DRY: fast_json also now comes from web_assets (search_api/actor_routes/
+# post_routes each used to have their own copy).
 from web.web_assets import get_auth as web_get_auth, get_client_ip, fast_json, fast_json_response, DEFAULT_MEDIA_MODE
 from web.media_cards import MEDIA_CARD_JS
 from web.brand import BRAND_MARKUP, BRAND_CSS
@@ -46,20 +46,20 @@ logger = logging.getLogger(__name__)
 
 search_routes = web.RouteTableDef()
 
-# ✅ BUG FIX: यह duplicate function हटाया गया।
-# ia_filterdb.py के get_search_results()/_search() पहले से ही raw query से
-# strict "word" "word" $text-query बना लेते हैं। यहाँ पहले से quote-wrapped
-# string भेजने से get_search_results के अंदर regex fallback (_build_regex)
-# को वही quote marks literal characters की तरह मिल जाते थे, जिससे fallback
-# regex कभी किसी real filename से match ही नहीं करता था। अब raw `q` सीधे
-# get_search_results को भेजा जाता है (नीचे देखें)।
+# ✅ BUG FIX: this duplicate function was removed.
+# ia_filterdb.py's get_search_results()/_search() already build a strict
+# \"word\" \"word\" $text-query from the raw query. Sending an already quote-wrapped
+# string used to make the regex fallback (_build_regex) inside get_search_results
+# receive those quote marks as literal characters, so the fallback
+# regex could never match any real filename. Now raw `q` is sent
+# is sent to get_search_results (see below).
 
 # ─────────────────────────────────────────────────────────
 # 📸 TRUE LRU THUMBNAIL STORAGE (C-Based LRU-Dict)
 # ─────────────────────────────────────────────────────────
 MAX_CACHE = MAX_THUMB_CACHE
 thumb_semaphore = asyncio.Semaphore(15)
-thumb_cache = LRU(MAX_CACHE)  # ✅ C-लेंग्वेज आधारित सुपरफास्ट कैशे (Size Fixed)
+thumb_cache = LRU(MAX_CACHE)  # ✅ C-language-based super-fast cache (Size Fixed)
 thumb_locks = {}
 
 @asynccontextmanager
@@ -420,7 +420,7 @@ def verify_telegram_init_data(init_data: str) -> dict | None:
         return None
 
 
-# 🌟 Admin-only (user: premium hatao): सिर्फ़ bot admin को role मिलता है।
+# 🌟 Admin-only (premium removed): only the bot admin gets the role.
 async def _resolve_role_for_tg(tg_id):
     return "admin" if tg_id in ADMINS else None
 
@@ -436,12 +436,12 @@ async def get_user_role(req):
                 if role: return role, tg_id
         return None, None
 
-    # ✅ DUPLICATION FIX: cookie/session पढ़ने वाला logic अब web_assets.get_auth() से
-    # ही आता है (वही function जो /dashboard, /actors, /posts पेज इस्तेमाल करते हैं),
-    # यहाँ दोबारा वही कोड नहीं लिखा गया। सिर्फ premium resolution अलग से जोड़ी गई है
-    # क्योंकि API endpoints को JSON 403 चाहिए, redirect नहीं।
+    # ✅ DUPLICATION FIX: the cookie/session reading logic now comes from web_assets.get_auth()
+    # (the same function used by the /dashboard, /actors and /posts pages),
+    # so the same code is not written twice here. Only premium resolution is added separately
+    # because API endpoints need JSON 403, not a redirect.
     role, tg_id = await web_get_auth(req)
-    # 🌟 Admin-only: get_auth सिर्फ़ admin को लौटाता है; बाकी सबको None.
+    # 🌟 Admin-only: get_auth returns admin only; None for everyone else.
     return (role, tg_id) if role else (None, None)
 
 
@@ -1929,7 +1929,7 @@ async def api_search(req):
 
     lim = MAX_WEB_RESULTS
 
-    # 🆕 कोई query नहीं दी गई — सबसे नई अपलोड की गई फाइलें (Recently Added)
+    # 🆕 no query given — the newest uploaded files (Recently Added)
     if not q:
         recent_docs, recent_next_offset = await _fetch_page("", col, off, lim, want_group, gf)
         results_list = _build_results_list(recent_docs, mode)
@@ -2240,9 +2240,9 @@ async def api_watch_switch(req):
 
 # ─────────────────────────────────────────────────────────
 # 🎥 STREAM SETUP PIPELINE
-# ✅ DRY: GET और POST दोनों versions में वही 4-step tunnel logic (send_cached_media
-# → delete-queue → play-count → URL बनाना) दो बार लिखा था। अब सिर्फ़ input parsing
-# और response format अलग है, असली काम एक ही _tunnel_stream() करता है।
+# ✅ DRY: both GET and POST versions had the same 4-step tunnel logic (send_cached_media
+# → delete-queue → play-count → build URL) written twice. Now only input parsing
+# and response format differ; the real work is done by one _tunnel_stream().
 # ─────────────────────────────────────────────────────────
 def stream_target_path(msg_id: int, mode: str) -> str:
     """Inline playback uses the signed byte-range endpoint, not the watch page."""
@@ -2457,7 +2457,7 @@ async def api_edit_name(req):
         if new_name:
             update_fields["file_name"] = new_name
 
-        # ✅ यहाँ बदलाव किया गया है: अब नया टैग पुराने को पूरी तरह रिप्लेस करेगा
+        # ✅ changed here: now the new tag fully replaces the old one
         update_fields["caption"] = add_caption
         if quality is not None and quality.strip():
             update_fields["quality_override"] = quality.strip()
@@ -3574,11 +3574,11 @@ async def api_db_stats(req):
 
 
 # ─────────────────────────────────────────────
-# 🧹 ADMIN: RAM CACHE FLUSH (stats.py के "Flush RAM Cache" बटन के लिए)
-# ✅ FIX: पहले यह बटन सिर्फ़ UI में setTimeout से "✅ Cleared!" दिखा देता था,
-# असल में कोई cache clear नहीं होता था। अब यहाँ पहले से मौजूद LRU caches
-# (thumb_cache, PREFETCH_CACHE, TRENDING_CACHE - जो api_edit_name/api_upload_thumb
-# में भी clear होते हैं) को ही दोबारा इस्तेमाल किया गया है, नया कैशे सिस्टम नहीं बनाया।
+# 🧹 ADMIN: RAM CACHE FLUSH (for the \"Flush RAM Cache\" button in stats.py)
+# ✅ FIX: before, this button only showed \"✅ Cleared!\" in the UI via setTimeout,
+# but no cache was actually cleared. Now it reuses the existing LRU caches
+# (thumb_cache, PREFETCH_CACHE, TRENDING_CACHE — which api_edit_name/api_upload_thumb
+# also clear) instead of building a new cache system.
 # ─────────────────────────────────────────────
 @search_routes.post("/api/flush_cache")
 async def api_flush_cache(req):
@@ -3596,8 +3596,8 @@ async def api_flush_cache(req):
 
 @search_routes.get("/miniapp")
 async def miniapp_page(req):
-    # ❌ DEAD CODE REMOVED: पहले "web/" न मिलने पर "Web/" (capital W) fallback भी
-    # चेक होता था, पर repo में ऐसा कोई directory है ही नहीं — वह शाखा कभी नहीं चलती थी।
+    # ❌ DEAD CODE REMOVED: before, when \"web/\" was not found there was also a \"Web/\" (capital W) fallback
+    # check, but no such directory exists in the repo — that branch could never run.
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     html_path = os.path.join(base_dir, "web", "miniapp.html")
     if not os.path.exists(html_path):

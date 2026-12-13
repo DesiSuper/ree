@@ -17,23 +17,23 @@ from Script import script
 
 logger = logging.getLogger(__name__)
 
-# ✅ Auto-Pilot RAM: सिर्फ ताज़ा 300 सर्च मेमोरी में रहेंगे, पुराने अपने आप डिलीट हो जाएंगे!
+# ✅ Auto-Pilot RAM: only the latest 300 searches stay in memory; older ones delete themselves!
 BUTTONS = LRU(300) 
 SRC_TO_SHORT = {"master": "mst", "primary": "pri", "cloud": "cld", "archive": "arc", "all": "all"}
 SHORT_TO_SRC = {"mst": "master", "pri": "primary", "cld": "cloud", "arc": "archive", "all": "all"}
 
-# ✅ FIX: Spell-suggestions को callback_data में सीधे embed करने के बजाय यहाँ
-# message-id के हिसाब से store किया जाता है, और callback_data में सिर्फ एक
-# छोटा index भेजा जाता है। इससे लंबे suggestion नामों पर Telegram के 64-byte
-# callback_data limit की वजह से बटन fail होने का खतरा खत्म हो जाता है।
+# ✅ FIX: instead of embedding spell-suggestions directly in callback_data, they are
+# stored per message-id here, and callback_data only carries a small index. This
+# removes the risk of buttons failing on long suggestion names due to Telegram's
+# 64-byte callback_data limit.
 SPELL_SUGGESTIONS = LRU(300)
 
-# ⚡ स्मार्ट डिक्शनरी जो चालू टाइमर्स को ट्रैक करेगी ताकि रिसेट किया जा सके
+# ⚡ Smart dictionary that tracks active timers so they can be reset
 ACTIVE_DELETE_TASKS = {}
 
 # ⚡ AGGRESSIVE RAM PROTECTION (Koyeb Free Tier Safe Guard)
 def check_cache_limit():
-    """चूंकि BUTTONS अब LRU से ऑटो-कंट्रोल हो रहा है, हम सिर्फ temp.FILES को फ्लश करेंगे"""
+    """Since BUTTONS is now auto-controlled by the LRU, we only flush temp.FILES"""
     if len(temp.FILES) > 300:
         temp.FILES.clear()
         gc.collect()
@@ -51,10 +51,10 @@ async def is_valid_search(message):
 # ⏰ SMART AUTO-DELETE WITH RESET ENGINE
 # ─────────────────────────────────────────────
 async def start_auto_delete_timer(client, chat_id, message_id, delay=300):
-    """5 मिनट बाद मैसेज को डिलीट करने का टास्क, जो एक्टिविटी होने पर रिसेट हो सकता है"""
+    """Task that deletes a message after 5 minutes; can be reset on activity"""
     task_key = f"{chat_id}_{message_id}"
     
-    # अगर इस मैसेज का टाइमर पहले से चल रहा है, Outer Time Cancel (Reset) करें
+    # if this message's timer is already running, Outer Time Cancel (Reset) it
     if task_key in ACTIVE_DELETE_TASKS:
         try:
             ACTIVE_DELETE_TASKS[task_key].cancel()
@@ -66,7 +66,7 @@ async def start_auto_delete_timer(client, chat_id, message_id, delay=300):
             await asyncio.sleep(delay)
             await client.delete_messages(chat_id, message_id)
         except asyncio.CancelledError:
-            pass # टाइमर रिसेट होने पर बिना डिलीट किए बंद हो जाएगा
+            pass # on timer reset it exits without deleting
         except Exception as e:
             logger.error(f"Auto-delete runtime error: {e}")
         finally:
@@ -75,7 +75,7 @@ async def start_auto_delete_timer(client, chat_id, message_id, delay=300):
             if ACTIVE_DELETE_TASKS.get(task_key) is asyncio.current_task():
                 ACTIVE_DELETE_TASKS.pop(task_key, None)
 
-    # नया 5 मिनट का फ्रेश टाइमर टास्क सेट करें
+    # set a fresh 5-minute timer task
     task = asyncio.create_task(_delete_task())
     ACTIVE_DELETE_TASKS[task_key] = task
 
@@ -125,7 +125,7 @@ def get_filter_ui(search, files, total, act_src, offset, chat_id, req_id, key, n
     if not simple_mode:
         col_btn = []
         for c in ["master", "primary", "cloud", "archive"]:
-            # ✅ अगर सोर्स 'all' है तो सब पर टिक लगाओ, वरना सिर्फ उसी पर लगाओ जो मैच हो
+            # ✅ if the source is 'all' tick everything, else tick only the matching one
             tick = "✅" if (act_src_lower == "all" or c == act_src_lower) else "📂"
             col_btn.append(ui_button(f"{tick} {c.title()}", callback_data=f"coll_{req_id}_{key}_{SRC_TO_SHORT[c]}"))
         # 4 tabs fit best as 2 rows — one row of 4 squeezes the labels.
@@ -265,10 +265,10 @@ async def auto_filter(client, msg, collection_type="all", settings=None):
     auto_delete = settings.get("auto_delete", True)
 
     if not files:
-        # ✅ FIX: पहले सिर्फ़ global SPELL_CHECK env flag चेक होता था, group का अपना
-        # "Spell Check ON/OFF" टॉगल (settings में save तो होता था, पढ़ा कभी नहीं जाता
-        # था) पूरी तरह अनदेखा हो जाता था। अब global flag एक master kill-switch है,
-        # और उसके अंदर per-group setting असल में मायने रखती है।
+        # ✅ FIX: only the global SPELL_CHECK env flag used to be checked; the group's own
+        # "Spell Check ON/OFF" toggle (saved in settings but never read) was completely
+        # ignored. The global flag is now a master kill-switch, and inside it the
+        # per-group setting actually matters.
         if SPELL_CHECK and settings.get("spell_check", True):
             suggestions = await get_spell_suggestions(search, limit=5, collection_type=collection_type)
             if suggestions:
@@ -276,24 +276,24 @@ async def auto_filter(client, msg, collection_type="all", settings=None):
                     m = await msg.reply("🤔 Checking spelling...")
                 except:
                     return
-                # ✅ FIX: callback_data में सीधे suggestion टेक्स्ट के बजाय सिर्फ
-                # index भेजा जाता है — असली नाम इस reply message के id के तहत
-                # SPELL_SUGGESTIONS में रखा जाता है, इसलिए लंबे नामों पर भी
-                # callback_data कभी 64-byte limit नहीं तोड़ता।
+                # ✅ FIX: instead of the raw suggestion text, only an index goes into
+                # callback_data — the real name is kept in SPELL_SUGGESTIONS under this
+                # reply message's id, so even long names never break the 64-byte
+                # callback_data limit.
                 skey = f"{m.chat.id}-{m.id}"
                 SPELL_SUGGESTIONS[skey] = suggestions
                 btn = [
                     [ui_button(f"🔍 {s[:100]}{'…' if len(s) > 100 else ''}", callback_data=f"spellchk_{msg.from_user.id}_{skey}_{i}")]
                     for i, s in enumerate(suggestions)
                 ]
-                # ✅ FIX: पहले caption में suggestions की पूरी लिस्ट फिर से लिखी
-                # जाती थी, जबकि नीचे buttons में वही नाम पहले से दिख रहे होते हैं
-                # — दोहराव अच्छा नहीं लगता, इसलिए caption अब सिर्फ छोटा सा prompt
-                # है। साथ ही suggestions मौजूद होने पर "❌ not found" जैसा error
-                # tone हटाकर सिर्फ "Did you mean" वाला दोस्ताना सवाल रखा है।
-                # ✅ FIX: caption में search term फिर से लिखा जा रहा था, जबकि वो
-                # पहले से ऊपर quoted reply (Mission/Flizz ब्लॉक) में दिख रहा
-                # होता है — इसलिए अब caption सिर्फ "Did you mean?" रखा है।
+                # ✅ FIX: the caption used to repeat the full suggestion list while the
+                # same names were already visible in the buttons below — duplication
+                # looks bad, so the caption is now just a short prompt. Also, when
+                # suggestions exist, the "❌ not found" error tone is replaced by a
+                # friendly "Did you mean" question.
+                # ✅ FIX: the caption was repeating the search term again, while it is
+                # already shown in the quoted reply (Mission/Flizz block) above — so the
+                # caption is now just "Did you mean?".
                 cap = "🤔 **Did you mean?**"
                 try:
                     await m.edit_text(cap, reply_markup=ui_keyboard(btn))
@@ -325,18 +325,18 @@ async def auto_filter(client, msg, collection_type="all", settings=None):
 # ─────────────────────────────────────────────
 # 📤 CALLBACK HANDLERS
 # ─────────────────────────────────────────────
-# ✅ BUG FIX (duplicate handler): `^close_` regex पर दो अलग-अलग handlers रजिस्टर थे —
-# यहाँ close_callback और plugins/commands.py में close_cb। pyrogram दोनों को एक ही
-# callback पर चलाता था, यानी हर "❌ Close" tap पर delete_messages दो बार चलता,
-# दूसरी बार हमेशा MessageDeleteForbidden/MessageIdInvalid exception देता, और दोनों
-# अपनी-अपनी सफाई करते थे (एक PM_FILES देखता, दूसरा auto-delete timer)।
-# अब एक ही merged handler है जो दोनों की पूरी सफाई करता है, और साथ में search
-# result cache (temp.FILES / BUTTONS) भी रिलीज़ करता है — पहले वो close के बाद
-# LRU eviction तक RAM में टिका रहता था।
+# ✅ BUG FIX (duplicate handler): two different handlers were registered on the `^close_`
+# regex — close_callback here and close_cb in plugins/commands.py. pyrogram ran both on
+# the same callback, so every "❌ Close" tap ran delete_messages twice, the second always
+# raising MessageDeleteForbidden/MessageIdInvalid, and each cleaned up its own thing
+# (one looked at PM_FILES, the other at the auto-delete timer). Now a single merged
+# handler does the full cleanup of both, and also releases the search-result cache
+# (temp.FILES / BUTTONS) — previously that stayed in RAM after
+# close until LRU eviction.
 @Client.on_callback_query(filters.regex(r"^close_(?!admin_panel)"))
 async def close_callback(client, query):
     try:
-        # `close_data` (index cancel बटन) पर कोई owner चेक नहीं, `close_<uid>` पर है
+        # `close_data` (index cancel button) has no owner check; `close_<uid>` does
         parts = query.data.split("_")
         if len(parts) > 1 and parts[1].isdigit() and int(parts[1]) != query.from_user.id:
             return await query.answer("❌ You cannot close this result!", show_alert=True)
@@ -345,18 +345,18 @@ async def close_callback(client, query):
         chat_id = query.message.chat.id
         current_msg_id = query.message.id
 
-        # 1. इस मैसेज पर चल रहा auto-delete टाइमर रोकें (वरना बाद में बेकार API कॉल)
+        # 1. stop the auto-delete timer running on this message (otherwise wasted API calls later)
         task_key = f"{chat_id}_{current_msg_id}"
         task = ACTIVE_DELETE_TASKS.pop(task_key, None)
         if task:
             task.cancel()
 
-        # 2. सर्च-रिज़ल्ट कैशे रिलीज़ करें
+        # 2. release the search-result cache
         search_key = f"{chat_id}-{current_msg_id}"
         temp.FILES.pop(search_key, None)
         BUTTONS.pop(search_key, None)
 
-        # ✅ BUG FIX: अंधे की तरह -1/+1 डिलीट करने के बजाय सिर्फ बोट रिस्पांस और मूल यूज़र क्वेरी को ही डिलीट करें
+        # ✅ BUG FIX: instead of blindly deleting -1/+1, delete only the bot response and the original user query
         msg_ids_to_clean = [current_msg_id]
         reply_id = None
         if query.message.reply_to_message:
@@ -369,7 +369,7 @@ async def close_callback(client, query):
             temp.FILES.pop(reply_key, None)
             BUTTONS.pop(reply_key, None)
 
-        # 3. PM में भेजी गई फाइल + उसका "will delete in..." नोट भी साथ में साफ़ करें
+        # 3. also clean up the file sent in PM + its "will delete in..." note
         for k, v in list(temp.PM_FILES.items()):
             if v.get('file_msg') == current_msg_id or k == current_msg_id:
                 if v.get('note_msg'):
@@ -391,8 +391,8 @@ async def close_callback(client, query):
 async def spell_check_handler(client, query):
     answered = False
     try:
-        # ✅ FIX: callback_data अब सिर्फ़ index रखता है; असली suggestion टेक्स्ट
-        # SPELL_SUGGESTIONS[skey] से निकाला जाता है (देखें ऊपर wildcard-search हैंडलर)।
+        # ✅ FIX: callback_data now only carries the index; the real suggestion text
+        # comes from SPELL_SUGGESTIONS[skey] (see the wildcard-search handler above).
         _, req_id, skey, idx = query.data.split("_", 3)
         if int(req_id) != query.from_user.id:
             return await query.answer("❌ This suggestion is not for you!", show_alert=True)

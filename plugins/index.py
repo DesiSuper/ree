@@ -56,13 +56,13 @@ async def _safe_edit(msg, bot, text, reply_markup=None):
 
 # ─────────────────────────────────────────────
 # 🧩 SHARED UI BUILDERS
-# ✅ DRY: collection-picker का button-set + edit-text यहाँ दो बार हुबहू लिखा था
-# (`ident == 'yes'` और `ident == 'ask_skip'` branches में) और indexing status text
-# तीन बार (cancel / progress / complete)। एक जगह counter rename करना हो तो 3 जगह
-# edit करना पड़ता था। अब दोनों एक ही helper से बनते हैं।
+# ✅ DRY: the collection-picker's button-set + edit-text was written here twice
+# (in the `ident == 'yes'` and `ident == 'ask_skip'` branches) and the indexing status
+# text three times (cancel / progress / complete). Renaming a counter meant editing
+# 3 places. Both now come from one helper.
 # ─────────────────────────────────────────────
 def collection_picker_markup(chat, lst_msg_id, skip):
-    """Primary / Cloud / Archive चुनने वाला inline keyboard"""
+    """Inline keyboard for choosing Primary / Cloud / Archive"""
     return ui_keyboard([
         [
             ui_button('✅ PRIMARY', callback_data=f'index#start#{chat}#{lst_msg_id}#{skip}#primary'),
@@ -88,7 +88,7 @@ async def show_collection_picker(query, chat, lst_msg_id, skip):
 
 def index_status_text(collection_type, time_taken, current, saved, duplicate,
                       deleted, no_media, unsupported, errors, badfiles):
-    """Indexing progress/final report — cancel, progress और complete तीनों यही use करते हैं"""
+    """Indexing progress/final report — cancel, progress and complete all use this"""
     return (
         f"📚 Collection: <code>{collection_type.upper()}</code>\n"
         f"⏱ Time: <code>{time_taken}</code>\n\n"
@@ -333,7 +333,7 @@ async def index_files_to_db(lst_msg_id, chat, msg, bot, skip, collection_type="p
     badfiles = 0
     current = skip
     
-    # लॉगर इन्फो के लिए चैनल टाइटल निकालें
+    # pull the channel title for the logger info
     try:
         chat_obj = await bot.get_chat(chat)
         chat_title = chat_obj.title
@@ -372,7 +372,7 @@ async def index_files_to_db(lst_msg_id, chat, msg, bot, skip, collection_type="p
                                             duplicate, deleted, no_media, unsupported, errors, badfiles),
                     )
                     
-                    # ✅ FIX: कैंसिल होने पर भी LOG_CHANNEL में पूरी रिपोर्ट पुश करें
+                    # ✅ FIX: push the full report to LOG_CHANNEL even on cancel
                     if LOG_CHANNEL:
                         try:
                             await bot.send_message(
@@ -384,7 +384,7 @@ async def index_files_to_db(lst_msg_id, chat, msg, bot, skip, collection_type="p
                 
                 current += 1
                 
-                # टेलीग्राम फ्लड प्रिवेंटर — हर 50 मैसेज + न्यूनतम 4 सेकंड का टाइम इंटरवल गैप
+                # Telegram flood preventer — every 50 messages + minimum 4-second interval gap
                 if current % 50 == 0 and (time.time() - last_update_time > 4):
                     await _flush_batch()
                     last_update_time = time.time()
@@ -456,7 +456,7 @@ async def index_files_to_db(lst_msg_id, chat, msg, bot, skip, collection_type="p
                                     duplicate, deleted, no_media, unsupported, errors, badfiles),
             )
             
-            # 📢 ✅ FIX: इंडेक्सिंग सफलतापूर्वक ख़त्म होते ही LOG_CHANNEL में सुपर रिपोर्ट भेजें
+            # 📢 ✅ FIX: send the super report to LOG_CHANNEL as soon as indexing completes
             if LOG_CHANNEL:
                 try:
                     await bot.send_message(
@@ -475,4 +475,4 @@ async def index_files_to_db(lst_msg_id, chat, msg, bot, skip, collection_type="p
                 except Exception as log_err:
                     logger.error(f"Failed to send indexing log to LOG_CHANNEL: {log_err}")
         finally:
-            gc.collect() # अंतिम इन-मेमोरी क्लीनअप पैश ताकि कोएब रैम खाली रहे
+            gc.collect() # final in-memory cleanup pass so Koyeb RAM stays free

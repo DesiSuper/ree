@@ -2,7 +2,7 @@ from pathlib import Path
 
 class script(object):
 
-    # 🍿 आपके लाइव फीचर्स और प्रीमियम मॉडल के अनुसार स्टार्ट टेक्स्ट (DM locked logic ready)
+    # 🍿 Start text per your live features and premium model (DM locked logic ready)
     START_TXT = """<blockquote><b><i>Hey {}, {}</i></b></blockquote>
 <blockquote><b><i>I am a powerful & smart auto filter bot! I can provide movies and series with direct stream & download links. 🚀</i></b></blockquote>
 
@@ -14,7 +14,7 @@ class script(object):
 <blockquote><b><i>⚡ Superfast Direct Download Links</i></b></blockquote>
 <blockquote><b><i>🛡️ Auto Delete Queue (Restart Proof)</i></b></blockquote>"""
 
-    # 📊 ✅ NEW PREMIUM UI: एकदम नया मॉडर्न लुक जिसमें Directory भी शामिल है (Admin Only)
+    # 📊 ✅ NEW PREMIUM UI: brand-new modern look including the Directory (Admin Only)
     STATUS_TXT = """<b>🤖 Fast Finder System Telemetry</b>
 
 <b>👥 <u>Network Dynamics:</u></b>
@@ -42,7 +42,7 @@ class script(object):
 <blockquote><b>🖼️ Global Thumbs:</b> <code>{}</code>
 <b>⏱️ Uptime:</b> <code>{}</code></blockquote>"""
 
-    # ✅ सिर्फ प्रीमियम/नॉर्मल यूज़र्स के लिए ग्लोबल लाइब्रेरी स्टैट्स
+    # ✅ Global library stats only for premium/normal users
     USER_STATUS_TXT = """<b>📊 Fast Finder Global Library</b>
 
 <b>🗄️ <u>Content Vault:</u></b>
@@ -70,7 +70,7 @@ class script(object):
 
 💡 <u>Please Check:</u>
 » Spelling should be correct (check Google)
-» Search with movie name only ( things like 4k, Bluray, Season, Year हटा दें)</b>"""
+» Search with movie name only (remove things like 4k, Bluray, Season, Year)</b>"""
 
     FILE_CAPTION = """<b>{file_name}</b>"""
 

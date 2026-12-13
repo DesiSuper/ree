@@ -63,7 +63,7 @@ def _normalized_title(text):
                   if (match.group(1) or match.group(2) or "").strip().isdigit() else " ", text)
     text = _RESOLUTION.sub(" ", text)
     # Combining marks are part of words in Hindi and many other scripts; a
-    # plain regex \w would split कहानी into fragments and conflate titles.
+    # a plain \w regex would split Hindi-script words into fragments and conflate titles.
     chars = [ch if ch.isalnum() or unicodedata.category(ch).startswith("M") else " " for ch in text]
     words = [word for word in "".join(chars).split() if word not in _RELEASE_WORDS]
     return " ".join(words[:12])

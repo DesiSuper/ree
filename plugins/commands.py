@@ -8,9 +8,9 @@ from pyrogram.types import LinkPreviewOptions, WebAppInfo
 from keyboards import ui_button, ui_keyboard
 
 from Script import script
-# ✅ DRY: directory + post-category counts अब ia_filterdb के shared helpers से आते हैं
-# (पहले यहाँ actors.count_documents × 4 और posts aggregation खुद लिखी थी, और वही
-# ब्लॉक web/stats_routes.py में भी कॉपी था)।
+# ✅ DRY: directory + post-category counts now come from ia_filterdb's shared helpers
+# (this used to have its own actors.count_documents × 4 and posts aggregation, and the
+# same block was also copied in web/stats_routes.py).
 from database.ia_filterdb import (
     db_count_documents, get_file_details, delete_files,
     get_directory_counts, get_post_category_counts,
@@ -139,14 +139,14 @@ def _file_caption(template, file):
 
 # ─────────────────────────────────────────────
 # 📊 STATS PAYLOAD BUILDER
-# ✅ DRY: यह पूरा "counts लाओ → STATUS_TXT format करो" ब्लॉक दो बार लिखा था —
-# /stats command में और ui_cb के "stats" branch में — और directory/post counts तो
-# web/stats_routes.py में तीसरी बार। तीनों जगह अलग-अलग होने की वजह से script.py
-# का placeholder बदलते ही कोई न कोई जगह IndexError देती थी। अब एक ही builder है।
-# ⚡ FAST: पहले 7+ DB calls sequentially चलते थे, अब independent वाले parallel हैं।
+# ✅ DRY: this whole "fetch counts → format STATUS_TXT" block was written twice —
+# in the /stats command and in ui_cb's "stats" branch — and the directory/post counts
+# a third time in web/stats_routes.py. With three separate copies, changing one
+# placeholder in script.py caused an IndexError somewhere. Now there is one builder.
+# ⚡ FAST: 7+ DB calls used to run sequentially; independent ones now run in parallel.
 # ─────────────────────────────────────────────
 async def build_stats_texts():
-    """(admin_status_text, user_status_text) लौटाता है। हर counter fail-safe है।"""
+    """Returns (admin_status_text, user_status_text). Every counter is fail-safe."""
     try:
         files = await db_count_documents()
         f = files if isinstance(files, dict) else {}
@@ -154,7 +154,7 @@ async def build_stats_texts():
         f = {}
         logger.error(f"File Stats Error: {e}")
 
-    # directory + posts + users/chats/premium — सब एक-दूसरे से independent हैं
+    # directory + posts + users/chats/premium — all independent of each other
     (dir_total, dir_actors, dir_apps, dir_web), post_stats = await asyncio.gather(
         get_directory_counts(),
         get_post_category_counts(),
@@ -311,9 +311,9 @@ async def send_all_toggle(client, message):
 
 # ─────────────────────────────────────────────
 # 🔍 SEARCH MODE SWITCH — /mode (BOT ADMIN)
-# डिफ़ॉल्ट मोड MASTER (deduped union): हर फाइल एक ही बार, तेज़ सर्च, कोई
-# duplicate result नहीं। एडमिन चाहे तो किसी एक collection (या all) पर
-# सर्च मोड स्विच कर सकता है — यह मोड पूरे बॉट (PM + groups) पर लागू होता है।
+# Default mode is MASTER (deduped union): every file exactly once, fast search, no
+# duplicate results. The admin can switch the search mode to any single collection
+# (or all) — this mode applies to the whole bot (PM + groups).
 # ─────────────────────────────────────────────
 SEARCH_MODE_LABELS = {
     "master": "🌟 All",
@@ -327,10 +327,10 @@ def _search_mode_text(current):
     return (
         "🔍 <b>Search Mode</b>\n\n"
         f"Current: <b>{SEARCH_MODE_LABELS.get(current, current.upper())}</b>\n\n"
-        "• <b>🌟 All</b> — default; Primary + Cloud + Archive का deduped union "
-        "(हर फाइल एक ही बार — fastest, no duplicates)\n"
-        "• <b>Primary / Cloud / Archive</b> — सिर्फ़ उसी collection में सर्च\n"
-        "यह मोड पूरे बॉट (PM + groups) पर लागू होता है।"
+        "• <b>🌟 All</b> — default; deduped union of Primary + Cloud + Archive "
+        "(every file exactly once — fastest, no duplicates)\n"
+        "• <b>Primary / Cloud / Archive</b> — search only in that collection\n"
+        "This mode applies to the whole bot (PM + groups)."
     )
 
 
@@ -385,13 +385,13 @@ async def search_mode_cb(client, query):
 
 # ─────────────────────────────────────────────
 # 🌟 MASTER SYNC — /sync_master (BOT ADMIN)
-# पुरानी files जो Master में अभी नहीं हैं, वहाँ mirror करता है (एक बार का
-# backfill + हमेशा के लिए gap-healer). Index-time mirror अपने आप चलता रहता है।
+# It mirrors older files that are not yet in Master (one-time backfill +
+# permanent gap-healer). The index-time mirror keeps running on its own.
 # ─────────────────────────────────────────────
 @Client.on_message(filters.command("sync_master") & filters.user(ADMINS))
 async def sync_master_cmd(client, message):
     if is_master_sync_running():
-        return await message.reply("⏳ All catalog sync पहले से चल रहा है — खत्म होने दें।")
+        return await message.reply("⏳ All catalog sync is already running — let it finish.")
     msg = await message.reply(
         "🔄 <b>All catalog sync started...</b>\n"
         "Primary / Cloud / Archive → All catalog (sirf missing copies)."
@@ -535,9 +535,9 @@ async def stats(_, message):
     msg = await message.reply("🔄 Fetching Advanced Database Metrics...")
     
     try:
-        # ✅ DRY: पूरा counts+format काम अब build_stats_texts() में है (ui_cb के
-        # "stats" branch के साथ shared), इसलिए script.py का placeholder count बदलने
-        # पर दोनों जगह एक साथ सही रहेंगी।
+        # ✅ DRY: all counts+format work now lives in build_stats_texts() (shared with
+        # ui_cb's "stats" branch), so changing a placeholder count in script.py keeps
+        # both places correct at once.
         stats_text, _ = await build_stats_texts()
 
         buttons = [
@@ -704,8 +704,8 @@ async def ui_cb(client, query):
 
     elif data == "stats":
         try:
-            # ✅ DRY: /stats command और यह callback पहले एक ही 40-लाइन का counts+format
-            # ब्लॉक दो बार चलाते थे। अब दोनों build_stats_texts() शेयर करते हैं।
+            # ✅ DRY: the /stats command and this callback used to run the same 40-line
+            # counts+format block twice. Both now share build_stats_texts().
             admin_text, user_text = await build_stats_texts()
             text = admin_text if query.from_user.id in ADMINS else user_text
             buttons_markup = ui_keyboard(
@@ -810,8 +810,8 @@ async def stream_cb(client, query):
             logger.warning(f"Stream callback failed for {file_id}: {e}")
 
 
-# ❌ DUPLICATE HANDLER REMOVED: यहाँ एक `close_cb` था जो plugins/filter.py के
-# close_callback के साथ `^close_` regex पर रजिस्टर होता था — यानी हर Close tap पर
-# दोनों चलते थे (दो बार delete + दो बार queue cleanup, दूसरी बार हमेशा exception)।
-# अब एक ही merged handler plugins/filter.py में है, जो PM_FILES, auto-delete timer
-# और search-result cache तीनों की सफाई करता है।
+# ❌ DUPLICATE HANDLER REMOVED: there used to be a `close_cb` here registered on the
+# `^close_` regex alongside plugins/filter.py's close_callback — so every Close tap ran
+# both (two deletes + two queue cleanups, the second always throwing). Now a single
+# merged handler lives in plugins/filter.py, cleaning up PM_FILES, the auto-delete timer
+# and the search-result cache together.

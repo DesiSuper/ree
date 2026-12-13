@@ -61,11 +61,11 @@ from database.ia_filterdb import ensure_indexes, sync_master_collection, master_
 from plugins.commands import load_send_all_setting, load_search_mode
 from stream_security import init_secret
 
-# ❌ DEAD CODE REMOVED: यहाँ एक `/health` route था, पर web/dashboard_routes.py में
-# भी वही route रजिस्टर है। web/__init__.py का register_admin_components() इस
-# RouteTableDef से पहले चलता है, इसलिए dashboard वाला ही match होता था और यह
-# handler कभी execute नहीं होता था (aiohttp first-match-wins)। अब /health एक ही
-# जगह है (dashboard_routes) और उसी में uptime भी शामिल कर दिया गया है।
+# ❌ DEAD CODE REMOVED: there used to be a /health route here, but web/dashboard_routes.py also
+# registers the same route. web/__init__.py's register_admin_components() runs before this
+# RouteTableDef, so the dashboard one always matched and this handler never executed
+# (aiohttp first-match-wins). Now /health lives in
+# the same place (dashboard_routes) — and it also includes uptime.
 
 # ==========================================================
 # ⏳ SMART AUTO-DELETE BACKGROUND WORKER (RAM Protected)
@@ -104,15 +104,15 @@ async def process_expired_delete_tasks(bot):
 
 
 async def auto_delete_worker(bot):
-    """रीस्टार्ट-प्रूफ मोंगोडीबी आधारित ऑटो-डिलीट इंजन - रैम और कैशे लीक प्रूफ पैच के साथ"""
+    """Restart-proof MongoDB-based auto-delete engine — with RAM and cache leak-proof patch"""
     while True:
         try:
             await process_expired_delete_tasks(bot)
-            # (gc.collect() हटाया: 0.1 vCPU पर हर बार की पूरी सफ़ाई स्ट्रीमिंग को झटका देती थी)
+            # (gc.collect() removed: a full cleanup every round on 0.1 vCPU used to jolt streaming)
         except Exception as e:
             logger.error(f"Error in auto_delete_worker loop: {e}")
 
-        await asyncio.sleep(15) # आपके नियमानुसार कतार चेकिंग का सुपरफास्ट इंटरवल
+        await asyncio.sleep(15) # super-fast queue-check interval per your rules
 
 # ==========================================================
 # BOT CLIENT CLASS
@@ -390,7 +390,7 @@ class Bot(Client):
         logger.info("⏳ Persistent Auto-Delete RAM Guard Activated")
 
         # 9. Send Startup Logs (Perfect info.py TIME_ZONE Sync)
-        # ✅ FIX: हार्डकोडिंग हटाकर सीधे आपके कस्टमाइज्ड टाइमज़ोन इंजन से बाइंड किया गया
+        # ✅ FIX: removed hardcoding; bound directly to your custom timezone engine
         startup_msg = build_status_msg()
 
         async def _safe_send(admin_id):
@@ -460,13 +460,13 @@ class Bot(Client):
 async def main():
     bot = Bot()
     
-    # ✅ FIX: कोएब कंटेनर बंद/रीस्टार्ट करते समय कनेक्शन क्रैश रोकने के लिए सिग्नल्स बाइंडिंग
+    # ✅ FIX: signal bindings to prevent connection crashes when the Koyeb container stops/restarts
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:
             loop.add_signal_handler(sig, lambda: asyncio.create_task(bot.stop()))
         except NotImplementedError:
-            pass # Windows डेवलपमेंट फॉलबैक के लिए
+            pass # Windows development fallback
             
     try:
         await bot.start()

@@ -6,7 +6,7 @@ from aiohttp import web
 from web.web_assets import build_page, form_wrapper, get_auth, get_client_ip
 from utils import temp
 from info import ADMINS
-from database.users_chats_db import web_db, get_local_now, OTPRateLimited  # <-- समय सिंक के लिए इम्पोर्ट किया
+from database.users_chats_db import web_db, get_local_now, OTPRateLimited  # <-- imported for time sync
 
 logger = logging.getLogger(__name__)
 login_routes = web.RouteTableDef()
@@ -47,14 +47,14 @@ def _record_hit(key, window):
 
 
 def _is_https(req):
-    # Koyeb जैसे proxy के पीछे असली scheme X-Forwarded-Proto में आता है
+    # behind a proxy like Koyeb, the real scheme arrives in X-Forwarded-Proto
     return req.secure or req.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower() == "https"
 
 
 @login_routes.get('/login')
 async def login_user(req):
     role, _ = await get_auth(req)
-    if role:                                   # पहले से लॉगिन है → सीधे dashboard
+    if role:                                   # already logged in → go straight to the dashboard
         return web.HTTPFound('/dashboard')
     content = '<form action="/api/login" method="post"><input type="email" name="email" placeholder="Email Address" required><input type="password" name="password" placeholder="Password" required><button class="submit-btn" type="submit">Sign In</button></form><div style="margin-top:20px; display:flex; justify-content:space-between; font-size:14px;"><a href="/forgot_password" style="color:var(--muted); text-decoration:none;">Forgot Password?</a><a href="/register" style="color:var(--text); text-decoration:none; font-weight:700;">New? Join Now</a></div>'
     return build_page("Sign In", form_wrapper("Sign In", content, req.query.get('err',''), req.query.get('msg','')), "login-bg")
@@ -68,13 +68,13 @@ async def api_login_user(req):
         return web.HTTPFound('/login?err=Too many login attempts. Please try again later.')
     user = await web_db.verify_login(d.get('email'), d.get('password'))
     if user:
-        # 🌟 Admin-only (user: premium hatao) — सिर्फ़ bot admin लॉगिन कर सकता है।
+        # 🌟 Admin-only (premium removed) — only a bot admin can log in.
         if int(user['tg_id']) not in ADMINS:
             return web.HTTPFound('/login?err=Sirf bot admin hi login kar sakta hai.')
         if int(user['tg_id']) in temp.BANNED_USERS:
             return web.HTTPFound('/login?err=This account is suspended.')
         _AUTH_BUCKETS.pop(f"login:{ip}:{email}", None)
-        # ✅ LOGIN TRACK ENGINE: डेटाबेस में यूजर का अंतिम लॉगिन टाइमस्टैम्प अभी का सेट करें
+        # ✅ LOGIN TRACK ENGINE: set the user's last-login timestamp in the database to now
         await web_db.col.update_one(
             {"tg_id": user['tg_id']},
             {"$set": {"last_login": get_local_now()}}
@@ -83,11 +83,11 @@ async def api_login_user(req):
         s = secrets.token_urlsafe(32)
         expiry = time.time() + 86400 * 7
         temp.USER_SESSIONS[s] = {'tg_id': user['tg_id'], 'expiry': expiry}
-        if len(temp.USER_SESSIONS) > 5000:     # RAM में पुराने expired सेशन साफ़
+        if len(temp.USER_SESSIONS) > 5000:     # clean old expired sessions from RAM
             now = time.time()
             for k in [k for k, v in temp.USER_SESSIONS.items() if v.get('expiry', 0) <= now]:
                 temp.USER_SESSIONS.pop(k, None)
-        await web_db.create_session(s, user['tg_id'], expiry)     # DB में भी — रीस्टार्ट पर बचा रहे
+        await web_db.create_session(s, user['tg_id'], expiry)     # also in DB — survives restarts
         res = web.HTTPFound('/dashboard')
         res.set_cookie('user_session', s, max_age=86400 * 7, path='/',
                        httponly=True, secure=_is_https(req), samesite='Lax')
@@ -111,7 +111,7 @@ async def api_register_step1(req):
             raise ValueError
     except (TypeError, ValueError):
         return web.HTTPFound('/register?err=Invalid Telegram ID')
-    # 🌟 Admin-only: सिर्फ़ bot admin अकाउंट बना सकता है।
+    # 🌟 Admin-only: only a bot admin account can be created.
     if tg_id not in ADMINS:
         return web.HTTPFound('/register?err=Sirf bot admin hi account bana sakta hai.')
     ip = _client_ip(req)
@@ -166,7 +166,7 @@ async def api_register_step2(req):
             raise ValueError
     except (TypeError, ValueError):
         return web.HTTPFound('/register?err=Invalid Request')
-    # 🌟 Admin-only: सिर्फ़ bot admin अकाउंट बना सकता है।
+    # 🌟 Admin-only: only a bot admin account can be created.
     if tg_id not in ADMINS:
         return web.HTTPFound('/register?err=Sirf bot admin hi account bana sakta hai.')
     otp = str(d.get('otp') or '').strip()
@@ -176,7 +176,7 @@ async def api_register_step2(req):
         del temp.REG_PENDING[tg_id]
         return web.HTTPFound('/register?err=OTP Expired. Please restart registration.')
     pending['tries'] = pending.get('tries', 0) + 1
-    if pending['tries'] > 5:                   # बहुत गलत प्रयास → यह रजिस्ट्रेशन रद्द
+    if pending['tries'] > 5:                   # too many wrong attempts → cancel this registration
         temp.REG_PENDING.pop(tg_id, None)
         return web.HTTPFound('/register?err=Too many wrong attempts. Please start again.')
     if not secrets.compare_digest(str(pending['otp']).encode(), otp.encode()): return web.HTTPFound(f'/verify_registration?tg_id={tg_id}&err=Invalid OTP')
@@ -204,7 +204,7 @@ async def api_forgot_password(req):
             raise ValueError
     except (TypeError, ValueError):
         return web.HTTPFound('/forgot_password?err=Invalid Telegram ID')
-    # 🌟 Admin-only: password reset भी सिर्फ़ bot admin के लिए।
+    # 🌟 Admin-only: password reset is also just for the bot admin.
     if tg_id not in ADMINS:
         return web.HTTPFound('/forgot_password?err=Sirf bot admin hi account use kar sakta hai.')
     ip = _client_ip(req)
@@ -237,7 +237,7 @@ async def api_reset_password(req):
     if len(new_password) < MIN_PASSWORD_LEN:
         return web.HTTPFound(f'/forgot_password?err=Password must be at least {MIN_PASSWORD_LEN} characters')
     if await web_db.verify_otp_and_reset(tg_id, d.get('otp'), new_password):
-        # पासवर्ड बदला है तो पुराने सारे लॉगिन सेशन बंद (RAM + DB)
+        # if the password was changed, close all old login sessions (RAM + DB)
         for k in [k for k, v in temp.USER_SESSIONS.items() if v.get('tg_id') == tg_id]:
             temp.USER_SESSIONS.pop(k, None)
         try:

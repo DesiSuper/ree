@@ -73,7 +73,7 @@ SESSION_DIR = (environ.get("SESSION_DIR") or "").strip()
 AUTH_RETRY_ATTEMPTS = int(environ.get("AUTH_RETRY_ATTEMPTS", "5"))
 AUTH_RETRY_DELAY = int(environ.get("AUTH_RETRY_DELAY", "30"))
 
-PORT = int(environ.get("PORT", 8080)) # कोएब (Koyeb) के डायनेमिक बाइंडिंग के लिए 8080 यूनिवर्सल बेस्ट पोर्ट है
+PORT = int(environ.get("PORT", 8080)) # 8080 is the universal best port for Koyeb's dynamic binding
 
 # ─────────────────────────────────────────────
 # 👑 ADMINS & SECURITY
@@ -103,12 +103,12 @@ def _parse_optional_channel(key, fallback):
     val = int(raw) if raw else 0
     return val or fallback
 
-# स्ट्रीमिंग/प्रोबिंग चैनल — सेट नहीं (या 0) है तो सुरक्षित रूप से LOG_CHANNEL पर जाएगा
+# Streaming/probing channel — if unset (or 0) it safely falls back to LOG_CHANNEL
 BIN_CHANNEL = _parse_optional_channel("BIN_CHANNEL", LOG_CHANNEL)
 
-# ⚡ [MERGED] एक्टर फोटोज़, गैलरी, पोस्ट कवर व थंबनेल के लिए एक ही मीडिया स्टोरेज चैनल
-# (यदि MEDIA_STORAGE_CHANNEL सेट नहीं है — या पुराना THUMBNAIL_STORAGE_CHANNEL /
-# ACTOR_STORAGE_CHANNEL भी खाली है — तो सुरक्षित रूप से BIN_CHANNEL, अन्यथा LOG_CHANNEL पर जाएगा)
+# ⚡ [MERGED] one media storage channel for actor photos, gallery, post covers and thumbnails
+# (if MEDIA_STORAGE_CHANNEL is unset — and the old THUMBNAIL_STORAGE_CHANNEL /
+# ACTOR_STORAGE_CHANNEL are also empty — it safely falls back to BIN_CHANNEL, else LOG_CHANNEL)
 def _resolve_media_storage_channel():
     for key in ("MEDIA_STORAGE_CHANNEL", "THUMBNAIL_STORAGE_CHANNEL", "ACTOR_STORAGE_CHANNEL"):
         raw = (environ.get(key) or "").strip()
@@ -119,9 +119,9 @@ def _resolve_media_storage_channel():
 
 MEDIA_STORAGE_CHANNEL = _resolve_media_storage_channel()
 
-# 🗑️ [NEW FEATURE] डिलीट-बैकअप चैनल — बॉट या वेब से कोई फाइल डिलीट होने से पहले
-# यहाँ फॉरवर्ड/रीसेंड की जाती है ताकि गलती से डिलीट होने पर भी फाइल रिकवर हो सके।
-# (सेट नहीं है तो सुरक्षित रूप से LOG_CHANNEL पर फॉल-बैक होगा)
+# 🗑️ [NEW FEATURE] delete-backup channel — before any file is deleted from bot or web
+# it is forwarded/resent here so it can be recovered even after an accidental delete.
+# (if unset, it safely falls back to LOG_CHANNEL)
 DELETE_CHANNEL = _parse_optional_channel("DELETE_CHANNEL", LOG_CHANNEL)
 
 # ─────────────────────────────────────────────
@@ -139,12 +139,12 @@ if not DATABASE_URL:
 # ─────────────────────────────────────────────
 TIME_ZONE = environ.get("TIME_ZONE", "Asia/Kolkata")
 
-# बोट के बटन्स (12) और वेब/मिनी ऐप (21) की स्वतंत्र रिज़ल्ट लिमिट
+# separate result limits for bot buttons (12) and web/mini app (21)
 MAX_BOT_RESULTS = int(environ.get("MAX_BOT_RESULTS", 12)) 
 MAX_WEB_RESULTS = int(environ.get("MAX_WEB_RESULTS", 21)) 
 
 # ─────────────────────────────────────────────
-# ⏳ TIMERS ENGINE (सेंट्रलाइज्ड कस्टमाइजेबल टाइमर्स)
+# ⏳ TIMERS ENGINE (centralized customizable timers)
 # ─────────────────────────────────────────────
 PM_FILE_DELETE_TIME = int(environ.get("PM_FILE_DELETE_TIME", 1800)) 
 

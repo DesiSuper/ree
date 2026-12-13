@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 # 🌍 TIMEZONE HELPER ENGINE
 # =========================================
 def get_local_now():
-    """info.py के TIME_ZONE के अनुसार लाइव लोकल टाइम देता है"""
+    """Returns live local time per info.py's TIME_ZONE"""
     tz = ZoneInfo(TIME_ZONE)
     return datetime.now(tz)
 
@@ -69,23 +69,23 @@ async def _password_work(func, *args):
     async with gate:
         return await asyncio.to_thread(func, *args)
 
-# ── 🔐 OTP / Session सेटिंग्स ──
-OTP_TTL = 600          # OTP 10 मिनट वैध
-OTP_MAX_TRIES = 5      # एक OTP पर इतने गलत प्रयास के बाद OTP रद्द
-OTP_MAX_SENDS = 3      # 10 मिनट में एक Telegram ID पर इतने OTP ही भेजे जा सकते हैं
+# ── 🔐 OTP / Session settings ──
+OTP_TTL = 600          # OTP valid for 10 minutes
+OTP_MAX_TRIES = 5      # OTP cancelled after this many wrong attempts
+OTP_MAX_SENDS = 3      # max OTPs sendable to one Telegram ID in 10 minutes
 
 
 class OTPRateLimited(Exception):
-    """बहुत जल्दी-जल्दी OTP माँगा गया।"""
+    """OTP requested too frequently."""
 
 
 class WebAuthDB:
     def __init__(self, db):
         self.col = db["web_users"] 
-        self.sessions = db["web_sessions"]     # लॉगिन सेशन (रीस्टार्ट पर भी बचे रहते हैं)
+        self.sessions = db["web_sessions"]     # login sessions (survive restarts)
         
     async def create_user(self, tg_id, email, password):
-        # कर्सर लोड बचाने के लिए स्ट्रिक्ट प्रोजेक्शन {"_id": 1} लागू
+        # strict projection {"_id": 1} applied to save cursor load
         if await self.col.find_one({"$or": [{"tg_id": tg_id}, {"email": email}]}, {"_id": 1}):
             return False, "Telegram ID or Email already registered!"
             
@@ -93,7 +93,7 @@ class WebAuthDB:
             "tg_id": tg_id,
             "email": email,
             "password": await _password_work(hash_password, password),
-            "joined_date": get_local_now() # सेंट्रलाइज्ड टाइमज़ोन सिंक
+            "joined_date": get_local_now() # centralized timezone sync
         }
         await self.col.insert_one(user_data)
         return True, "Account Created Successfully!"
@@ -121,9 +121,9 @@ class WebAuthDB:
         return user
 
     # ───────────── 🔐 PASSWORD-RESET OTP ─────────────
-    # ✅ FIX: पहले otp_expiry को tz-aware datetime में सेव करके MongoDB से naive datetime में
-    # वापस पढ़ा जाता था और दोनों की तुलना TypeError देती थी — यानी सही OTP डालने पर भी
-    # रीसेट 500 एरर से क्रैश होता था। अब समय epoch (संख्या) में सेव होता है, कोई टाइमज़ोन गड़बड़ नहीं।
+    # ✅ FIX: otp_expiry used to be saved as a tz-aware datetime but read back
+    # from MongoDB as naive — comparing the two raised TypeError, so even a correct
+    # OTP crashed the reset with a 500. Time is now stored as epoch (number); no timezone mess.
     async def generate_otp(self, tg_id):
         # Compare-and-set the send counter: concurrent requests must not all
         # observe the same count and bypass the per-user rate limit.
@@ -153,7 +153,7 @@ class WebAuthDB:
         otp = str(otp or "").strip()
         if not otp or not new_password:
             return False
-        # हर प्रयास पहले गिना जाता है (atomic) ताकि एक साथ कई अंदाज़े भी सीमा पार न कर सकें
+        # every attempt is counted first (atomic) so concurrent guesses cannot slip past the limit
         user = await self.col.find_one_and_update(
             {"tg_id": tg_id, "otp": {"$exists": True}},
             {"$inc": {"otp_tries": 1}},
@@ -180,12 +180,12 @@ class WebAuthDB:
             {"$set": {"password": new_hash}, **clear})
         return bool(result.matched_count)
 
-    # ───────────── 🍪 LOGIN SESSIONS (DB में, ताकि रीस्टार्ट/री-डिप्लॉय पर लॉगआउट न हो) ─────────────
+    # ───────────── 🍪 LOGIN SESSIONS (in DB, so no logout on restart/redeploy) ─────────────
     async def create_session(self, sid, tg_id, expiry):
         await self.sessions.replace_one(
             {"_id": sid},
             {"_id": sid, "tg_id": tg_id, "expiry": expiry,
-             "expire_at": datetime.fromtimestamp(expiry, tz=timezone.utc)},   # TTL index इसी से मिटाता है
+             "expire_at": datetime.fromtimestamp(expiry, tz=timezone.utc)},   # TTL index deletes it once the time passes
             upsert=True)
 
     async def get_session(self, sid):
@@ -206,13 +206,13 @@ class WebAuthDB:
 # =========================================
 class Database:
     def __init__(self):
-        # ✅ PYMONGO ASYNC ENGINE: कोएब आइडल थ्रॉटलिंग और कनेक्शन DROP से सुरक्षित ट्यूनिंग
+        # ✅ PYMONGO ASYNC ENGINE: safe tuning against Koyeb idle throttling and connection DROPs
         self.client = AsyncMongoClient(
             DATABASE_URL, 
             minPoolSize=2,            # 2 warm connections: first click/query doesn't pay TLS setup
-            maxPoolSize=15,           # हैवी ट्रैफिक के लिए 15 कनेक्शंस पूल
-            maxIdleTimeMS=300000,     # 5 मिनट तक idle sockets warm रहें (पहले 30s)
-            waitQueueTimeoutMS=10000, # pool saturated हो तो 10s में fail, forever hang नहीं
+            maxPoolSize=15,           # 15-connection pool for heavy traffic
+            maxIdleTimeMS=300000,     # idle sockets stay warm for 5 min (was 30s)
+            waitQueueTimeoutMS=10000, # fail in 10s if the pool is saturated — never hang forever
             serverSelectionTimeoutMS=5000
         )
         self.db = self.client[DATABASE_NAME]
@@ -223,34 +223,34 @@ class Database:
         self.delete_queue = self.db.AutoDeleteQueue 
 
     async def _ensure_indexes(self):
-        # बोट कलेक्शंस के लिए इंडेक्स सिंक
+        # index sync for bot collections
         for col in [self.users, self.groups, self.settings]:
             try: 
                 await col.create_index("id", unique=True)
             except Exception as e: 
                 logger.warning(f"Index warn: {e}")
         
-        # ✅ NEW UPGRADE: WebAuthDB (web_users) के लिए स्ट्रिक्ट यूनिक इंडेक्सेस ट्यूनिंग (रैम और COLLSCAN से सुरक्षा)
+        # ✅ NEW UPGRADE: strict unique index tuning for WebAuthDB (web_users) — RAM and COLLSCAN protection
         try:
             web_users = self.db["web_users"]
             await web_users.create_index("tg_id", unique=True)
             await web_users.create_index("email", unique=True)
             logger.info("✅ Web Auth unique indexes (tg_id, email) initialized successfully.")
             web_sessions = self.db["web_sessions"]
-            await web_sessions.create_index("expire_at", expireAfterSeconds=0)   # समय बीतते ही सेशन अपने-आप मिटे
+            await web_sessions.create_index("expire_at", expireAfterSeconds=0)   # sessions self-delete once expired
             await web_sessions.create_index("tg_id")
         except Exception as e:
             if "already exists" not in str(e):
                 logger.warning(f"Web Auth Index warn: {e}")
         
-        # अगर डेटाबेस कतार में पुरानी 'id_1' अवैध इंडेक्स मौजूद है, तो उसे पूरी तरह से डिस्ट्रॉय करो
+        # if an old invalid 'id_1' index is sitting in the database queue, destroy it completely
         try:
             await self.delete_queue.drop_index("id_1")
             logger.info("🗑️ Old defective unique index 'id_1' dropped from AutoDeleteQueue.")
         except Exception:
-            pass # अगर पहले से मौजूद नहीं है तो सेफ बाईपास
+            pass # safe bypass if it does not already exist
 
-        # ऑटो-डिलीट कतार के लिए इंडेक्स सिंक
+        # index sync for the auto-delete queue
         try:
             await self.delete_queue.create_index([("delete_at", 1)])
         except: pass
@@ -271,7 +271,7 @@ class Database:
     async def total_users_count(self): 
         return await self.users.count_documents({})
     
-    # 'get_all_users' (पुराना ब्रॉडकास्ट कर्सर) पूरी तरह हटा दिया गया है ताकि रैम लीक न हो।
+    # 'get_all_users' (old broadcast cursor) has been removed entirely to avoid RAM leaks.
     
     # ───────────────── GROUPS ─────────────────
     async def add_chat(self, gid, title): 
@@ -350,7 +350,7 @@ class Database:
         # Elapsed time is measured in UTC so DST transitions cannot shift the deadline.
         delete_at = get_local_now().astimezone(timezone.utc) + timedelta(seconds=delay_seconds)
         
-        # चैट आईडी और मैसेज आईडी का एकदम यूनिक कॉम्बो स्ट्रिंग बनाओ ताकि 'id: null' का लफड़ा हमेशा के लिए खत्म हो जाए!
+        # build a totally unique chat-id + message-id combo string so the 'id: null' mess is gone for good!
         task_id = f"{int(chat_id)}_{int(message_id)}"
         
         await self.delete_queue.update_one(
@@ -373,7 +373,7 @@ class Database:
         return self.delete_queue.find({"delete_at": {"$lte": now}}).sort("delete_at", 1).limit(100)
 
     async def remove_from_delete_queue(self, chat_id, message_id):
-        # डिलीट टास्क रिमूव करते समय भी सीधे यूनिक कॉम्बो की को टारगेट करें
+        # when removing a delete task, target the unique combo key directly
         task_id = f"{int(chat_id)}_{int(message_id)}"
         await self.delete_queue.delete_one({"_id": task_id})
 
@@ -414,7 +414,7 @@ class Database:
 
     # ───────────────── 🎥 VIDEO STREAM ANALYTICS COUNTER ─────────────────
     async def track_video_play(self):
-        """वेबसाइट / मिनी-ऐप पर स्ट्रीम प्ले होने की ग्लोबल काउंटिंग रिकॉर्ड करता है"""
+        """Records global stream-play counting for the website / mini-app"""
         try:
             await self.settings.update_one(
                 {"id": "global_stream_stats"},
@@ -428,27 +428,27 @@ class Database:
 
     # ───────────────── 👥 LIVE DASHBOARD WEB LOGINERS COUNTERS ─────────────────
     async def get_today_logged_in_users_count(self):
-        """आज वेबसाइट पर लॉगिन करने वाले एक्टिव यूज़र्स की संख्या देता है"""
+        """Returns the number of active users who logged in to the website today"""
         try:
             from utils import temp
             ram_users = set()
 
-            # 1. Active Live RAM Sessions से एक्टिव टोकन्स स्कैन करें
-            # ✅ FIX: पहले यहाँ `hasattr(temp, "USER_SESSIONS")` guard था, और
-            # USER_SESSIONS temp class में declared नहीं था — यानी पहली बार कोई login
-            # करने से पहले यह पूरा ब्लॉक चुपचाप skip हो जाता था। अब temp में declared है।
+            # 1. Scan active tokens from Active Live RAM Sessions
+            # ✅ FIX: there used to be a `hasattr(temp, "USER_SESSIONS")` guard here, and
+            # USER_SESSIONS was not declared in the temp class — so before the first login
+            # this whole block was silently skipped. It is now declared in temp.
             now = time.time()
             for session_data in temp.USER_SESSIONS.values():
                 if session_data.get("expiry", 0) > now:
                     ram_users.add(session_data.get("tg_id"))
 
-            # 2. Database `web_users` कलेक्शन से पिछले 24 घंटे की लॉगिन हिस्ट्री चेक करें
-            # ✅ BUG FIX: पहले यहाँ naive datetime.now() इस्तेमाल होता था, जबकि
-            # 'last_login' (login_routes.py में) इसी फाइल के tz-aware get_local_now()
-            # से लिखा जाता है। MongoDB tz-aware datetime को असली UTC में convert करके
-            # स्टोर करता है, पर naive datetime को ज्यों-का-त्यों UTC मान लेता है —
-            # नतीजा IST में करीब साढ़े 5 घंटे का mismatch (गलत count) आता था।
-            # अब write और read दोनों जगह वही get_local_now() इस्तेमाल हो रहा है।
+            # 2. Check the last 24h of login history from the Database `web_users` collection
+            # ✅ BUG FIX: this used to use naive datetime.now(), while 'last_login'
+            # (in login_routes.py) is written by this file's tz-aware get_local_now().
+            # MongoDB converts tz-aware datetimes to real UTC when storing, but treats
+            # naive datetimes as-is — the result was an IST mismatch of about 5.5 hours
+            # (wrong count) — about a 5.5-hour IST mismatch.
+            # Both write and read now use the same get_local_now().
             # This is a rolling 24-hour window, including across DST transitions.
             today_start = get_local_now().astimezone(timezone.utc) - timedelta(days=1)
             db_cursor = self.db["web_users"].find({"last_login": {"$gte": today_start}}, {"tg_id": 1})

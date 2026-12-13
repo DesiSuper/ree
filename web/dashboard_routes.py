@@ -7,7 +7,7 @@ from database.users_chats_db import web_db
 dashboard_routes = web.RouteTableDef()
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 🎨 DASHBOARD SPECIFIC CSS (सिर्फ सर्च बार और ड्रॉपडाउन के लिए, कार्ड्स ग्लोबल हैं)
+# 🎨 DASHBOARD SPECIFIC CSS (just for the search bar and dropdown, cards are global)
 # ─────────────────────────────────────────────────────────────────────────────
 SEARCH_PANEL_CSS = """
 <style>
@@ -80,7 +80,7 @@ GROUP_CARD_CSS = """
 /* ── Quality group card (master thumbnail = single file jaisa bada poster) ── */
 .grp-card{background:var(--card);border:1px solid var(--border);border-radius:10px;overflow:hidden;display:flex;flex-direction:column;position:relative;cursor:pointer;box-shadow:0 4px 10px rgba(0,0,0,.2);transition:all .3s cubic-bezier(.25,.8,.25,1)}
 .grp-card.open{border-color:var(--accent)}
-/* ✅ file-card जैसा ही hover/press एनिमेशन (खुले हुए group पर नहीं) */
+/* ✅ same hover/press animation as file-card (not on an open group) */
 .grp-card:not(.open):hover{transform:translateY(-6px) scale(1.02);border-color:var(--accent);box-shadow:0 15px 35px rgba(0,0,0,.6),0 0 15px rgba(229,9,20,.3);z-index:2}
 .grp-card:not(.open):active{transform:scale(.96);transition:transform .1s}
 .grp-card:not(.open) .grp-title{transition:color .18s;text-decoration:none}

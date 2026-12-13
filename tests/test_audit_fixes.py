@@ -575,7 +575,7 @@ class SecurityHardeningTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsInstance(temp.BANNED_USERS, set)
         self.assertIsInstance(temp.BANNED_CHATS, set)
-        self.assertFalse(stream_security.verify(1, 0, "नहीं"))
+        self.assertFalse(stream_security.verify(1, 0, "wrong-secret"))
 
         def _make_init_data(auth_date: int) -> str:
             payload = {

@@ -15,8 +15,8 @@ web_app = web.Application(client_max_size=100 * 1024 * 1024)
 # Routes load karna
 web_app.add_routes(routes)
 
-# सर्च एपीआई राउट्स लोड करें
+# load the search API routes
 web_app.add_routes(search_routes)
 
-# ⬇️ यहाँ मास्टर कंपोनेंट पाइपलाइन को लोड करके सारे पेजों को एक साथ सिंक कर दिया गया ⬇️
+# ⬇️ Here the master component pipeline is loaded, syncing all pages at once ⬇️
 register_admin_components(web_app)

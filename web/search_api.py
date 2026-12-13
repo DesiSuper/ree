@@ -468,6 +468,19 @@ def _thumb_version(doc):
     return str(doc.get("thumb_revision") or (f"{zlib.crc32(raw.encode('utf-8')):08x}" if raw.startswith("TG_ID:") else "0"))
 
 
+def _row_in_collection(row, col):
+    """Card/variant kya collection filter me match karta hai?
+
+    Asli `copies` (file jahan-jahan maujood hai) se match hota hai — tag sirf
+    ek jagah batata hai, aur Master mirror ke neeche har row "master" hoti thi.
+    copies na ho (purani/raw rows) to raw_collection fallback.
+    """
+    copies = row.get("copies")
+    if copies:
+        return col in copies
+    return row.get("raw_collection") == col
+
+
 def _build_results_list(all_m, mode):
     results_list = []
     for d in all_m:
@@ -499,6 +512,7 @@ def _build_results_list(all_m, mode):
             "type": d.get("file_type", "document").upper(),
             "source": source_collection_name.capitalize(),
             "raw_collection": source_collection_name,
+            "copies": list(d.get("copies") or ()) or [source_collection_name],
             "poster": poster_url,
             "tg_thumb": tg_thumb,
             "stream_id": fid,
@@ -835,7 +849,7 @@ def group_results(results, manual=None, blocked=None):
             "size": rep.get("size", ""),
             "source": rep.get("raw_collection", "primary"),
             "sources": [c for c in ("primary", "cloud", "archive")
-                        if any(d.get("raw_collection") == c for d in vlist)],
+                        if any(c in (d.get("copies") or [d.get("raw_collection")]) for d in vlist)],
             "chips": chips,
             "variants": vlist,
         })
@@ -1520,9 +1534,9 @@ async def _cursor_search_page(context, col, offset, lim, mode, gf, initial_group
     def eligible(card):
         if col != "all":
             if card.get("group"):
-                if not any(v.get("raw_collection") == col for v in card.get("variants", [])):
+                if not any(_row_in_collection(v, col) for v in card.get("variants", [])):
                     return False
-            elif card.get("raw_collection") != col:
+            elif not _row_in_collection(card, col):
                 return False
         if gf == "group":
             return bool(card.get("group"))
@@ -1782,7 +1796,7 @@ async def _collection_results_page(q, col, offset, limit, mode, groups_only):
                 # Batch collection reads for the whole page, not once per group.
                 rendered = await _group_cards(records, mode)
                 cards.extend(card for card in rendered if card.get('group') and
-                             (col == 'all' or any(v.get('raw_collection') == col for v in card.get('variants', []))))
+                             (col == 'all' or any(_row_in_collection(v, col) for v in card.get('variants', []))))
                 state['gg'] += len(records)
             if not more:
                 state['phase'] = 'files'

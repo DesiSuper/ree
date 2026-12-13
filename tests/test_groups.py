@@ -711,6 +711,43 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('group_id', await self.cols['cloud'].find_one({'_id':'c'}))
         self.assertEqual((await self.groups.find_one({'_id':'7'}))['members'], ['a','b'])
 
+    async def test_source_filter_matches_real_copies_when_master_mirrors(self):
+        # Regression: Master mirror ke neeche har row 'master' tag hoti thi, to
+        # Source filter (Primary/Cloud/Archive) kuch nahi dikhata tha. Ab filter
+        # asli copies se match hota hai.
+        master = self.db.Master
+        with patch.object(api, "FILE_COLLECTIONS", {**self.cols, "master": master}), \
+                patch.object(db, "FILE_COLLECTIONS", {**self.cols, "master": master}):
+            await self.insert_files(doc("a", "Film 720p.mkv"), doc("b", "Film 1080p.mkv", "cloud"),
+                                    doc("c", "Film 480p.mkv", "archive"))
+            for fid, name in (("a", "Film 720p.mkv"), ("b", "Film 1080p.mkv"), ("c", "Film 480p.mkv")):
+                await master.insert_one(doc(fid, name))
+            await self.groups.insert_one({"_id": "7", "num": 7, "name": "Film", "members": ["a", "b"],
+                                          "auto_keys": ["film"], "excluded": [], "group_type": "quality"})
+            with patch.object(api, "build_query_filter", lambda raw, regex, lang=None: ({"file_name": regex}, False)):
+                for col in ("primary", "cloud"):
+                    response = await self.client.get("/api/search", params={
+                        "q": "Film", "group": "1", "gf": "all", "mode": "none", "col": col})
+                    data = await response.json()
+                    self.assertEqual(response.status, 200, data)
+                    self.assertTrue(data["results"], "Source=%s par results khaali hain" % col)
+                    self.assertEqual(data["results"][0]["gid"], "7", col)
+
+                # archive me group ka koi member nahi — sirf standalone 'c' dikhe.
+                response = await self.client.get("/api/search", params={
+                    "q": "Film", "group": "1", "gf": "all", "mode": "none", "col": "archive"})
+                data = await response.json()
+                self.assertEqual(response.status, 200, data)
+                self.assertEqual([(r["file_id"], bool(r.get("group"))) for r in data["results"]],
+                                 [("c", False)], data)
+
+                # Group card ke chips bhi asli copies se bharne chahiye.
+                response = await self.client.get("/api/search", params={
+                    "q": "Film", "group": "1", "gf": "all", "mode": "none", "col": "all"})
+                data = await response.json()
+                self.assertEqual(data["results"][0]["gid"], "7", data)
+                self.assertEqual(data["results"][0]["sources"], ["primary", "cloud"], data["results"][0])
+
     async def test_bot_start_schedules_scan_without_waiting_and_restarts_it(self):
         import bot as bot_module
 

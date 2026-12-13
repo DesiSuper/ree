@@ -1873,6 +1873,23 @@ async def get_files_by_ids(ids):
         for d in docs:
             remaining.discard(d["_id"])
         out.extend(docs)
+    if out:
+        # 🌟 Copies: file kis-kis collection me hai — Source filter ko tag se
+        # nahi, asli maujudgi se match karna chahiye (Master mirror hone par
+        # har row "master" tag hoti thi, isliye Primary/Cloud/Archive filter
+        # kuch nahi dikhata tha). Cheap _id-only lookups, per call.
+        presence = {}
+        wanted = [d["_id"] for d in out]
+        for name, col in source_file_collections().items():
+            try:
+                async for hit in col.find({"_id": {"$in": wanted}}, {"_id": 1}):
+                    presence.setdefault(hit["_id"], set()).add(name)
+            except Exception:
+                logger.warning("file copies lookup failed (%s)", name, exc_info=True)
+        for d in out:
+            copies = set(presence.get(d["_id"], ()))
+            copies.add(d.get("source_col") or "primary")
+            d["copies"] = sorted(copies)
     return out
 
 # MongoDB's default English text index omits these words. Do not pick one as

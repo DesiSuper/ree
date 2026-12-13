@@ -104,15 +104,16 @@ def _master_cols_for_groups():
 # ─────────────────────────────────────────────────────────
 # 🌟 MASTER MIRROR ENGINE — insert-only, first copy wins
 # ─────────────────────────────────────────────────────────
-async def _insert_missing_into_master(docs):
-    """File docs ko Master me mirror karta hai — sirf jo abhi tak nahi hain.
+async def _insert_missing_into_master(docs, tag="primary"):
+    """File docs ko Master me mirror karta hai — nayi insert, purani par tag.
 
     Dedup rule (user requirement): ek baar jo file Master me aa gayi, wo doosre
-    collection se dobara Master me NA aayegi — InsertOne + pre-check se _id par
-    sirf pehli copy rehti hai, baad ki copies skip ho jaati hain (overwrite kabhi
-    nahi). Fail hone par sirf warning: source save ko kabhi block nahi karta.
+    collection se dobara Master me NA aayegi — file fields kabhi overwrite nahi
+    hote (first copy wins). 🏷️ Tag model (user: "collections = tags"): har source
+    collection jahan file index hui, Master doc ke `sources` list me aa jata hai
+    ($addToSet) — re-index doosre collection me = sirf tag add.
 
-    Returns: number of docs newly mirrored.
+    Returns: number of docs newly mirrored (tag updates count nahi hote).
     """
     mcol = _master_col()
     if mcol is None:
@@ -123,11 +124,18 @@ async def _insert_missing_into_master(docs):
     docs = [d for d in docs if not d.get("master_hidden")]
     if not docs:
         return 0
+    tag = str(tag or "primary")
     try:
         existing = {
             d["_id"] async for d in mcol.find({"_id": {"$in": [d["_id"] for d in docs]}}, {"_id": 1})
         }
-        ops = [InsertOne(d) for d in docs if d["_id"] not in existing]
+        # 🏷️ Jahan file pehle se hai — sirf sources tag add (fields kabhi nahi).
+        if existing:
+            try:
+                await mcol.update_many({"_id": {"$in": list(existing)}}, {"$addToSet": {"sources": tag}})
+            except Exception:
+                logger.warning("Master sources tag write failed", exc_info=True)
+        ops = [InsertOne({**d, "sources": [tag]}) for d in docs if d["_id"] not in existing]
         if not ops:
             return 0
         try:
@@ -173,6 +181,21 @@ async def prune_master_orphans(ids):
             except Exception:
                 logger.warning("Master orphan prune failed", exc_info=True)
     return removed
+
+async def _pull_master_tags(ids, tag):
+    """🏷️ Tag model: ek source copy jaate hi Master ke sources[] se tag hata do.
+
+    Views/copies lookups abhi asli copies se chalte hain (user rule: source
+    filter real copies match kare) — ye tag model ka sachai-metadata hai.
+    """
+    mcol = _master_col()
+    if mcol is None or not ids or not tag:
+        return
+    try:
+        await mcol.update_many({"_id": {"$in": [i for i in ids if i]}}, {"$pull": {"sources": tag}})
+    except Exception:
+        logger.warning("Master sources pull failed", exc_info=True)
+
 
 # ⚡ GLOBAL STATUS EXPENSIVE COUNT CACHE
 _stats_cache = None
@@ -692,7 +715,7 @@ async def save_files_batch(medias, collection_type="primary"):
     # Ye source ke result counters (saved/duplicate/errors) ko chhu-ta bhi nahi —
     # indexing bilkul pehle jaisa hi chalta hai.
     if collection_type != "master":
-        await _insert_missing_into_master(list(candidates.values()))
+        await _insert_missing_into_master(list(candidates.values()), tag=collection_type)
 
     if not ops:
         return saved, duplicate, errors
@@ -752,18 +775,28 @@ async def sync_master_collection(batch_size=500):
                     stats["scanned"] += 1
                     buf.append(doc)
                     if len(buf) >= batch_size:
-                        mirrored = await _insert_missing_into_master(buf)
+                        mirrored = await _insert_missing_into_master(buf, tag=name)
                         stats["copied"] += mirrored
                         stats["existing"] += len(buf) - mirrored
                         buf = []
                         await asyncio.sleep(0)  # event loop ko saans lene do
                 if buf:
-                    mirrored = await _insert_missing_into_master(buf)
+                    mirrored = await _insert_missing_into_master(buf, tag=name)
                     stats["copied"] += mirrored
                     stats["existing"] += len(buf) - mirrored
             except Exception as e:
                 logger.error(f"Master sync failed while scanning {name}: {e}")
                 stats["errors"] += 1
+        # 🏷️ Purani Master rows jinme sources[] nahi — asli copies se bhar do.
+        try:
+            missing = [d["_id"] async for d in mcol.find({"sources": {"$exists": False}}, {"_id": 1})]
+            for fid in missing:
+                tags = [name for name, col in source_file_collections().items()
+                        if await col.find_one({"_id": fid}, {"_id": 1})]
+                if tags:
+                    await mcol.update_one({"_id": fid}, {"$set": {"sources": tags}})
+        except Exception:
+            logger.warning("Master sources backfill failed", exc_info=True)
         logger.info(
             "🌟 Master sync done: scanned=%s copied=%s existing=%s errors=%s",
             stats["scanned"], stats["copied"], stats["existing"], stats["errors"],
@@ -784,7 +817,8 @@ async def master_needs_backfill():
         return False
     try:
         if await mcol.estimated_document_count():
-            return False
+            # 🏷️ Legacy rows (sources[] se pehle deploy): ek baar tag backfill chahiye.
+            return bool(await mcol.count_documents({"sources": {"$exists": False}}, limit=1))
         counts = await asyncio.gather(
             *(col.estimated_document_count() for col in source_file_collections().values())
         )
@@ -1410,6 +1444,7 @@ async def _recycle_and_delete(source_col, col, flt, *, backup=False,
         if ids:
             res = await col.delete_many({"_id": {"$in": ids}})
             deleted += res.deleted_count
+            await _pull_master_tags(ids, source_col)
             if collect_ids is not None:
                 collect_ids.extend(ids)
         batch = []
@@ -1570,7 +1605,8 @@ async def delete_single_file(file_id, collection_type="primary", deleted_by=None
                 return False
         res = await col.delete_one({"_id": file_id})
         if res.deleted_count and collection_type in source_file_collections():
-            # Last source copy gone → stale Master mirror bhi hata do.
+            # 🏷️ Tag hatao, phir last source copy gayi to stale mirror bhi hata do.
+            await _pull_master_tags([file_id], collection_type)
             await prune_master_orphans([file_id])
         return bool(res.deleted_count)
     except Exception as e:

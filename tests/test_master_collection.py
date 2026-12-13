@@ -226,6 +226,41 @@ class MasterCollectionTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("quality_override", await self.cols[name].find_one({"_id": "a"}))
 
 
+    async def test_sources_tags_track_every_indexed_collection(self):
+        # User model: "each file gets sources:[...] list; collections = tags".
+        media = self._media("f1", "Film 720p.mkv")
+        with patch.object(db_layer, "unpack_new_file_id", side_effect=lambda f: f"u_{f}"), \
+             patch.object(db_layer, "media_true_type", return_value="video"), \
+             patch.object(db_layer, "should_probe_media", return_value=False):
+            self.assertEqual(await db_layer.save_files_batch([media], "primary"), (1, 0, 0))
+            self.assertEqual(await db_layer.save_files_batch([media], "cloud"), (1, 0, 0))
+        master = await self.cols["master"].find_one({"_id": "u_f1"})
+        self.assertEqual(sorted(master.get("sources") or []), ["cloud", "primary"])
+        # first-copy-wins: file fields overwrite nahi hue
+        self.assertEqual(master.get("file_name"), "Film 720p mkv")  # normalized
+        # Ek source copy delete = tag pull; last copy par mirror prune.
+        await db_layer.delete_single_file("u_f1", "primary")
+        master = await self.cols["master"].find_one({"_id": "u_f1"})
+        self.assertEqual(master.get("sources"), ["cloud"])
+        await db_layer.delete_single_file("u_f1", "cloud")
+        self.assertIsNone(await self.cols["master"].find_one({"_id": "u_f1"}))
+
+    async def test_sync_backfills_sources_from_real_copies(self):
+        # Purane deploy ke Master rows jinme sources[] nahi — sync unhe asli
+        # copies se bhar deta hai, aur startup un par dobara sync chalata hai.
+        with patch.object(db_layer, "unpack_new_file_id", side_effect=lambda f: f"u_{f}"), \
+             patch.object(db_layer, "media_true_type", return_value="video"), \
+             patch.object(db_layer, "should_probe_media", return_value=False):
+            await db_layer.save_files_batch([self._media("f1", "Film 720p.mkv")], "primary")
+            await db_layer.save_files_batch([self._media("f2", "Other.mkv")], "cloud")
+        await self.cols["master"].update_many({}, {"$unset": {"sources": ""}})
+        self.assertTrue(await db_layer.master_needs_backfill())
+        await db_layer.sync_master_collection()
+        self.assertEqual((await self.cols["master"].find_one({"_id": "u_f1"})).get("sources"), ["primary"])
+        self.assertEqual((await self.cols["master"].find_one({"_id": "u_f2"})).get("sources"), ["cloud"])
+        self.assertFalse(await db_layer.master_needs_backfill())
+
+
 class SearchModeCommandTests(unittest.IsolatedAsyncioTestCase):
     """/mode — bot admin chooses the search collection (default: master)."""
 

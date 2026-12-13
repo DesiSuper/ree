@@ -521,6 +521,16 @@ function toggleShowGroup(btn,fid){
                 panel.innerHTML=groupHtml(g);
                 if(typeof staggerCards==='function'){staggerCards(panel);}
                 else{panel.querySelectorAll('.card-enter').forEach(function(c){c.classList.remove('card-enter');});}
+                // Group naam click = band; band = poora panel hat jaaye (shell na rahe).
+                var gc=panel.querySelector('.grp-card');
+                if(gc&&window.MutationObserver){
+                    new MutationObserver(function(){
+                        if(!gc.classList.contains('open')){
+                            if(panel.parentNode)panel.remove();
+                            btn.classList.remove('sg-on');
+                        }
+                    }).observe(gc,{attributes:true,attributeFilter:['class']});
+                }
                 return;
             }catch(e){/* fallback niche */}}
         var rows=[];

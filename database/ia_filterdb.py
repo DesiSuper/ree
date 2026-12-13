@@ -1007,6 +1007,8 @@ def _tag_docs(docs, col_name: str):
 # ─────────────────────────────────────────────────────────
 async def _search(col, raw_query: str, regex, offset: int, limit: int, lang=None, bypass_count=False, exclude_grouped=False, grouped_only=False):
     flt, is_text = build_query_filter(raw_query, regex, lang)
+    # 🌟 Group tags (actors/caption) + '#N' id search (group_tag_search_flt).
+    flt, is_text = await group_tag_search_flt(raw_query, regex, flt, is_text)
     if not flt:
         return [], 0
     flt = _apply_group_filter(flt, exclude_grouped, grouped_only)
@@ -1060,6 +1062,10 @@ async def get_search_results(query, max_results, offset=0, lang=None, collection
     flt, is_text = build_query_filter(raw_query, regex, lang)
     if not flt:
         return [], "", 0, collection_type
+    # 🌟 Group tags + '#N' id — sirf 'all' branches yeh flt use karti hain;
+    # single-collection path _search() me wrap hota hai (double-work avoid).
+    if collection_type == "all":
+        flt, is_text = await group_tag_search_flt(raw_query, regex, flt, is_text)
     flt = _apply_group_filter(flt, exclude_grouped, grouped_only)
 
     results, total, actual_src = [], 0, collection_type
@@ -1833,8 +1839,116 @@ async def get_file_details(file_id):
 
 GROUP_PROJECTION = {"name": 1, "num": 1, "members": 1, "auto_keys": 1, "excluded": 1,
                     "group_type": 1, "episode_order": 1, "episode_labels": 1,
+                    "actors": 1, "caption": 1,
                     "thumb_fid": 1, "thumb_col": 1, "thumb_url": 1, "thumb_revision": 1, "updated_at": 1,
                     "scanned_at": 1}
+
+
+_GROUP_ID_QUERY = re.compile(r"^(?:\s*#\d+\s*[,;]?\s*)+$")
+
+# 🌟 Group-tag lookup cache: har search par 2-3 extra (unindexed) queries bachao —
+# pagination/prefetch/dobara search par turant. Group edits par invalidate.
+_GROUP_TAG_CACHE = {}
+_GROUP_TAG_CACHE_TTL = 30
+
+
+def invalidate_group_tag_cache():
+    """group_tag_gids ka cache — group save/update/ungroup ke turant baad."""
+    _GROUP_TAG_CACHE.clear()
+
+
+async def group_tag_gids(raw_query, regex=None, limit=400):
+    """🌟 Group-level tags se match karne wale group ids (str): group.caption +
+    group.actors (Actor list ke naam) + Actor list ke naam/tags ka expansion.
+    Yeh sirf NAYE tag fields dekhta hai — group-name matching purana tareeka hai.
+    Semantics (user-confirmed): tag match = us group ke SAARE files search me.
+    🌟 "#12" / "#12 #26" = seedha group-id search (user: number ka group show karo)."""
+    raw = str(raw_query or "").strip()
+    if not raw:
+        return []
+    cache_key = raw.lower()
+    now = time.time()
+    hit = _GROUP_TAG_CACHE.get(cache_key)
+    if hit and hit[0] > now:
+        return list(hit[1])
+
+    def _done(out):
+        if len(_GROUP_TAG_CACHE) > 500:
+            _GROUP_TAG_CACHE.clear()
+        _GROUP_TAG_CACHE[cache_key] = (now + _GROUP_TAG_CACHE_TTL, out)
+        return list(out)
+
+    try:
+        # 0) Pure #N id query — seedha group number se (num ya _id dono se).
+        if _GROUP_ID_QUERY.match(raw):
+            out, seen = [], set()
+            for num_s in re.findall(r"#(\d+)", raw):
+                try:
+                    n = int(num_s)
+                except ValueError:
+                    continue
+                d = await groups.find_one({"$or": [{"num": n}, {"_id": str(n)}]}, {"_id": 1})
+                gid = str((d or {}).get("_id") or "")
+                if gid and gid not in seen:
+                    seen.add(gid)
+                    out.append(gid)
+            return _done(out)
+        if regex is None:
+            regex = _build_regex(raw)
+        if not regex:
+            return []
+        out, seen = [], set()
+
+        def _add(doc):
+            gid = str(doc.get("_id") or "")
+            if gid and gid not in seen:
+                seen.add(gid)
+                out.append(gid)
+
+        # 1) direct: group.caption / group.actors per regex
+        cur = groups.find({"$or": [{"caption": regex}, {"actors": regex}]}, {"_id": 1})
+        for d in await cur.to_list(length=limit):
+            _add(d)
+        # 2) Actor list expansion: query actor naam/tags se mile -> un naam wali groups
+        try:
+            acur = actors.find({"$or": [{"name": regex}, {"tags": regex}]}, {"name": 1})
+            names = [a.get("name") for a in await acur.to_list(length=200) if a.get("name")]
+            if names:
+                ecur = groups.find({"actors": {"$in": names}}, {"_id": 1})
+                for d in await ecur.to_list(length=limit):
+                    _add(d)
+        except Exception as exc:
+            logger.debug(f"group_tag_gids actor expansion failed: {exc}")
+        return _done(out)
+    except Exception as e:
+        logger.warning(f"group_tag_gids failed: {e}")
+        return _done([])
+
+
+async def group_tag_or_clause(raw_query, regex=None):
+    """File-search filter me jodne wala OR-branch: tag-matched groups ke saare files."""
+    gids = await group_tag_gids(raw_query, regex)
+    return {"group_id": {"$in": gids}} if gids else None
+
+
+def is_group_id_query(raw_query) -> bool:
+    """'#12' / '#12 #26' jaisa pure group-id query?"""
+    return bool(_GROUP_ID_QUERY.match(str(raw_query or "").strip()))
+
+
+async def group_tag_search_flt(raw_query, regex, flt, is_text):
+    """Search filter ko group smarthi do:
+    - pure '#N' query -> flt = SIRF group-id clause (na mile to khali result);
+      $text '#12' me '12' bach jata hai (Mongo # ko todta hai) — isliye replace.
+    - warna tag match (caption/actors/actor-tags) ho to base flt ko OR-wrap.
+    - kuch na ho to original (flt, is_text)."""
+    if is_group_id_query(raw_query):
+        gids = await group_tag_gids(raw_query, regex)
+        return ({"group_id": {"$in": gids}} if gids else {"group_id": {"$in": []}}), False
+    clause = await group_tag_or_clause(raw_query, regex)
+    if clause and flt:
+        return {"$or": [flt, clause]}, False
+    return flt, is_text
 
 
 async def search_groups(query, limit=600):
@@ -1843,17 +1957,48 @@ async def search_groups(query, limit=600):
     raw = str(query or "").strip()
     if not raw:
         return []
+    if is_group_id_query(raw):
+        # 🌟 '#12' = sirf group #12 — naam me '12' wale groups NAHI.
+        try:
+            ids = await group_tag_gids(raw)
+            if not ids:
+                return []
+            return await groups.find({"_id": {"$in": ids}},
+                                     GROUP_PROJECTION).limit(limit).to_list(length=limit)
+        except Exception as e:
+            logger.warning(f"search_groups id lookup failed: {e}")
+            return None
     try:
         regex = _build_regex(raw)
         strict = _strict_text_query(raw)
         docs = []
         if strict:
-            cur = groups.find({"$text": {"$search": strict}}, {**GROUP_PROJECTION, "score": {"$meta": "textScore"}})
-            cur = cur.sort([("score", {"$meta": "textScore"})]).limit(limit)
-            docs = await cur.to_list(length=limit)
+            try:
+                cur = groups.find({"$text": {"$search": strict}}, {**GROUP_PROJECTION, "score": {"$meta": "textScore"}})
+                cur = cur.sort([("score", {"$meta": "textScore"})]).limit(limit)
+                docs = await cur.to_list(length=limit)
+            except Exception as exc:
+                # text index na ho (tests/legacy) to regex chalega — fail nahi.
+                logger.warning(f"search_groups text search unavailable, using regex: {exc}")
+                docs = []
         if not docs and regex:
-            docs = await groups.find({"$or": [{"name": regex}, {"files.name": regex}]},
+            docs = await groups.find({"$or": [{"name": regex}, {"files.name": regex},
+                                             {"caption": regex}, {"actors": regex}]},
                                      GROUP_PROJECTION).limit(limit).to_list(length=limit)
+        # 🌟 Tag fields (caption/actors + Actor-list expansion + #N id) text-index
+        # me nahi hote — unhe alag se milao; fail-safe.
+        try:
+            tag_ids = await group_tag_gids(raw, regex)
+            if tag_ids:
+                extra = await groups.find({"_id": {"$in": tag_ids}},
+                                          GROUP_PROJECTION).limit(limit).to_list(length=limit)
+                have = {d["_id"] for d in docs}
+                for d in extra:
+                    if d["_id"] not in have:
+                        have.add(d["_id"])
+                        docs.append(d)
+        except Exception as exc:
+            logger.warning(f"search_groups tag merge failed: {exc}")
         return docs
     except Exception as e:
         logger.warning(f"search_groups failed: {e}")

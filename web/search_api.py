@@ -26,7 +26,7 @@ from utils import temp, get_size, is_premium, get_duration_str
 from stream_security import sign_params, STREAM_TTL, verify
 from info import BIN_CHANNEL, ADMINS, BOT_TOKEN, MAX_WEB_RESULTS, MAX_THUMB_CACHE, IS_PREMIUM, MEDIA_STORAGE_CHANNEL
 # यहाँ db_stats के लिए 'db as filter_db' ऐड किया गया है
-from database.ia_filterdb import COLLECTIONS, FILE_COLLECTIONS, groups, group_seq, group_search_cursors, get_files_by_ids, find_phrase_files, search_groups, get_groups_by_ids, get_search_results, get_recent_files, db as filter_db, delete_single_file, build_media_meta, doc_resolution_text, msg_media, FILE_PROJECTION, FILE_PROJECTION_SCORED, GROUP_PROJECTION, _build_regex, _strict_text_query, build_query_filter, build_actor_search_filter, unpack_new_file_id, propagate_file_edit, propagate_file_fields, hide_from_master
+from database.ia_filterdb import COLLECTIONS, FILE_COLLECTIONS, groups, group_seq, group_search_cursors, get_files_by_ids, find_phrase_files, search_groups, get_groups_by_ids, get_search_results, get_recent_files, db as filter_db, delete_single_file, build_media_meta, doc_resolution_text, msg_media, FILE_PROJECTION, FILE_PROJECTION_SCORED, GROUP_PROJECTION, _build_regex, _strict_text_query, build_query_filter, build_actor_search_filter, actors, group_tag_gids, group_tag_or_clause, is_group_id_query, invalidate_group_tag_cache, unpack_new_file_id, propagate_file_edit, propagate_file_fields, hide_from_master
 from web.utils.custom_dl import TGCustomYield
 from web.utils.media_info import get_media_info, prime_media_info
 from media_probe import probe_telegram_file, should_probe_media
@@ -94,6 +94,7 @@ def _invalidate_search_caches():
     TRENDING_CACHE.clear()
     _GH_CACHE.clear()
     _SIB_CACHE.clear()
+    invalidate_group_tag_cache()
 
 # ─────────────────────────────────────────────────────────
 # 📸 OPTIMIZED THUMBNAIL ENGINE (Bytes-in-RAM True LRU)
@@ -848,6 +849,8 @@ def group_results(results, manual=None, blocked=None):
             "type": rep.get("type", "VIDEO"),
             "tg_thumb": thumb,
             "thumb_fid": (mg.get("thumb_fid") or "") if mg else "",
+            "actors": list((mg or {}).get("actors") or []),
+            "caption": str((mg or {}).get("caption") or ""),
             "duration": get_duration_str(common_duration) if gtype == "quality" else "",
             "size": rep.get("size", ""),
             "source": rep.get("raw_collection", "primary"),
@@ -1075,7 +1078,10 @@ def _serialize_group_writes(handler):
     @wraps(handler)
     async def wrapped(req):
         async with _AUTO_GROUP_LOCK:
-            return await handler(req)
+            resp = await handler(req)
+        # Group edit = tag/id search cache turant purana (next search fresh).
+        invalidate_group_tag_cache()
+        return resp
     return wrapped
 
 
@@ -1661,7 +1667,8 @@ async def actor_search_page(actor_id, search_query, final_tags, col, offset, lim
     async def initial_groups():
         try:
             return await groups.find(
-                {'$or': [{'name': regex}, {'files.name': regex}]},
+                {'$or': [{'name': regex}, {'files.name': regex},
+                         {'caption': regex}, {'actors': regex}]},
                 GROUP_PROJECTION,
             ).sort([('updated_at', -1), ('_id', -1)]).limit(600).to_list(length=600)
         except Exception as exc:
@@ -1691,6 +1698,10 @@ async def _ordered_file_page(q, col, offset, limit, plans=None):
         if collection is None or len(result) >= target:
             continue
         if source not in plans:
+            # 🌟 Group tags + '#N' id — poora group ek request me ek baar resolve.
+            if '_tag' not in plans:
+                plans['_tag'] = await group_tag_or_clause(q, regex) if q else None
+                plans['_idq'] = bool(q and is_group_id_query(q))
             query, text_search = build_query_filter(q, regex) if q else ({}, False)
             if query is not None and text_search:
                 # Pick the strategy once per collection for this request.
@@ -1701,6 +1712,12 @@ async def _ordered_file_page(q, col, offset, limit, plans=None):
                     has_text = False
                 if not has_text:
                     query, text_search = build_query_filter('', regex)
+            tag_clause = plans['_tag']
+            if plans['_idq']:
+                # pure '#N': sirf group clause ($text '#12' me '12' bach jata hai).
+                query, text_search = (tag_clause if tag_clause else {'group_id': {'$in': []}}), False
+            elif tag_clause and query is not None:
+                query, text_search = {'$or': [query, tag_clause]}, False
             plans[source] = query, text_search
         query, text_search = plans[source]
         if query is None:
@@ -1721,9 +1738,15 @@ async def _ordered_file_page(q, col, offset, limit, plans=None):
 
 
 async def _group_records_query(q):
-    """Select the same search strategy for all GroupQuality pages and deduplication."""
+    """Select the same search strategy for all GroupQuality pages and deduplication.
+    🌟 Group-level search: '#N' id, caption/actors tags + Actor-list expansion —
+    yahi card lookup dashboard (gf=all/group) ka hai; tags/id na milne par wahi
+    purana naam/files.name matching."""
     query, projection, sorting = {}, GROUP_PROJECTION, [('updated_at', -1), ('_id', -1)]
     if q:
+        # '#12' = sirf group #12 (Mongo $text '#12' me '12' bachata hai — isliye replace).
+        if is_group_id_query(q):
+            return {'_id': {'$in': await group_tag_gids(q)}}, projection, sorting
         regex = _build_regex(q)
         strict = _strict_text_query(q)
         text_query = {'$text': {'$search': strict}} if strict else None
@@ -1733,14 +1756,24 @@ async def _group_records_query(q):
                 use_text = bool(await groups.find(text_query, {'_id': 1}).limit(1).to_list(length=1))
             except Exception as exc:
                 logger.warning(f'group text search unavailable, using filename search: {exc}')
+        clauses = []
         if use_text:
-            query = text_query
+            clauses.append(text_query)
+        if regex:
+            clauses.append({'$or': [{'name': regex}, {'files.name': regex},
+                                    {'caption': regex}, {'actors': regex}]})
+        tag_ids = await group_tag_gids(q, regex)
+        if tag_ids:
+            clauses.append({'_id': {'$in': tag_ids}})
+        if not clauses:
+            return None, projection, sorting
+        if len(clauses) == 1:
+            query = clauses[0]
+        else:
+            query = {'$or': clauses}
+        if use_text and len(clauses) == 1:
             projection = {**GROUP_PROJECTION, 'score': {'$meta': 'textScore'}}
             sorting = [('score', {'$meta': 'textScore'}), ('_id', -1)]
-        elif regex:
-            query = {'$or': [{'name': regex}, {'files.name': regex}]}
-        else:
-            return None, projection, sorting
     return query, projection, sorting
 
 
@@ -2482,9 +2515,33 @@ async def api_edit_name(req):
 #   auto_keys allow later same-name files to join, unless explicitly excluded.
 # ─────────────────────────────────────────────────────────
 async def _next_group_num():
-    d = await group_seq.find_one_and_update(
-        {"_id": "seq"}, {"$inc": {"n": 1}}, upsert=True, return_document=ReturnDocument.AFTER)
-    return int(d["n"])
+    """Naya group = sabse chhota KHALI number (user rule): #1 #2 #3 me se #2 delete
+    hua to naya group #2 par bane, #4 par nahi. Delete flow members ka group_id
+    saaf karta hai, isliye reuse safe hai. Lock ke andar chalta hai
+    (_serialize_group_writes / _AUTO_GROUP_LOCK) — race nahi."""
+    try:
+        used = set()
+        async for g in groups.find({}, {"num": 1, "_id": 1}):
+            n = g.get("num")
+            if isinstance(n, int):
+                used.add(n)
+            s = str(g.get("_id") or "")
+            if s.isdigit():
+                used.add(int(s))
+        n = 1
+        while n in used and n < 1000000:
+            n += 1
+        # Legacy counter ko bhi aage rakho (fallback path ke liye).
+        try:
+            await group_seq.update_one({"_id": "seq"}, {"$max": {"n": n}}, upsert=True)
+        except Exception:
+            pass
+        return n
+    except Exception as e:
+        logger.warning(f"gap-filling group num failed: {e}")
+        d = await group_seq.find_one_and_update(
+            {"_id": "seq"}, {"$inc": {"n": 1}}, upsert=True, return_document=ReturnDocument.AFTER)
+        return int(d["n"])
 
 
 async def _group_cleanup(pull_ids=None, strict=False, dissolve_ids=()):
@@ -3028,6 +3085,20 @@ async def api_group_preview(req):
         return respond({"error": "Could not load group information. Please try again."}, status=503)
 
 
+def _clean_group_tags(data):
+    """(actors, caption) sanitise. None = us key me kuch bheja hi nahi.
+    ValueError = galat shape."""
+    a = c = None
+    if "actors" in data:
+        raw_list = data.get("actors")
+        if not isinstance(raw_list, list):
+            raise ValueError("Actors list must be a list of names.")
+        a = list(dict.fromkeys(str(x).strip()[:120] for x in raw_list if str(x or "").strip()))[:50]
+    if "caption" in data:
+        c = str(data.get("caption") or "").strip()[:500]
+    return a, c
+
+
 @search_routes.post("/api/group/save")
 @_serialize_group_writes
 async def api_group_save(req):
@@ -3061,6 +3132,10 @@ async def api_group_save(req):
             return web.json_response({"error": "Group ka naam likhiye!"}, status=400, dumps=fast_json)
         if not gid and len(file_ids) < 2:
             return web.json_response({"error": "A group needs at least 2 distinct files."}, status=400, dumps=fast_json)
+        try:
+            clean_actors, clean_caption = _clean_group_tags(data)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400, dumps=fast_json)
         docs = await get_files_by_ids(file_ids)
         by_id = {d["_id"]: d for d in docs}
         if any(fid not in by_id for fid in file_ids):
@@ -3093,6 +3168,7 @@ async def api_group_save(req):
             saved_type = requested_type
             await groups.insert_one({
                 "_id": gid, "num": num, "name": name, "members": file_ids,
+                "actors": clean_actors or [], "caption": clean_caption or "",
                 "files": [{"id": i, "name": n} for i, n in items],
                 "auto_keys": auto_keys, "excluded": [], "group_type": saved_type, **episode_data,
                 "thumb_fid": "", "thumb_col": "", "thumb_url": "", "scanned_at": 0,
@@ -3149,6 +3225,16 @@ async def api_group_update(req):
             if not nm:
                 return web.json_response({"error": "Group ka naam khali nahi ho sakta!"}, status=400, dumps=fast_json)
             upd["name"] = nm
+        if "actors" in data or "caption" in data:
+            # 🌟 Group tags: Actor-list chips + free caption/tags (search me dono).
+            try:
+                clean_actors, clean_caption = _clean_group_tags(data)
+            except ValueError as exc:
+                return web.json_response({"error": str(exc)}, status=400, dumps=fast_json)
+            if clean_actors is not None:
+                upd["actors"] = clean_actors
+            if clean_caption is not None:
+                upd["caption"] = clean_caption
         if "thumb_file_id" in data:
             tf = str(data.get("thumb_file_id") or "").strip()
             tc = str(data.get("thumb_col") or "").strip().lower()
@@ -3167,6 +3253,25 @@ async def api_group_update(req):
     except Exception as e:
         logger.error(f"group update error: {e}")
         return web.json_response({"error": str(e)}, status=500, dumps=fast_json)
+
+
+@search_routes.get("/api/actor_suggest")
+async def api_actor_suggest(req):
+    """Group editor ke Actor chips typeahead: Actors list me naam/tags se search."""
+    q = str(req.rel_url.query.get("q") or "").strip()
+    if not q:
+        return web.json_response({"items": []}, dumps=fast_json)
+    try:
+        regex = _build_regex(q)
+        if not regex:
+            return web.json_response({"items": []}, dumps=fast_json)
+        cur = actors.find({"$or": [{"name": regex}, {"tags": regex}]}, {"name": 1}).limit(8)
+        docs = await cur.to_list(length=8)
+        items = [{"name": str(d.get("name") or "")} for d in docs if d.get("name")]
+        return web.json_response({"items": items}, dumps=fast_json)
+    except Exception as e:
+        logger.error(f"actor_suggest error: {e}")
+        return web.json_response({"items": []}, dumps=fast_json)
 
 
 @search_routes.post("/api/group/remove_file")

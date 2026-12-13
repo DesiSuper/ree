@@ -152,6 +152,13 @@ body.light .grp-card.open .grp-open-title{color:#d40813;background:rgba(229,9,20
 .gm-close{border:1px solid var(--border);border-radius:9px;background:var(--bg3);color:var(--text);font-size:20px;line-height:1;width:34px;height:34px;cursor:pointer}
 .gm-label{font-size:11px;font-weight:800;color:var(--muted);letter-spacing:.5px;margin:18px 0 7px}
 .gm-input{width:100%;background:var(--bg);border:1px solid var(--border);color:var(--text);padding:11px;border-radius:8px;font-size:13px;font-family:inherit;outline:none}
+.gm-chips{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 0}
+.gm-chip{display:inline-flex;align-items:center;gap:6px;padding:5px 6px 5px 11px;border-radius:999px;background:rgba(239,68,68,.13);border:1px solid rgba(239,68,68,.3);color:var(--text);font-size:12px;font-weight:700}
+.gm-chip button{border:0;background:transparent;color:inherit;cursor:pointer;font-size:15px;line-height:1;padding:1px 3px}
+.gm-actor-wrap{position:relative}
+.gm-suggest{position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:60;background:var(--card);border:1px solid var(--border);border-radius:10px;max-height:210px;overflow:auto;box-shadow:0 14px 32px rgba(0,0,0,.4)}
+.gm-suggest-item{display:block;width:100%;text-align:left;padding:10px 12px;border:0;background:transparent;color:var(--text);font-size:13px;font-weight:600;cursor:pointer;font-family:inherit}
+.gm-suggest-item:hover{background:rgba(120,120,255,.12)}
 .gm-input:focus,.gm-episode-input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(229,9,20,.1)}
 .gm-type-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;border:0;padding:0;margin:0}
 .gm-type-grid label{cursor:pointer;min-width:0}
@@ -410,10 +417,59 @@ function openSelectedGroup(){
     var nm=String(m[0].name||'').replace(/[.](mp4|mkv|avi|mov|webm|m4v|ts)$/i,'').replace(/(^|[^A-Za-z0-9])(240|360|480|540|576|720|1080|1440|2160)[pP]([^A-Za-z0-9]|$)/g,' ').replace(/ +/g,' ').trim();
     openGroupModal({mode:'create',name:nm,members:m});
 }
+function gmChipsHtml(){
+    return GM.actors.map(function(a,i){
+        return '<span class="gm-chip">'+esc(a)+'<button type="button" aria-label="Remove actor" onclick="gmActorRemove('+i+')">&times;</button></span>';
+    }).join('');
+}
+function gmActorRender(){var box=document.getElementById('gmActorChips');if(box)box.innerHTML=gmChipsHtml();}
+function gmActorAdd(name){
+    name=(name||'').trim();if(!name)return;
+    var low=name.toLowerCase();
+    if(GM.actors.some(function(a){return a.toLowerCase()===low;}))return;
+    GM.actors.push(name);gmActorRender();
+    var i=document.getElementById('gmActorInput');if(i){i.value='';i.focus();}
+}
+function gmActorRemove(i){GM.actors.splice(i,1);gmActorRender();}
+function gmActorPick(el){gmActorAdd(el.getAttribute('data-name'));gmSuggestHide();}
+function gmActorKey(e){
+    if(e.key==='Enter'){
+        e.preventDefault();
+        var box=document.getElementById('gmActorSuggest');
+        var first=box&&!box.hidden?box.querySelector('.gm-suggest-item'):null;
+        if(first){gmActorPick(first);}else{gmActorAdd((document.getElementById('gmActorInput')||{}).value||'');}
+    }else if(e.key==='Backspace'){
+        var i=document.getElementById('gmActorInput');
+        if(i&&!i.value&&GM.actors.length){gmActorRemove(GM.actors.length-1);}
+    }
+}
+var gmSuggestTimer=null,gmSuggestSeq=0,gmSuggestAbort=null;
+function gmSuggestHide(){var box=document.getElementById('gmActorSuggest');if(box){box.hidden=true;box.innerHTML='';}}
+function gmActorSuggestDebounced(){clearTimeout(gmSuggestTimer);gmSuggestTimer=setTimeout(gmActorSuggestRun,180);}
+async function gmActorSuggestRun(){
+    var inp=document.getElementById('gmActorInput');if(!inp)return;
+    var q=(inp.value||'').trim(),seq=++gmSuggestSeq;
+    if(gmSuggestAbort){try{gmSuggestAbort.abort();}catch(e){}}
+    if(!q){gmSuggestHide();return;}
+    var box=document.getElementById('gmActorSuggest');
+    try{
+        gmSuggestAbort=(window.AbortController)?new AbortController():null;
+        var r=await fetch('/api/actor_suggest?q='+encodeURIComponent(q),gmSuggestAbort?{signal:gmSuggestAbort.signal}:undefined);
+        var d=await r.json();
+        if(seq!==gmSuggestSeq||!box)return;
+        var items=(d&&d.items)||[];
+        if(!items.length){gmSuggestHide();return;}
+        box.innerHTML=items.map(function(it){
+            return '<button type="button" class="gm-suggest-item" data-name="'+esc(it.name)+'" onclick="gmActorPick(this)">'+esc(it.name)+'</button>';
+        }).join('');
+        box.hidden=false;
+    }catch(e){/* abort ya offline */}
+}
 function editGroup(key){
     var g=GROUP_DATA[key];if(!g)return;
     openGroupModal({mode:g.manual?'edit':'create',gid:g.gid,num:g.num,name:unesc(g.title),
-        members:g.variants.slice(),groupType:g.group_type||'quality',thumbFid:g.thumb_fid||'',custom:!!g.custom_thumb});
+        members:g.variants.slice(),groupType:g.group_type||'quality',thumbFid:g.thumb_fid||'',custom:!!g.custom_thumb,
+        actors:(g.actors||[]).slice(),caption:g.caption||''});
 }
 var MERGE=null,mergeTimer=null,mergeSeq=0,mergeAbort=null;
 function closeMergeModal(force){
@@ -560,7 +616,8 @@ function openGroupModal(o){
     var mode0=o.custom?'custom':(o.thumbFid?'member':'auto');
     GM={mode:o.mode,gid:o.gid||'',num:o.num||'',members:(o.members||[]).map(function(f){return Object.assign({},f);}),
         type:o.groupType==='series'?'series':'quality',seriesOrdered:o.groupType==='series',thumbFid:o.thumbFid||'',thumbMode:mode0,
-        hasCustom:!!o.custom,pick:null,pickTarget:null,pickConfirmed:false,savedGid:'',ts:Date.now()+'-'+Math.random().toString(36).slice(2)};
+        hasCustom:!!o.custom,actors:(o.actors||[]).filter(function(a){return !!a;}).slice(),caption:String(o.caption||''),
+        pick:null,pickTarget:null,pickConfirmed:false,savedGid:'',ts:Date.now()+'-'+Math.random().toString(36).slice(2)};
     closeGroupModal();
     var edit=o.mode==='edit';
     var h='<div class="edit-modal open" id="grpModal" role="dialog" aria-modal="true" aria-label="Group editor" onclick="if(event.target===this)closeGroupModal()"><div class="em-card gm-card">'+
@@ -568,6 +625,12 @@ function openGroupModal(o){
         '<div class="gm-sub">'+GM.members.length+' files · Choose how this collection should appear.</div></div>'+
         '<button class="gm-close" aria-label="Close group editor" onclick="closeGroupModal()">&times;</button></div>';
     h+='<div class="gm-label">GROUP NAME</div><input class="gm-input" id="gmName" value="'+esc(o.name||'')+'" placeholder="e.g. The Last Story">';
+    h+='<div class="gm-label">ACTORS <span style="font-weight:500">(Actor list se — search me naam/tags milenge)</span></div>'+
+       '<div class="gm-chips" id="gmActorChips">'+gmChipsHtml()+'</div>'+
+       '<div class="gm-actor-wrap"><input class="gm-input" id="gmActorInput" autocomplete="off" placeholder="Type an actor name, Enter to add..." oninput="gmActorSuggestDebounced()" onkeydown="gmActorKey(event)" onblur="setTimeout(gmSuggestHide,180)">'+
+       '<div class="gm-suggest" id="gmActorSuggest" hidden></div></div>'+
+       '<div class="gm-label">SEARCH TAGS / CAPTION <span style="font-weight:500">(jaise file-caption — in shabdon se group search hoga)</span></div>'+
+       '<input class="gm-input" id="gmCaption" value="'+esc(GM.caption||'')+'" placeholder="romantic, 2019, dual audio...">';
     if(!edit){
         h+='<div class="gm-label">ADD TO AN EXISTING GROUP <span style="font-weight:500">(optional)</span></div>'+
            '<input class="gm-input" id="gmSearch" placeholder="Search by group name or number" oninput="gmSearchGroups(this.value)">'+
@@ -781,7 +844,8 @@ async function saveGroupModal(){
             gid=d.group_id;num=d.num;GM.savedGid=gid;savedAny=true;
         }
         var upd={group_id:gid};
-        if(!joining){upd.name=name;upd.group_type=GM.type;Object.assign(upd,episodes);}
+        if(!joining){upd.name=name;upd.group_type=GM.type;Object.assign(upd,episodes);
+            upd.actors=GM.actors.slice();upd.caption=(document.getElementById('gmCaption')||{}).value||'';}
         if(tm==='member'){
             var tf=GM.members.filter(function(f){return f.file_id===GM.thumbFid;})[0];
             upd.thumb_file_id=GM.thumbFid;upd.thumb_col=(tf&&tf.raw_collection)||'primary';upd.clear_custom=true;

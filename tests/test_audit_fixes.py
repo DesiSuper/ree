@@ -529,7 +529,7 @@ class ScanBugFixTests(unittest.IsolatedAsyncioTestCase):
         cap, _ = bot_filter.get_filter_ui(
             'test',
             [{'_id': '1', 'file_size': 1024, 'file_name': 'Tom & Jerry <1080p>.mkv'}],
-            1, 'primary', 0, -1001, 5, '-1001-1', '', simple_mode=True,
+            1, 'primary', 0, -1001, 5, '-1001-1', '',
         )
         self.assertIn('Tom &amp; Jerry &lt;1080p&gt;.mkv', cap)
 

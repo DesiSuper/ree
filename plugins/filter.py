@@ -65,7 +65,7 @@ async def start_auto_delete_timer(client, chat_id, message_id, delay=300):
 async def get_spell_suggestions(query, limit=5, collection_type="all"):
     return await get_db_spell_suggestions(query, limit=limit, collection_type=collection_type)
 
-def get_filter_ui(search, files, total, act_src, offset, chat_id, req_id, key, next_off, simple_mode=True, delay=300):
+def get_filter_ui(search, files, total, act_src, offset, chat_id, req_id, key, next_off, delay=300):
     list_items = [
         f"📁 <a href='https://t.me/{temp.U_NAME}?start=file_{chat_id}_{f['_id']}'>[{get_size(f['file_size'])}] {html.escape(str(f['file_name']), quote=False)}</a>"
         for f in files
@@ -99,26 +99,14 @@ def get_filter_ui(search, files, total, act_src, offset, chat_id, req_id, key, n
     if nav:
         btn.append(nav)
 
-    if not simple_mode:
-        col_btn = []
-        for c in ["master", "primary", "cloud", "archive"]:
-            tick = "✅" if (act_src_lower == "all" or c == act_src_lower) else "📂"
-            col_btn.append(ui_button(f"{tick} {c.title()}", callback_data=f"coll_{req_id}_{key}_{SRC_TO_SHORT[c]}"))
-        btn.append(col_btn[:2])
-        btn.append(col_btn[2:])
-        btn.append([ui_button("❌ Close Result", callback_data=f"close_{req_id}")])
-
     return cap, ui_keyboard(btn) if btn else None
 
 def get_settings_markup(settings):
     s_del = "✅ ON" if settings.get("auto_delete", True) else "❌ OFF"
     s_spl = "✅ ON" if settings.get("spell_check", True) else "❌ OFF"
-    s_btn = "🔲 SIMPLE" if settings.get("simple_mode", True) else "🔳 FULL"
-
     buttons = [
         [ui_button(f"⏳ Auto Delete: {s_del}", callback_data="set_toggle_auto_delete")],
         [ui_button(f"🧠 Spell Check: {s_spl}", callback_data="set_toggle_spell_check")],
-        [ui_button(f"🎨 Buttons Style: {s_btn}", callback_data="set_toggle_simple_mode")],
         [ui_button("❌ Close Panel", callback_data="close_admin_panel")]
     ]
     return ui_keyboard(buttons)
@@ -153,18 +141,6 @@ async def close_admin_panel(client, query):
     await query.answer()
     try: await query.message.delete()
     except: pass
-
-@Client.on_message(filters.command("button_style") & (filters.group | filters.private))
-async def button_style_toggle(client, message):
-    if message.chat.type in [enums.ChatType.GROUP, enums.ChatType.SUPERGROUP]:
-        if not await is_check_admin(client, message.chat.id, message.from_user.id): return
-
-    settings = await get_settings(message.chat.id)
-    new_mode_val = not settings.get("simple_mode", True)
-    await save_group_settings(message.chat.id, "simple_mode", new_mode_val)
-
-    new_mode_str = "SIMPLE (Only Next/Prev)" if new_mode_val else "FULL (With Source Buttons)"
-    await message.reply(f"✅ <b>Button style changed to:</b> **{new_mode_str}**")
 
 @Client.on_message(filters.command("search") & filters.group)
 async def search_toggle(client, message):
@@ -217,7 +193,6 @@ async def auto_filter(client, msg, collection_type="all", settings=None):
     files, next_offset, total, act_src = await get_search_results(search, MAX_BOT_RESULTS, 0, collection_type=collection_type, counts_out=counts_out)
 
     if not settings: settings = await get_settings(msg.chat.id)
-    is_simple_mode = settings.get("simple_mode", True)
     auto_delete = settings.get("auto_delete", True)
 
     if not files:
@@ -253,7 +228,7 @@ async def auto_filter(client, msg, collection_type="all", settings=None):
     temp.FILES[key] = files
     BUTTONS[key] = {"query": search, "counts": {collection_type: counts_out}}
 
-    cap, markup = get_filter_ui(search, files, total, act_src, 0, msg.chat.id, msg.from_user.id, key, next_offset, is_simple_mode, delay=300)
+    cap, markup = get_filter_ui(search, files, total, act_src, 0, msg.chat.id, msg.from_user.id, key, next_offset, delay=300)
 
     try:
         res = await msg.reply(cap, reply_markup=markup, link_preview_options=LinkPreviewOptions(is_disabled=True))
@@ -338,9 +313,8 @@ async def spell_check_handler(client, query):
         BUTTONS[key] = {"query": suggestion, "counts": {temp.SEARCH_MODE: counts_out}}
 
         settings = await get_settings(query.message.chat.id)
-        is_simple_mode = settings.get("simple_mode", True)
 
-        cap, markup = get_filter_ui(suggestion, files, total, act_src, 0, query.message.chat.id, query.from_user.id, key, next_offset, is_simple_mode, delay=300)
+        cap, markup = get_filter_ui(suggestion, files, total, act_src, 0, query.message.chat.id, query.from_user.id, key, next_offset, delay=300)
         await query.message.edit_text(cap, reply_markup=markup, link_preview_options=LinkPreviewOptions(is_disabled=True))
 
         if settings.get("auto_delete", True):
@@ -352,11 +326,11 @@ async def spell_check_handler(client, query):
             return
         await query.answer("❌ Error during search!", show_alert=True)
 
-@Client.on_callback_query(filters.regex(r"^(nav_|coll_)"))
+@Client.on_callback_query(filters.regex(r"^nav_"))
 async def pagination_handler(client, query):
     try:
         data = query.data.split("_")
-        action, req, key = data[0], data[1], data[2]
+        req, key = data[1], data[2]
         if int(req) != query.from_user.id: return await query.answer("❌ Not for you!", show_alert=True)
     except: return await query.answer("❌ Error!", show_alert=True)
 
@@ -366,7 +340,7 @@ async def pagination_handler(client, query):
     await query.answer()
     search = entry["query"]
 
-    offset, coll_short = (int(data[3]), data[4]) if action == "nav" else (0, data[3])
+    offset, coll_short = int(data[3]), data[4]
     coll_type = SHORT_TO_SRC.get(coll_short, "all")
 
     cached = entry["counts"].get(coll_type)
@@ -379,7 +353,7 @@ async def pagination_handler(client, query):
         entry["counts"][coll_type] = counts_out
 
     if not files:
-        err = "❌ No more pages!" if action == "nav" else f"❌ No files in {coll_type.upper()}"
+        err = "❌ No more pages!"
         try:
             await query.message.edit_text(err)
         except Exception:
@@ -388,10 +362,9 @@ async def pagination_handler(client, query):
 
     temp.FILES[key] = files
     settings = await get_settings(query.message.chat.id)
-    is_simple_mode = settings.get("simple_mode", True)
     auto_delete = settings.get("auto_delete", True)
 
-    cap, markup = get_filter_ui(search, files, total, act_src, offset, query.message.chat.id, req, key, next_off, is_simple_mode, delay=300)
+    cap, markup = get_filter_ui(search, files, total, act_src, offset, query.message.chat.id, req, key, next_off, delay=300)
 
     try:
         await query.message.edit_text(cap, reply_markup=markup, link_preview_options=LinkPreviewOptions(is_disabled=True))

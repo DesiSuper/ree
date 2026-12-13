@@ -96,8 +96,7 @@ Choose a category below. 👇</b>"""
 <blockquote><b>⚙️ <u>Group Commands:</u> 👇</b></blockquote>
 
 • /search - Auto Filter
-• /settings - Group settings
-• /button_style - Result style""".replace(
+• /settings - Group settings""".replace(
         "{repair_command}",
         "• /repair_library - Refresh thumbnails and migrate metadata (temporary)\n"
         if (Path(__file__).parent / "plugins" / "temp" / "repair_library_TEMP.py").is_file() else "",

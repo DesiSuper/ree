@@ -39,7 +39,7 @@ class CallbackAcknowledgementTests(unittest.IsolatedAsyncioTestCase):
 
         with \
                 patch.object(bot_filter, 'get_search_results', AsyncMock(side_effect=search)), \
-                patch.object(bot_filter, 'get_settings', AsyncMock(return_value={'simple_mode': True})), \
+                patch.object(bot_filter, 'get_settings', AsyncMock(return_value={})), \
                 patch.object(bot_filter, 'get_filter_ui', return_value=('results', None)), \
                 patch.object(bot_filter, 'start_auto_delete_timer', AsyncMock()):
             await bot_filter.pagination_handler(None, query)

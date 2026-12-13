@@ -150,7 +150,7 @@ class BotSuggestionTests(unittest.IsolatedAsyncioTestCase):
         files = [{'_id': 'file1', 'file_name': title, 'file_size': 100}]
         with \
              patch.object(bot_filter, 'get_search_results', AsyncMock(return_value=(files, '', 1, 'Primary'))) as search, \
-             patch.object(bot_filter, 'get_settings', AsyncMock(return_value={'simple_mode': True})), \
+             patch.object(bot_filter, 'get_settings', AsyncMock(return_value={})), \
              patch.object(bot_filter, 'get_filter_ui', return_value=('results', None)), \
              patch.object(bot_filter, 'start_auto_delete_timer', AsyncMock()):
             await bot_filter.spell_check_handler(None, query)

@@ -41,7 +41,8 @@ def check_cache_limit():
 
 async def is_valid_search(message):
     if not message.text or message.text.startswith("/"): return False
-    if message.forward_date or message.photo or message.video or message.document: return False
+    # forward_date deprecated hai — Kurigram ab forward_origin deta hai.
+    if getattr(message, "forward_origin", None) or message.photo or message.video or message.document: return False
     if message.entities and any(e.type in [enums.MessageEntityType.URL, enums.MessageEntityType.TEXT_LINK] for e in message.entities): return False
     if not any(c.isalnum() for c in message.text): return False
     return True

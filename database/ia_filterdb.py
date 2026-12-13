@@ -210,24 +210,24 @@ async def ensure_indexes():
     for name, col in FILE_COLLECTIONS.items():
         try:
             if USE_CAPTION_FILTER:
-                await col.create_index([("file_name", "text"), ("caption", "text")], name=f"{name}_text")
+                await col.create_index([("file_name", "text"), ("caption", "text")], name=f"{name}_text", default_language="none")
             else:
-                await col.create_index([("file_name", "text")], name=f"{name}_text")
+                await col.create_index([("file_name", "text")], name=f"{name}_text", default_language="none")
             
             await col.create_index("file_name", name=f"{name}_filename_idx")
             await col.create_index([("added_on", -1)], name=f"{name}_added_on_idx")
             await col.create_index("group_id", sparse=True, name=f"{name}_group_idx")
             logger.info(f"✅ Fast Search & Non-Bloated Indexes OK: {name}")
         except Exception as e:
-            if "already exists" in str(e) or "IndexKeySpecsConflict" in str(e): pass
+            if "already exists" in str(e) or "IndexKeySpecsConflict" in str(e) or "IndexOptionsConflict" in str(e): pass
             else: logger.warning(f"Index warning [{name}]: {e}")
 
     # 2. Actors Specific Indexes
     try:
-        await actors.create_index([("name", "text")], name="actors_name_text")
+        await actors.create_index([("name", "text")], name="actors_name_text", default_language="none")
         logger.info("✅ Actor Profile System Indexes OK")
     except Exception as e:
-        if "already exists" not in str(e) and "IndexKeySpecsConflict" not in str(e):
+        if "already exists" not in str(e) and "IndexKeySpecsConflict" not in str(e) and "IndexOptionsConflict" not in str(e):
             logger.warning(f"Actor Index warning: {e}")
 
     # 2b. Quality-groups indexes (+ पहले गलती से बॉट के "Groups" कलेक्शन पर बने 2 index साफ़)
@@ -241,9 +241,9 @@ async def ensure_indexes():
         await groups.create_index("auto_keys", name="qg_autokeys_idx")
         await groups.create_index("name", name="qg_name_idx")
         # Group-first search: group ke naam + uski files ke naam par text index (file-search jaisa)
-        await groups.create_index([("name", "text"), ("files.name", "text")], name="qg_text_idx")
+        await groups.create_index([("name", "text"), ("files.name", "text")], name="qg_text_idx", default_language="none")
     except Exception as e:
-        if "already exists" not in str(e) and "IndexKeySpecsConflict" not in str(e):
+        if "already exists" not in str(e) and "IndexKeySpecsConflict" not in str(e) and "IndexOptionsConflict" not in str(e):
             logger.warning(f"QualityGroups Index warning: {e}")
 
     # Large grouped-search continuations are immutable and expire automatically.
@@ -1005,7 +1005,9 @@ def _tag_docs(docs, col_name: str):
 # ─────────────────────────────────────────────────────────
 # 🚀 SMART SEARCH
 # ─────────────────────────────────────────────────────────
-async def _search(col, raw_query: str, regex, offset: int, limit: int, lang=None, bypass_count=False, exclude_grouped=False, grouped_only=False):
+async def _search(col, raw_query: str, regex, offset: int, limit: int, lang=None, bypass_count=False, exclude_grouped=False, grouped_only=False, cached_total=None):
+    """cached_total: caller ke paas isi query ka pehle se count ho to dobara
+    count_documents na chale (bot pagination har page par poora count karta tha)."""
     flt, is_text = build_query_filter(raw_query, regex, lang)
     # 🌟 Group tags (actors/caption) + '#N' id search (group_tag_search_flt).
     flt, is_text = await group_tag_search_flt(raw_query, regex, flt, is_text)
@@ -1021,7 +1023,7 @@ async def _search(col, raw_query: str, regex, offset: int, limit: int, lang=None
         docs = await cursor.to_list(length=limit)
         if docs:
             _tag_docs(docs, col_name)
-            count = 0 if bypass_count else await col.count_documents(flt)
+            count = 0 if bypass_count else (cached_total if cached_total is not None else await col.count_documents(flt))
             return docs, count
         # An exhausted text page is not an empty text search. Falling back to a
         # differently sorted regex stream midway would repeat or skip files.
@@ -1038,7 +1040,7 @@ async def _search(col, raw_query: str, regex, offset: int, limit: int, lang=None
     docs = await cursor.to_list(length=limit)
     _tag_docs(docs, col_name)
 
-    count = 0 if bypass_count else (await col.count_documents(flt) if docs else 0)
+    count = 0 if bypass_count else ((cached_total if cached_total is not None else await col.count_documents(flt)) if docs else 0)
     return docs, count
 
 async def get_count(col, flt, bypass):
@@ -1153,8 +1155,12 @@ async def get_search_results(query, max_results, offset=0, lang=None, collection
 
     else:
         col = COLLECTIONS.get(collection_type, primary)
+        # ⚡ cached_counts ab single/master path par bhi — page change par
+        # dobara count_documents na chale (key = counts_out jaisi hi: "master").
+        cached_total = (cached_counts or {}).get(collection_type)
         results, total = await _search(col, raw_query, regex, offset, max_results, lang, bypass_count=bypass_count,
-                                       exclude_grouped=exclude_grouped, grouped_only=grouped_only)
+                                       exclude_grouped=exclude_grouped, grouped_only=grouped_only,
+                                       cached_total=cached_total)
         actual_src = "All" if collection_type == "master" else collection_type.capitalize()
         if not results: total = 0
         # ✅ FIX: single-collection टैब (primary/cloud/archive) के लिए भी counts_out भरो
@@ -1849,7 +1855,7 @@ _GROUP_ID_QUERY = re.compile(r"^(?:\s*#\d+\s*[,;]?\s*)+$")
 # 🌟 Group-tag lookup cache: har search par 2-3 extra (unindexed) queries bachao —
 # pagination/prefetch/dobara search par turant. Group edits par invalidate.
 _GROUP_TAG_CACHE = {}
-_GROUP_TAG_CACHE_TTL = 30
+_GROUP_TAG_CACHE_TTL = 300  # 5 min — page flips par tag lookups dobara na chalein; edits par invalidate_group_tag_cache
 
 
 def invalidate_group_tag_cache():

@@ -385,3 +385,24 @@ class AllMeansMasterTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Zebra One.mkv', names)
         names2 = await db.get_db_spell_suggestions('yak two', 5, collection_type='all')
         self.assertNotIn('Yak Two.mkv', names2)
+
+    async def test_cached_counts_stop_recount_on_page_change(self):
+        """Bot pagination bug: 'all'→Master remap ke baad cached_counts ignore ho
+        the the — har page change par count_documents dobara chalta tha."""
+        counts_out = {}
+        _, _, total, _ = await db.get_search_results('Zebra', 10, 0, collection_type='all', counts_out=counts_out)
+        self.assertEqual(total, 1)
+        self.assertIn('master', counts_out)  # key 'master' — Master branch ka cache
+
+        # Page change: cached {'master': 42} wapas bhejo — total 42 aaye
+        # (yani count_documents dobara NAHI chala; chalta to 1 hota).
+        _, _, total2, _ = await db.get_search_results(
+            'Zebra', 10, 0, collection_type='all',
+            cached_counts={'master': 42}, counts_out={})
+        self.assertEqual(total2, 42)
+
+        # Single-collection tab (primary) par bhi cache maane.
+        _, _, total3, _ = await db.get_search_results(
+            'Zebra', 10, 0, collection_type='primary',
+            cached_counts={'primary': 7}, counts_out={})
+        self.assertEqual(total3, 7)

@@ -152,7 +152,7 @@ CSS = """
 @media(max-width:600px){#editCombinedModal .file-editor{max-height:calc(100dvh - 20px)}.file-editor-head{padding:21px 18px 17px}.file-editor-content{grid-template-columns:1fr;gap:8px;padding:20px 18px}.file-editor-group{padding:18px}.file-editor-footer{padding:14px 18px}.file-editor-footer .em-save-btn{flex:1;min-width:0}}
 
 
-.poster-admin{position:absolute;bottom:0;left:0;right:0;display:flex;gap:6px;padding:7px 8px;opacity:0;visibility:hidden;transform:translateY(8px);transition:opacity .2s ease,transform .22s ease;pointer-events:none;z-index:4}
+.poster-admin{position:absolute;bottom:0;left:0;right:0;display:flex;flex-wrap:wrap;gap:6px;padding:26px 8px 8px;background:linear-gradient(transparent,rgba(0,0,0,.88));opacity:0;visibility:hidden;transform:translateY(8px);transition:opacity .2s ease,transform .22s ease;pointer-events:none;z-index:4}
 .file-card.admin-active .poster-admin{opacity:1;visibility:visible;transform:translateY(0);pointer-events:all}
 .text-admin-row{display:none;gap:5px;padding:5px 11px 0;flex-wrap:wrap}
 .file-card.admin-active .text-admin-row{display:flex}
@@ -160,13 +160,13 @@ CSS = """
 .file-poster-trigger,.group-poster-trigger{position:absolute;inset:0;z-index:3;width:100%;height:100%;border:0;padding:0;background:transparent;cursor:pointer}
 .file-poster-trigger:focus-visible,.group-poster-trigger:focus-visible{outline:3px solid var(--accent);outline-offset:-4px}
 .fc-name:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.btn-edit,.btn-del{flex:1;padding:6px 0;border-radius:6px;font-size:11px;font-weight:700;cursor:pointer;transition:background .12s,transform .1s;border:none}
+.btn-edit,.btn-del{flex:1;min-width:0;padding:6px 0;border-radius:6px;font-size:11px;font-weight:700;white-space:nowrap;cursor:pointer;transition:background .12s,transform .1s;border:none;text-shadow:0 1px 3px rgba(0,0,0,.5)}
 .btn-edit{background:rgba(255,255,255,.18);backdrop-filter:blur(10px);color:var(--text);border:1px solid rgba(255,255,255,.34)}
 .btn-edit:hover{background:rgba(255,255,255,.30);border-color:rgba(255,255,255,.55)}
 .btn-del{background:rgba(229,9,20,.88);backdrop-filter:blur(10px);color:#fff;border:1px solid rgba(255,255,255,.22)}
 .btn-del:hover{background:#ff2330;border-color:#ff2330}
 
-.light .btn-edit{background:rgba(255,255,255,.96);color:var(--text);border-color:rgba(10,10,12,.16);box-shadow:0 2px 8px rgba(0,0,0,.12)}
+.light .btn-edit{background:rgba(255,255,255,.96);color:var(--text);border-color:rgba(10,10,12,.16);box-shadow:0 2px 8px rgba(0,0,0,.12);text-shadow:none}
 .light .btn-edit:hover{background:var(--bg3);color:var(--accent);border-color:var(--accent)}
 .light .btn-del{background:var(--accent);color:#fff;border-color:var(--accent)}
 .light .btn-del:hover{background:var(--accent-hover);border-color:var(--accent-hover)}

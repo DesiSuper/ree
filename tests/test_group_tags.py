@@ -113,6 +113,20 @@ class GroupTagSearchTests(unittest.IsolatedAsyncioTestCase):
         docs = await db_layer.search_groups("rajpal")
         self.assertEqual({d["_id"] for d in docs}, {"101"})
 
+    async def test_hash_id_search_surfaces_whole_group(self):
+        # "#101" = seedha group-id search — poori group + group card (user: #12 wala).
+        await self._seed()
+        with patch.object(db_layer, "build_query_filter",
+                          lambda raw, regex, lang=None: ({"file_name": regex}, False)):
+            docs, _, _, _ = await db_layer.get_search_results(
+                "#101", 10, collection_type="primary")
+        self.assertEqual({d["_id"] for d in docs}, {"f1", "f2"})
+        gdocs = await db_layer.search_groups("#101")
+        self.assertEqual({d["_id"] for d in gdocs}, {"101"})
+        # comma/multi-token bhi; na-maujood id = kuch nahi
+        self.assertEqual(await db_layer.group_tag_gids("#101, #999"), ["101"])
+        self.assertEqual(await db_layer.group_tag_gids("#999"), [])
+
     async def test_group_tag_gids_shape(self):
         await self._seed()
         gids = await db_layer.group_tag_gids("romantic")

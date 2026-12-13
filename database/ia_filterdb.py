@@ -1853,15 +1853,33 @@ GROUP_PROJECTION = {"name": 1, "num": 1, "members": 1, "auto_keys": 1, "excluded
                     "scanned_at": 1}
 
 
+_GROUP_ID_QUERY = re.compile(r"^(?:\s*#\d+\s*[,;]?\s*)+$")
+
+
 async def group_tag_gids(raw_query, regex=None, limit=400):
     """🌟 Group-level tags se match karne wale group ids (str): group.caption +
     group.actors (Actor list ke naam) + Actor list ke naam/tags ka expansion.
     Yeh sirf NAYE tag fields dekhta hai — group-name matching purana tareeka hai.
-    Semantics (user-confirmed): tag match = us group ke SAARE files search me."""
+    Semantics (user-confirmed): tag match = us group ke SAARE files search me.
+    🌟 "#12" / "#12 #26" = seedha group-id search (user: number ka group show karo)."""
     raw = str(raw_query or "").strip()
     if not raw:
         return []
     try:
+        # 0) Pure #N id query — seedha group number se (num ya _id dono se).
+        if _GROUP_ID_QUERY.match(raw):
+            out, seen = [], set()
+            for num_s in re.findall(r"#(\d+)", raw):
+                try:
+                    n = int(num_s)
+                except ValueError:
+                    continue
+                d = await groups.find_one({"$or": [{"num": n}, {"_id": str(n)}]}, {"_id": 1})
+                gid = str((d or {}).get("_id") or "")
+                if gid and gid not in seen:
+                    seen.add(gid)
+                    out.append(gid)
+            return out
         if regex is None:
             regex = _build_regex(raw)
         if not regex:
@@ -1923,21 +1941,20 @@ async def search_groups(query, limit=600):
             docs = await groups.find({"$or": [{"name": regex}, {"files.name": regex},
                                              {"caption": regex}, {"actors": regex}]},
                                      GROUP_PROJECTION).limit(limit).to_list(length=limit)
-        # 🌟 Tag fields (caption/actors + Actor-list expansion) text-index me nahi
-        # hote — unhe alag se milao; fail-safe.
-        if regex:
-            try:
-                tag_ids = await group_tag_gids(raw, regex)
-                if tag_ids:
-                    extra = await groups.find({"_id": {"$in": tag_ids}},
-                                              GROUP_PROJECTION).limit(limit).to_list(length=limit)
-                    have = {d["_id"] for d in docs}
-                    for d in extra:
-                        if d["_id"] not in have:
-                            have.add(d["_id"])
-                            docs.append(d)
-            except Exception as exc:
-                logger.warning(f"search_groups tag merge failed: {exc}")
+        # 🌟 Tag fields (caption/actors + Actor-list expansion + #N id) text-index
+        # me nahi hote — unhe alag se milao; fail-safe.
+        try:
+            tag_ids = await group_tag_gids(raw, regex)
+            if tag_ids:
+                extra = await groups.find({"_id": {"$in": tag_ids}},
+                                          GROUP_PROJECTION).limit(limit).to_list(length=limit)
+                have = {d["_id"] for d in docs}
+                for d in extra:
+                    if d["_id"] not in have:
+                        have.add(d["_id"])
+                        docs.append(d)
+        except Exception as exc:
+            logger.warning(f"search_groups tag merge failed: {exc}")
         return docs
     except Exception as e:
         logger.warning(f"search_groups failed: {e}")

@@ -1734,9 +1734,15 @@ async def _ordered_file_page(q, col, offset, limit, plans=None):
 
 
 async def _group_records_query(q):
-    """Select the same search strategy for all GroupQuality pages and deduplication."""
+    """Select the same search strategy for all GroupQuality pages and deduplication.
+    🌟 Group-level search: '#N' id, caption/actors tags + Actor-list expansion —
+    yahi card lookup dashboard (gf=all/group) ka hai; tags/id na milne par wahi
+    purana naam/files.name matching."""
     query, projection, sorting = {}, GROUP_PROJECTION, [('updated_at', -1), ('_id', -1)]
     if q:
+        # '#12' = sirf group #12 (Mongo $text '#12' me '12' bachata hai — isliye replace).
+        if is_group_id_query(q):
+            return {'_id': {'$in': await group_tag_gids(q)}}, projection, sorting
         regex = _build_regex(q)
         strict = _strict_text_query(q)
         text_query = {'$text': {'$search': strict}} if strict else None
@@ -1746,14 +1752,24 @@ async def _group_records_query(q):
                 use_text = bool(await groups.find(text_query, {'_id': 1}).limit(1).to_list(length=1))
             except Exception as exc:
                 logger.warning(f'group text search unavailable, using filename search: {exc}')
+        clauses = []
         if use_text:
-            query = text_query
+            clauses.append(text_query)
+        if regex:
+            clauses.append({'$or': [{'name': regex}, {'files.name': regex},
+                                    {'caption': regex}, {'actors': regex}]})
+        tag_ids = await group_tag_gids(q, regex)
+        if tag_ids:
+            clauses.append({'_id': {'$in': tag_ids}})
+        if not clauses:
+            return None, projection, sorting
+        if len(clauses) == 1:
+            query = clauses[0]
+        else:
+            query = {'$or': clauses}
+        if use_text and len(clauses) == 1:
             projection = {**GROUP_PROJECTION, 'score': {'$meta': 'textScore'}}
             sorting = [('score', {'$meta': 'textScore'}), ('_id', -1)]
-        elif regex:
-            query = {'$or': [{'name': regex}, {'files.name': regex}]}
-        else:
-            return None, projection, sorting
     return query, projection, sorting
 
 

@@ -156,6 +156,22 @@ class GroupTagSearchTests(unittest.IsolatedAsyncioTestCase):
         gdocs = await db_layer.search_groups("#101")
         self.assertEqual({d["_id"] for d in gdocs}, {"101"})
 
+    async def test_dashboard_group_lookup_sees_id_and_tags(self):
+        # Dashboard ka card lookup (_group_records_query) bhi #N + tags dekhe —
+        # warna files to aati hain par group card nahi banta (live bug tha).
+        from web import search_api as api
+        await self._seed()
+        await self.groups.insert_one({
+            "_id": "202", "num": 202, "name": "Movie #101 Special",
+            "members": [], "files": [], "caption": "", "actors": [], "group_type": "quality"})
+        with patch.object(api, "groups", self.groups):
+            q, proj, _sort = await api._group_records_query("#101")
+            docs = await self.groups.find(q, proj).to_list(length=50)
+            self.assertEqual({d["_id"] for d in docs}, {"101"})
+            q2, proj2, _s2 = await api._group_records_query("romantic")
+            docs2 = await self.groups.find(q2, proj2).to_list(length=50)
+            self.assertEqual({d["_id"] for d in docs2}, {"101"})
+
     async def test_group_tag_gids_shape(self):
         await self._seed()
         gids = await db_layer.group_tag_gids("romantic")

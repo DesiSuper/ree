@@ -1846,6 +1846,16 @@ GROUP_PROJECTION = {"name": 1, "num": 1, "members": 1, "auto_keys": 1, "excluded
 
 _GROUP_ID_QUERY = re.compile(r"^(?:\s*#\d+\s*[,;]?\s*)+$")
 
+# 🌟 Group-tag lookup cache: har search par 2-3 extra (unindexed) queries bachao —
+# pagination/prefetch/dobara search par turant. Group edits par invalidate.
+_GROUP_TAG_CACHE = {}
+_GROUP_TAG_CACHE_TTL = 30
+
+
+def invalidate_group_tag_cache():
+    """group_tag_gids ka cache — group save/update/ungroup ke turant baad."""
+    _GROUP_TAG_CACHE.clear()
+
 
 async def group_tag_gids(raw_query, regex=None, limit=400):
     """🌟 Group-level tags se match karne wale group ids (str): group.caption +
@@ -1856,6 +1866,18 @@ async def group_tag_gids(raw_query, regex=None, limit=400):
     raw = str(raw_query or "").strip()
     if not raw:
         return []
+    cache_key = raw.lower()
+    now = time.time()
+    hit = _GROUP_TAG_CACHE.get(cache_key)
+    if hit and hit[0] > now:
+        return list(hit[1])
+
+    def _done(out):
+        if len(_GROUP_TAG_CACHE) > 500:
+            _GROUP_TAG_CACHE.clear()
+        _GROUP_TAG_CACHE[cache_key] = (now + _GROUP_TAG_CACHE_TTL, out)
+        return list(out)
+
     try:
         # 0) Pure #N id query — seedha group number se (num ya _id dono se).
         if _GROUP_ID_QUERY.match(raw):
@@ -1870,7 +1892,7 @@ async def group_tag_gids(raw_query, regex=None, limit=400):
                 if gid and gid not in seen:
                     seen.add(gid)
                     out.append(gid)
-            return out
+            return _done(out)
         if regex is None:
             regex = _build_regex(raw)
         if not regex:
@@ -1897,10 +1919,10 @@ async def group_tag_gids(raw_query, regex=None, limit=400):
                     _add(d)
         except Exception as exc:
             logger.debug(f"group_tag_gids actor expansion failed: {exc}")
-        return out
+        return _done(out)
     except Exception as e:
         logger.warning(f"group_tag_gids failed: {e}")
-        return []
+        return _done([])
 
 
 async def group_tag_or_clause(raw_query, regex=None):

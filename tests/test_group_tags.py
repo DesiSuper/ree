@@ -49,6 +49,7 @@ class GroupTagSearchTests(unittest.IsolatedAsyncioTestCase):
         for p in self.patches:
             p.start()
             self.addCleanup(p.stop)
+        db_layer.invalidate_group_tag_cache()   # test isolation (shared TTL cache)
 
     async def _seed(self):
         """Do member files (naam me query word NAHI) + ek group jiske tags me word hai."""
@@ -171,6 +172,16 @@ class GroupTagSearchTests(unittest.IsolatedAsyncioTestCase):
             q2, proj2, _s2 = await api._group_records_query("romantic")
             docs2 = await self.groups.find(q2, proj2).to_list(length=50)
             self.assertEqual({d["_id"] for d in docs2}, {"101"})
+
+    async def test_group_tag_cache_speeds_repeat_searches(self):
+        # Repeat search (pagination/prefetch) par tag-lookup cache se — 0 extra
+        # queries; group edit par invalidate_group_tag_cache() se fresh.
+        await self._seed()
+        self.assertEqual(await db_layer.group_tag_gids("romantic"), ["101"])
+        await self.groups.delete_many({})
+        self.assertEqual(await db_layer.group_tag_gids("romantic"), ["101"])   # cached
+        db_layer.invalidate_group_tag_cache()
+        self.assertEqual(await db_layer.group_tag_gids("romantic"), [])        # fresh
 
     async def test_group_tag_gids_shape(self):
         await self._seed()

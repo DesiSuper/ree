@@ -26,7 +26,7 @@ from utils import temp, get_size, is_premium, get_duration_str
 from stream_security import sign_params, STREAM_TTL, verify
 from info import BIN_CHANNEL, ADMINS, BOT_TOKEN, MAX_WEB_RESULTS, MAX_THUMB_CACHE, IS_PREMIUM, MEDIA_STORAGE_CHANNEL
 # यहाँ db_stats के लिए 'db as filter_db' ऐड किया गया है
-from database.ia_filterdb import COLLECTIONS, FILE_COLLECTIONS, groups, group_seq, group_search_cursors, get_files_by_ids, find_phrase_files, search_groups, get_groups_by_ids, get_search_results, get_recent_files, db as filter_db, delete_single_file, build_media_meta, doc_resolution_text, msg_media, FILE_PROJECTION, FILE_PROJECTION_SCORED, GROUP_PROJECTION, _build_regex, _strict_text_query, build_query_filter, build_actor_search_filter, actors, group_tag_gids, group_tag_or_clause, is_group_id_query, unpack_new_file_id, propagate_file_edit, propagate_file_fields, hide_from_master
+from database.ia_filterdb import COLLECTIONS, FILE_COLLECTIONS, groups, group_seq, group_search_cursors, get_files_by_ids, find_phrase_files, search_groups, get_groups_by_ids, get_search_results, get_recent_files, db as filter_db, delete_single_file, build_media_meta, doc_resolution_text, msg_media, FILE_PROJECTION, FILE_PROJECTION_SCORED, GROUP_PROJECTION, _build_regex, _strict_text_query, build_query_filter, build_actor_search_filter, actors, group_tag_gids, group_tag_or_clause, is_group_id_query, invalidate_group_tag_cache, unpack_new_file_id, propagate_file_edit, propagate_file_fields, hide_from_master
 from web.utils.custom_dl import TGCustomYield
 from web.utils.media_info import get_media_info, prime_media_info
 from media_probe import probe_telegram_file, should_probe_media
@@ -94,6 +94,7 @@ def _invalidate_search_caches():
     TRENDING_CACHE.clear()
     _GH_CACHE.clear()
     _SIB_CACHE.clear()
+    invalidate_group_tag_cache()
 
 # ─────────────────────────────────────────────────────────
 # 📸 OPTIMIZED THUMBNAIL ENGINE (Bytes-in-RAM True LRU)
@@ -1077,7 +1078,10 @@ def _serialize_group_writes(handler):
     @wraps(handler)
     async def wrapped(req):
         async with _AUTO_GROUP_LOCK:
-            return await handler(req)
+            resp = await handler(req)
+        # Group edit = tag/id search cache turant purana (next search fresh).
+        invalidate_group_tag_cache()
+        return resp
     return wrapped
 
 

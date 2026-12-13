@@ -26,7 +26,7 @@ from utils import temp, get_size, is_premium, get_duration_str
 from stream_security import sign_params, STREAM_TTL, verify
 from info import BIN_CHANNEL, ADMINS, BOT_TOKEN, MAX_WEB_RESULTS, MAX_THUMB_CACHE, IS_PREMIUM, MEDIA_STORAGE_CHANNEL
 # यहाँ db_stats के लिए 'db as filter_db' ऐड किया गया है
-from database.ia_filterdb import COLLECTIONS, FILE_COLLECTIONS, groups, group_seq, group_search_cursors, get_files_by_ids, find_phrase_files, search_groups, get_groups_by_ids, get_search_results, get_recent_files, db as filter_db, delete_single_file, build_media_meta, doc_resolution_text, msg_media, FILE_PROJECTION, FILE_PROJECTION_SCORED, GROUP_PROJECTION, _build_regex, _strict_text_query, build_query_filter, build_actor_search_filter, actors, group_tag_gids, group_tag_or_clause, unpack_new_file_id, propagate_file_edit, propagate_file_fields, hide_from_master
+from database.ia_filterdb import COLLECTIONS, FILE_COLLECTIONS, groups, group_seq, group_search_cursors, get_files_by_ids, find_phrase_files, search_groups, get_groups_by_ids, get_search_results, get_recent_files, db as filter_db, delete_single_file, build_media_meta, doc_resolution_text, msg_media, FILE_PROJECTION, FILE_PROJECTION_SCORED, GROUP_PROJECTION, _build_regex, _strict_text_query, build_query_filter, build_actor_search_filter, actors, group_tag_gids, group_tag_or_clause, is_group_id_query, unpack_new_file_id, propagate_file_edit, propagate_file_fields, hide_from_master
 from web.utils.custom_dl import TGCustomYield
 from web.utils.media_info import get_media_info, prime_media_info
 from media_probe import probe_telegram_file, should_probe_media
@@ -1694,9 +1694,10 @@ async def _ordered_file_page(q, col, offset, limit, plans=None):
         if collection is None or len(result) >= target:
             continue
         if source not in plans:
-            # 🌟 Group tags (actors/caption) — poora group ek request me ek baar resolve.
+            # 🌟 Group tags + '#N' id — poora group ek request me ek baar resolve.
             if '_tag' not in plans:
                 plans['_tag'] = await group_tag_or_clause(q, regex) if q else None
+                plans['_idq'] = bool(q and is_group_id_query(q))
             query, text_search = build_query_filter(q, regex) if q else ({}, False)
             if query is not None and text_search:
                 # Pick the strategy once per collection for this request.
@@ -1708,11 +1709,11 @@ async def _ordered_file_page(q, col, offset, limit, plans=None):
                 if not has_text:
                     query, text_search = build_query_filter('', regex)
             tag_clause = plans['_tag']
-            if tag_clause:
-                if query is None:
-                    query, text_search = tag_clause, False
-                else:
-                    query, text_search = {'$or': [query, tag_clause]}, False
+            if plans['_idq']:
+                # pure '#N': sirf group clause ($text '#12' me '12' bach jata hai).
+                query, text_search = (tag_clause if tag_clause else {'group_id': {'$in': []}}), False
+            elif tag_clause and query is not None:
+                query, text_search = {'$or': [query, tag_clause]}, False
             plans[source] = query, text_search
         query, text_search = plans[source]
         if query is None:

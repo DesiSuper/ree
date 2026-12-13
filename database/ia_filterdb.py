@@ -1007,13 +1007,10 @@ def _tag_docs(docs, col_name: str):
 # ─────────────────────────────────────────────────────────
 async def _search(col, raw_query: str, regex, offset: int, limit: int, lang=None, bypass_count=False, exclude_grouped=False, grouped_only=False):
     flt, is_text = build_query_filter(raw_query, regex, lang)
+    # 🌟 Group tags (actors/caption) + '#N' id search (group_tag_search_flt).
+    flt, is_text = await group_tag_search_flt(raw_query, regex, flt, is_text)
     if not flt:
         return [], 0
-    # 🌟 Group tags (actors/caption) — un groups ke saare files bhi aayein.
-    tag_clause = await group_tag_or_clause(raw_query, regex)
-    if tag_clause:
-        flt = {"$or": [flt, tag_clause]}
-        is_text = False
     flt = _apply_group_filter(flt, exclude_grouped, grouped_only)
 
     col_name = col.name.lower()
@@ -1034,9 +1031,6 @@ async def _search(col, raw_query: str, regex, offset: int, limit: int, lang=None
         flt, is_text = build_query_filter("", regex, lang)
         if not flt:
             return [], 0
-        if tag_clause:
-            flt = {"$or": [flt, tag_clause]}
-            is_text = False
         flt = _apply_group_filter(flt, exclude_grouped, grouped_only)
 
     cursor = col.find(flt, FILE_PROJECTION).sort('_id', -1)
@@ -1068,13 +1062,10 @@ async def get_search_results(query, max_results, offset=0, lang=None, collection
     flt, is_text = build_query_filter(raw_query, regex, lang)
     if not flt:
         return [], "", 0, collection_type
-    # 🌟 Group tags (actors/caption) — un groups ke saare files bhi aayein
-    # (user-confirmed: tag match = poori group). OR-wrap ke saath text-score
-    # sort safe nahi, isliye is_text False.
-    tag_clause = await group_tag_or_clause(raw_query, regex)
-    if tag_clause:
-        flt = {"$or": [flt, tag_clause]}
-        is_text = False
+    # 🌟 Group tags + '#N' id — sirf 'all' branches yeh flt use karti hain;
+    # single-collection path _search() me wrap hota hai (double-work avoid).
+    if collection_type == "all":
+        flt, is_text = await group_tag_search_flt(raw_query, regex, flt, is_text)
     flt = _apply_group_filter(flt, exclude_grouped, grouped_only)
 
     results, total, actual_src = [], 0, collection_type
@@ -1918,12 +1909,43 @@ async def group_tag_or_clause(raw_query, regex=None):
     return {"group_id": {"$in": gids}} if gids else None
 
 
+def is_group_id_query(raw_query) -> bool:
+    """'#12' / '#12 #26' jaisa pure group-id query?"""
+    return bool(_GROUP_ID_QUERY.match(str(raw_query or "").strip()))
+
+
+async def group_tag_search_flt(raw_query, regex, flt, is_text):
+    """Search filter ko group smarthi do:
+    - pure '#N' query -> flt = SIRF group-id clause (na mile to khali result);
+      $text '#12' me '12' bach jata hai (Mongo # ko todta hai) — isliye replace.
+    - warna tag match (caption/actors/actor-tags) ho to base flt ko OR-wrap.
+    - kuch na ho to original (flt, is_text)."""
+    if is_group_id_query(raw_query):
+        gids = await group_tag_gids(raw_query, regex)
+        return ({"group_id": {"$in": gids}} if gids else {"group_id": {"$in": []}}), False
+    clause = await group_tag_or_clause(raw_query, regex)
+    if clause and flt:
+        return {"$or": [flt, clause]}, False
+    return flt, is_text
+
+
 async def search_groups(query, limit=600):
     """GROUP-FIRST search ka pehla step: QualityGroups me naam/files ke naam se search
     (file-search wale hi query-rules: _strict_text_query / regex). Fail ho to None."""
     raw = str(query or "").strip()
     if not raw:
         return []
+    if is_group_id_query(raw):
+        # 🌟 '#12' = sirf group #12 — naam me '12' wale groups NAHI.
+        try:
+            ids = await group_tag_gids(raw)
+            if not ids:
+                return []
+            return await groups.find({"_id": {"$in": ids}},
+                                     GROUP_PROJECTION).limit(limit).to_list(length=limit)
+        except Exception as e:
+            logger.warning(f"search_groups id lookup failed: {e}")
+            return None
     try:
         regex = _build_regex(raw)
         strict = _strict_text_query(raw)

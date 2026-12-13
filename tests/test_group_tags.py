@@ -127,6 +127,35 @@ class GroupTagSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await db_layer.group_tag_gids("#101, #999"), ["101"])
         self.assertEqual(await db_layer.group_tag_gids("#999"), [])
 
+    async def test_hash_id_is_pure_group_lookup(self):
+        # '#101' par sirf group #101: na koi aur file jiske naam me '101' ho
+        # ($text '#101' me '12'-type token bachta hai — real Mongo pollution),
+        # na koi aur group jiske naam me '#101' ho (regex name-match pollution).
+        for fid, name, gid in (("f1", "Alpha 720p", "101"), ("f2", "Alpha 1080p", "101"),
+                               ("f3", "Movie 101", None)):
+            doc = {"_id": fid, "file_name": name, "file_size": 1,
+                   "mime_type": "video/mp4", "file_type": "video"}
+            if gid:
+                doc["group_id"] = gid
+            await self.cols["primary"].insert_one(doc)
+        await self.groups.insert_one({
+            "_id": "101", "num": 101, "name": "Alpha Pack", "members": ["f1", "f2"],
+            "files": [{"id": "f1", "name": "Alpha 720p"}, {"id": "f2", "name": "Alpha 1080p"}],
+            "caption": "", "actors": [], "group_type": "quality"})
+        await self.groups.insert_one({
+            "_id": "202", "num": 202, "name": "Movie #101 Special", "members": ["f3"],
+            "files": [{"id": "f3", "name": "Movie 101"}],
+            "caption": "", "actors": [], "group_type": "quality"})
+        # Pollution simulate: asli build_query_filter '#101' ko text '101' jaisa
+        # chalata hai jo f3 ke naam me hai.
+        with patch.object(db_layer, "build_query_filter",
+                          lambda raw, regex, lang=None: ({"file_name": re.compile("101", re.I)}, False)):
+            docs, _, _, _ = await db_layer.get_search_results(
+                "#101", 10, collection_type="primary")
+        self.assertEqual({d["_id"] for d in docs}, {"f1", "f2"})
+        gdocs = await db_layer.search_groups("#101")
+        self.assertEqual({d["_id"] for d in gdocs}, {"101"})
+
     async def test_group_tag_gids_shape(self):
         await self._seed()
         gids = await db_layer.group_tag_gids("romantic")

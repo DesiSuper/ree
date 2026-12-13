@@ -54,9 +54,14 @@ class GroupingUnitTests(unittest.TestCase):
         assets = (root / 'web' / 'web_assets.py').read_text()
         self.assertIn('function showGroupModal', assets)
         self.assertIn('function posterTap', assets)
-        # Show Group modal = group-nam-click jaisa nested file-card UI.
+        # Show Group modal = group-nam-click jaisa nested file-card UI —
+        # aur ab modal ASLI groupHtml() card hi call karta hai.
         self.assertIn('sgm-item', assets)
         self.assertIn('renderMediaFile', assets)
+        self.assertIn('sgBuildGroup', assets)
+        self.assertIn('groupHtml(g)', assets)
+        search_src = (root / 'web' / 'search_api.py').read_text()
+        self.assertIn('doc_resolution_text(doc)', search_src)
         self.assertIn('.show-group-btn', assets)
         self.assertIn('.source-pill.master', assets)
         search = (root / 'web' / 'search_api.py').read_text()

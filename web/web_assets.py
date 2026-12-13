@@ -415,8 +415,60 @@ function posterTap(card,e){
 function sgWatch(fid){
     window.open('/setup_stream?file_id='+encodeURIComponent(fid||'')+'&mode=watch','_blank','noopener');
 }
+function sgEsc(x){return String(x==null?'':x).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
+function sgBuildGroup(d){
+    // /api/file/switches -> wahi g object jo groupHtml() ko chahiye (real group card UI).
+    var g0=d.group||{},isSeries=(g0.type==='series')||!!(d.episodes&&d.episodes.length);
+    var raws=[];
+    if(d.episodes&&d.episodes.length){
+        d.episodes.forEach(function(ep,ei){
+            (ep.items||[]).forEach(function(it,ii){raws.push({it:it,epLabel:ep.label||ep.custom||('E'+(ei+1)),pos:ii+1});});
+        });
+    }else{
+        (d.items||[]).forEach(function(it,ii){raws.push({it:it,epLabel:'',pos:ii+1});});
+    }
+    var variants=raws.map(function(r){
+        var it=r.it,fid=String(it.file_id||'');
+        return {
+            file_id:fid,
+            name:it.name||'Untitled',
+            size:it.size||'',
+            duration:it.duration||'',
+            res:it.res||it.label||'',
+            raw_collection:'master',
+            tg_thumb:'/api/thumb?file_id='+encodeURIComponent(fid)+'&col=master',
+            gid:String(g0.id||''),
+            group_type:isSeries?'series':String(g0.type||'quality'),
+            episode_label:r.epLabel,
+            episode_position:r.pos
+        };
+    });
+    var chips={};
+    if(isSeries){
+        raws.forEach(function(r){if(r.epLabel)chips[r.epLabel]=(chips[r.epLabel]||0)+1;});
+    }else{
+        (d.items||[]).forEach(function(it){var l=it.label||'';if(l)chips[l]=(chips[l]||0)+1;});
+    }
+    var common='';
+    if(variants.length&&variants.every(function(v){return v.duration&&v.duration===variants[0].duration;}))common=variants[0].duration;
+    return {
+        key:'sg-'+String(g0.id||'0'),
+        gid:String(g0.id||''),
+        num:g0.num,
+        name:g0.name||'',
+        title:sgEsc(g0.name||('Group '+(g0.num||g0.id||''))),
+        group_type:isSeries?'series':String(g0.type||'quality'),
+        count:variants.length,
+        episode_count:isSeries?(g0.episode_count||variants.length):null,
+        chips:Object.keys(chips).map(function(l){return {label:l,count:chips[l]};}),
+        duration:common,
+        tg_thumb:variants.length?variants[0].tg_thumb:'',
+        variants:variants,
+        manual:false
+    };
+}
 function sgRow(it,epLabel,group){
-    // Group-nam click jaisa UI: wahi nested file-card (renderMediaFile) + actions.
+    // Fallback (bina GROUP_ENGINE_JS page): wahi nested file-card + actions.
     var mode=(typeof pMode!=='undefined'&&pMode)?pMode:'tg';
     var raw=String(it.file_id||'');
     var f={
@@ -424,7 +476,7 @@ function sgRow(it,epLabel,group){
         name:it.name||'Untitled',
         size:it.size||'',
         duration:it.duration||'',
-        res:it.label||'',
+        res:it.res||it.label||'',
         tg_thumb:'/api/thumb?file_id='+encodeURIComponent(raw)+'&col=master',
         raw_collection:'master',
         gid:(group&&group.id)||'',
@@ -433,7 +485,7 @@ function sgRow(it,epLabel,group){
     };
     var card=(typeof renderMediaFile==='function')
         ? renderMediaFile(f,mode,{nested:true,play:"sgWatch('"+raw.replace(/'/g,'')+"')"})
-        : '<div style="padding:12px;font-size:13px;font-weight:600">'+String(f.name)+'</div>';
+        : '<div style="padding:12px;font-size:13px;font-weight:600">'+sgEsc(f.name)+'</div>';
     var fid=encodeURIComponent(raw);
     return '<div class="sgm-item">'+card+'<div class="sgm-actions">'+
         '<a class="sgm-watch" href="/setup_stream?file_id='+fid+'&mode=watch" target="_blank" rel="noopener">&#9654; Watch</a>'+
@@ -445,33 +497,39 @@ function showGroupModal(fid){
     var wrap=document.createElement('div');wrap.id='showGroupModal';
     wrap.style.cssText='position:fixed;inset:0;z-index:230;display:flex;align-items:center;justify-content:center;background:rgba(5,8,18,.66);backdrop-filter:blur(3px);padding:14px';
     var box=document.createElement('div');
-    box.style.cssText='width:min(94vw,520px);max-height:88vh;overflow:auto;background:var(--card,#111827);border:1px solid var(--border,rgba(255,255,255,.15));border-radius:18px;padding:16px;color:var(--text,#e5e7eb);font-family:inherit';
+    box.style.cssText='width:min(94vw,560px);max-height:90vh;overflow:auto;background:var(--card,#111827);border:1px solid var(--border,rgba(255,255,255,.15));border-radius:18px;padding:12px;color:var(--text,#e5e7eb);font-family:inherit';
     wrap.appendChild(box);document.body.appendChild(wrap);
     wrap.addEventListener('click',function(e){if(e.target===wrap)wrap.remove();});
-    var title=document.createElement('div');title.className='sgm-title';title.textContent='Group files';box.appendChild(title);
-    var meta=document.createElement('div');meta.className='sgm-meta';
-    meta.innerHTML='<span class="sgm-gid"></span><span class="sgm-count"></span>';box.appendChild(meta);
     var list=document.createElement('div');list.className='sgm-list';list.textContent='Loading...';box.appendChild(list);
     var close=document.createElement('button');close.className='sgm-close';close.textContent='Close';
     close.addEventListener('click',function(){wrap.remove();});box.appendChild(close);
     fetch('/api/file/switches?file_id='+encodeURIComponent(fid||'')).then(function(r){return r.json();}).then(function(d){
         list.textContent='';
         if(!d||!d.group){list.textContent='No group found for this file.';return;}
-        var g=d.group,isSeries=(g.type==='series')||!!(d.episodes&&d.episodes.length);
-        title.textContent='Group '+String(g.name||g.num||'');
-        meta.querySelector('.sgm-gid').textContent='GROUP #'+String(g.num||g.id||'');
-        var n=isSeries?(g.episode_count||(d.episodes||[]).length):(g.count||((d.items||[]).length));
-        meta.querySelector('.sgm-count').textContent=String(n)+(isSeries?' EPISODES':' QUALITY');
-        var rows=[];
-        if(d.episodes&&d.episodes.length){
-            d.episodes.forEach(function(ep){
-                (ep.items||[]).forEach(function(it){rows.push(sgRow(it,ep.label||ep.custom||'',g));});
-            });
-        }else{
-            (d.items||[]).forEach(function(it){rows.push(sgRow(it,'',g));});
+        var g=sgBuildGroup(d),usedReal=false;
+        if(typeof groupHtml==='function'&&typeof openGroups!=='undefined'&&typeof renderMediaFile==='function'){
+            // 🌟 Asli group card UI — bilkul wahi jo group naam click karne par khulta hai.
+            try{
+                openGroups[g.key]=1;
+                list.innerHTML=groupHtml(g);
+                usedReal=true;
+                // Name click = player khule to modal hat jaaye (warna peeche chhup jata hai).
+                list.addEventListener('click',function(e){
+                    if(e.target.closest('.fc-name'))setTimeout(function(){wrap.remove();},0);
+                });
+            }catch(e){usedReal=false;}
         }
-        if(!rows.length){list.textContent='No group files found.';return;}
-        list.innerHTML=rows.join('');
+        if(!usedReal){
+            var rows=[];
+            if(d.episodes&&d.episodes.length){
+                d.episodes.forEach(function(ep){
+                    (ep.items||[]).forEach(function(it){rows.push(sgRow(it,ep.label||ep.custom||'',d.group));});
+                });
+            }else{
+                (d.items||[]).forEach(function(it){rows.push(sgRow(it,'',d.group));});
+            }
+            list.innerHTML=rows.length?rows.join(''):'No group files found.';
+        }
     }).catch(function(){list.textContent='Could not load group. Please try again.';});
 }
 document.addEventListener('click',function(){

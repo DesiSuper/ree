@@ -362,16 +362,6 @@ async def apply_media_meta_update(col, file_id, media, current_type=None, probed
     return meta
 
 
-async def file_already_indexed(media, collection_type="primary"):
-    try:
-        file_id = unpack_new_file_id(media.file_id)
-        if not file_id:
-            return False
-        col = COLLECTIONS.get(collection_type, primary)
-        return bool(await col.find_one({"_id": file_id}, {"_id": 1}))
-    except Exception:
-        return False
-
 def _prepare_file_fields(media, probed=None):
     file_id = unpack_new_file_id(media.file_id)
     if not file_id:
@@ -403,51 +393,6 @@ def _prepare_file_fields(media, probed=None):
         "meta": meta,
     }
     return file_id, fields, (caption if (USE_CAPTION_FILTER and caption) else "")
-
-
-async def save_file(media, collection_type="primary", probed=None):
-    try:
-        file_id, fields, caption = _prepare_file_fields(media, probed=probed)
-        if not file_id:
-            return "err"
-
-        col = COLLECTIONS.get(collection_type, primary)
-
-        existing_doc = await col.find_one({"_id": file_id}, {"_id": 1})
-        if existing_doc:
-            return "dup"
-
-        meta = fields["meta"]
-        update_set = {
-            "file_ref":  fields["file_ref"],
-            "file_name": fields["file_name"],
-            "file_size": fields["file_size"],
-            "file_type": fields["file_type"],
-            "duration":  fields["duration"],
-            "meta.v":    meta["v"],
-            "meta.w":    meta["w"],
-            "meta.h":    meta["h"],
-            "meta.mime": meta["mime"],
-        }
-
-        update_payload = {"$set": update_set, "$setOnInsert": {"added_on": time.time()}}
-        unset_payload = {}
-
-        if caption: update_set["caption"] = caption
-        else: unset_payload["caption"] = ""
-
-        if unset_payload: update_payload["$unset"] = unset_payload
-
-        await col.update_one({"_id": file_id}, update_payload, upsert=True)
-        if collection_type != "master":
-            mirror_doc = {"_id": file_id, **fields, "added_on": time.time()}
-            if caption:
-                mirror_doc["caption"] = caption
-            await _insert_missing_into_master([mirror_doc])
-        return "suc"
-    except Exception as e:
-        logger.error(f"save_file error: {e}")
-        return "err"
 
 
 async def save_files_batch(medias, collection_type="primary"):

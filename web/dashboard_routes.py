@@ -1,6 +1,6 @@
 import time
 from aiohttp import web
-from web.web_assets import build_page, get_auth, form_wrapper, DEFAULT_MEDIA_MODE, DIRECTORY_FILTER_CSS
+from web.web_assets import build_page, get_auth, DEFAULT_MEDIA_MODE, DIRECTORY_FILTER_CSS
 from utils import temp
 from database.users_chats_db import web_db
 

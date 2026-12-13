@@ -26,10 +26,6 @@ async def admin(_req):
     return "admin", 1
 
 
-async def active(_role, _tg_id):
-    return True
-
-
 class FakeBot:
     async def send_photo(self, **_kwargs):
         return SimpleNamespace(photo=SimpleNamespace(file_id="test-photo"))

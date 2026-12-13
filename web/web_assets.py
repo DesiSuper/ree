@@ -7,7 +7,7 @@ import orjson
 from aiohttp import web
 from info import ADMINS
 from utils import temp
-from database.users_chats_db import db as user_db, web_db
+from database.users_chats_db import web_db
 from web.player_assets import PLAYER_UI
 
 def fast_json(data):

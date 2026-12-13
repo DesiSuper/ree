@@ -9,7 +9,7 @@ from pyrogram import Client, ContinuePropagation, filters, enums
 from pyrogram.types import LinkPreviewOptions
 from keyboards import ui_button, ui_keyboard
 
-from info import ADMINS, MAX_BOT_RESULTS, SPELL_CHECK, REACTIONS
+from info import MAX_BOT_RESULTS, SPELL_CHECK, REACTIONS
 from utils import get_size, is_check_admin, temp, get_settings, save_group_settings, react_to_message
 from database.ia_filterdb import get_search_results, get_db_spell_suggestions
 from database.users_chats_db import db
@@ -178,8 +178,6 @@ async def search_toggle(client, message):
 async def pm_search(client, message):
     if not await is_valid_search(message):
         raise ContinuePropagation
-    uid = message.from_user.id
-
 
     settings = await get_settings(message.chat.id)
     await auto_filter(client, message, collection_type=temp.SEARCH_MODE, settings=settings)

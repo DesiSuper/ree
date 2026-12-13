@@ -9,7 +9,6 @@ from datetime import datetime, timedelta, timezone
 from pymongo import ReturnDocument
 from zoneinfo import ZoneInfo
 from pymongo import AsyncMongoClient
-from pymongo.errors import DuplicateKeyError
 from info import (DATABASE_URL, DATABASE_NAME, FILE_CAPTION,
                   SPELL_CHECK, PROTECT_CONTENT, AUTO_DELETE, TIME_ZONE)
 

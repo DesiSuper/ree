@@ -2,7 +2,7 @@ import importlib.util
 import os
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, call, patch
+from unittest.mock import AsyncMock, patch
 
 for key, value in {
     'API_ID': '1', 'API_HASH': 'test', 'BOT_TOKEN': '1:test', 'ADMINS': '1',
@@ -11,11 +11,9 @@ for key, value in {
 }.items():
     os.environ.setdefault(key, value)
 
-from input_waiter import InputTimeout
 from mockupdb import MockupDB
 from pymongo import AsyncMongoClient
 from database import ia_filterdb as db
-from database.users_chats_db import Database
 
 HAS_CHECK_DB_TEMP = importlib.util.find_spec('plugins.temp.check_db_TEMP') is not None
 if HAS_CHECK_DB_TEMP:

@@ -89,7 +89,6 @@ class StartupRetryTests(unittest.IsolatedAsyncioTestCase):
     async def test_stop_is_idempotent_and_safe_before_connected(self):
         instance = self._instance()
         instance._runner = None
-        instance._premium_task = None
         instance._delete_task = None
         instance.is_connected = False
         with patch('bot.stop_group_scan', AsyncMock()), \

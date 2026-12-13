@@ -2,7 +2,7 @@ import html
 
 from aiohttp import web
 from web.web_assets import build_page, get_auth
-from database.users_chats_db import db as user_db, web_db, hash_password, _password_work
+from database.users_chats_db import web_db, hash_password, _password_work
 
 profile_routes = web.RouteTableDef()
 

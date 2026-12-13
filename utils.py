@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 class temp(object):
     START_TIME = 0
     BANNED_USERS, BANNED_CHATS = set(), set()
-    ME, BOT, U_NAME, B_NAME = None, None, None, None
+    BOT, U_NAME = None, None
     BOT_READY = False
     CANCEL = False
     SEND_ALL_ENABLED = True

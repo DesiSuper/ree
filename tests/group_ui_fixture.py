@@ -48,10 +48,6 @@ async def no_siblings(_key):
     return []
 
 
-async def active(_role, _tg_id):
-    return True
-
-
 actor.get_auth = post.get_auth = stats.get_auth = admin_role
 stats.db_count_documents = AsyncMock(return_value={})
 stats.get_directory_counts = AsyncMock(return_value=(0, 0, 0, 0))

@@ -309,7 +309,6 @@ class SwitchTests(unittest.IsolatedAsyncioTestCase):
             tunnel.assert_awaited_once_with("f1080", "inline")
 
     async def test_stream_priming_and_instant_close(self):
-        import json
         import subprocess
         from types import SimpleNamespace
         from pyrogram import enums

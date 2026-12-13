@@ -294,9 +294,7 @@ class Bot(Client):
 
         temp.BOT = self
         me = await self.get_me()
-        temp.ME = me.id
         temp.U_NAME = me.username
-        temp.B_NAME = me.first_name
 
         if STARTUP_GROUP_SCAN:
             try:

@@ -153,7 +153,6 @@ class MasterCollectionTests(unittest.IsolatedAsyncioTestCase):
             "file_name": "Ghost.mkv", "deleted_at": 1,
             "original": {"_id": "ghost", "file_name": "Ghost.mkv", "file_ref": "ref-ghost"},
         })
-        from bson import ObjectId
         rid = (await self.recycle.find_one({"file_id": "ghost"}))["_id"]
         result = await db_layer.restore_recycle_file(rid)
         self.assertTrue(result["ok"])

@@ -32,6 +32,7 @@ cols = {name: store[name.capitalize()] for name in ("primary", "cloud", "archive
 for name, col in cols.items():
     setattr(db, name, col)
 db.COLLECTIONS = api.COLLECTIONS = {**cols, "actors": store.Actors}
+db.FILE_COLLECTIONS = dict(cols)
 db.groups = api.groups = store.QualityGroups
 db.groups.aggregate = AsyncMock(wraps=db.groups.aggregate)
 api.group_seq = store.QualityGroupSeq

@@ -341,6 +341,26 @@ class Database:
             upsert=True,
         )
 
+    # 🔍 Global search-source mode: bot kis collection me search kare.
+    # Default "master" (deduped union — fastest + no duplicate results).
+    SEARCH_MODES = ("master", "primary", "cloud", "archive", "all")
+
+    async def get_search_mode(self):
+        """Persisted search mode (default: master)."""
+        doc = await self.settings.find_one({"id": "search_mode"}, {"value": 1})
+        val = str((doc or {}).get("value") or "").strip().lower()
+        return val if val in self.SEARCH_MODES else "master"
+
+    async def set_search_mode(self, mode):
+        mode = str(mode or "").strip().lower()
+        if mode not in self.SEARCH_MODES:
+            raise ValueError(f"Invalid search mode: {mode}")
+        await self.settings.update_one(
+            {"id": "search_mode"},
+            {"$set": {"value": mode}},
+            upsert=True,
+        )
+
     # ───────────────── PREMIUM INTEGRITY SYSTEM ─────────────────
     async def get_plan(self, uid): 
         return {**self.df_prm, **((await self.premium.find_one({"id": int(uid)}, {"status": 1})) or {}).get("status", {})}

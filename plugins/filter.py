@@ -19,8 +19,8 @@ logger = logging.getLogger(__name__)
 
 # ✅ Auto-Pilot RAM: सिर्फ ताज़ा 300 सर्च मेमोरी में रहेंगे, पुराने अपने आप डिलीट हो जाएंगे!
 BUTTONS = LRU(300) 
-SRC_TO_SHORT = {"primary": "pri", "cloud": "cld", "archive": "arc", "all": "all"}
-SHORT_TO_SRC = {"pri": "primary", "cld": "cloud", "arc": "archive", "all": "all"}
+SRC_TO_SHORT = {"master": "mst", "primary": "pri", "cloud": "cld", "archive": "arc", "all": "all"}
+SHORT_TO_SRC = {"mst": "master", "pri": "primary", "cld": "cloud", "arc": "archive", "all": "all"}
 
 # ✅ FIX: Spell-suggestions को callback_data में सीधे embed करने के बजाय यहाँ
 # message-id के हिसाब से store किया जाता है, और callback_data में सिर्फ एक
@@ -41,7 +41,8 @@ def check_cache_limit():
 
 async def is_valid_search(message):
     if not message.text or message.text.startswith("/"): return False
-    if message.forward_date or message.photo or message.video or message.document: return False
+    # forward_date deprecated hai — Kurigram ab forward_origin deta hai.
+    if getattr(message, "forward_origin", None) or message.photo or message.video or message.document: return False
     if message.entities and any(e.type in [enums.MessageEntityType.URL, enums.MessageEntityType.TEXT_LINK] for e in message.entities): return False
     if not any(c.isalnum() for c in message.text): return False
     return True
@@ -81,8 +82,8 @@ async def start_auto_delete_timer(client, chat_id, message_id, delay=300):
 # ─────────────────────────────────────────────
 # 🧠 SPELL SUGGESTIONS: only searchable files in our own catalogue
 # ─────────────────────────────────────────────
-async def get_spell_suggestions(query, limit=5):
-    return await get_db_spell_suggestions(query, limit=limit)
+async def get_spell_suggestions(query, limit=5, collection_type="all"):
+    return await get_db_spell_suggestions(query, limit=limit, collection_type=collection_type)
 
 # ─────────────────────────────────────────────
 # 🎨 UI HELPER FUNCTION (Minimalist Layout Lock)
@@ -123,11 +124,13 @@ def get_filter_ui(search, files, total, act_src, offset, chat_id, req_id, key, n
 
     if not simple_mode:
         col_btn = []
-        for c in ["primary", "cloud", "archive"]:
+        for c in ["master", "primary", "cloud", "archive"]:
             # ✅ अगर सोर्स 'all' है तो सब पर टिक लगाओ, वरना सिर्फ उसी पर लगाओ जो मैच हो
             tick = "✅" if (act_src_lower == "all" or c == act_src_lower) else "📂"
             col_btn.append(ui_button(f"{tick} {c.title()}", callback_data=f"coll_{req_id}_{key}_{SRC_TO_SHORT[c]}"))
-        btn.append(col_btn)
+        # 4 tabs fit best as 2 rows — one row of 4 squeezes the labels.
+        btn.append(col_btn[:2])
+        btn.append(col_btn[2:])
         btn.append([ui_button("❌ Close Result", callback_data=f"close_{req_id}")])
     
     return cap, ui_keyboard(btn) if btn else None
@@ -219,7 +222,9 @@ async def pm_search(client, message):
         )
     
     settings = await get_settings(message.chat.id)
-    await auto_filter(client, message, collection_type="all", settings=settings)
+    # 🔍 Default search mode = Master (deduped union, fastest). Admin /mode se
+    # koi bhi collection chun sakta hai — jo mode abhi set hai, wahi yahan lagega.
+    await auto_filter(client, message, collection_type=temp.SEARCH_MODE, settings=settings)
 
 @Client.on_message(filters.group & filters.text & filters.incoming)
 async def group_search(client, message):
@@ -245,7 +250,9 @@ async def group_search(client, message):
                 except: pass
                 return
 
-    await auto_filter(client, message, collection_type="all", settings=settings)
+    # 🔍 Group search bhi current mode se (default: Master — duplicate copies
+    # bina, ek hi lookup).
+    await auto_filter(client, message, collection_type=temp.SEARCH_MODE, settings=settings)
 
 # ─────────────────────────────────────────────
 # 🚀 AUTO FILTER CORE (Locked to 12 Buttons)
@@ -270,7 +277,7 @@ async def auto_filter(client, msg, collection_type="all", settings=None):
         # था) पूरी तरह अनदेखा हो जाता था। अब global flag एक master kill-switch है,
         # और उसके अंदर per-group setting असल में मायने रखती है।
         if SPELL_CHECK and settings.get("spell_check", True):
-            suggestions = await get_spell_suggestions(search, limit=5)
+            suggestions = await get_spell_suggestions(search, limit=5, collection_type=collection_type)
             if suggestions:
                 try:
                     m = await msg.reply("🤔 Checking spelling...")
@@ -409,14 +416,16 @@ async def spell_check_handler(client, query):
         await query.answer("🔍 Searching...", show_alert=False)
         answered = True
         counts_out = {}
-        files, next_offset, total, act_src = await get_search_results(suggestion, MAX_BOT_RESULTS, 0, collection_type="all", counts_out=counts_out)
-        
+        # Spell-suggestion tap bhi current search mode se hi search karega.
+        files, next_offset, total, act_src = await get_search_results(
+            suggestion, MAX_BOT_RESULTS, 0, collection_type=temp.SEARCH_MODE, counts_out=counts_out)
+
         if not files:
             return await query.message.edit_text("❌ This file is no longer available. Please search again.")
             
         key = f"{query.message.chat.id}-{query.message.id}"
         temp.FILES[key] = files
-        BUTTONS[key] = {"query": suggestion, "counts": {"all": counts_out}}
+        BUTTONS[key] = {"query": suggestion, "counts": {temp.SEARCH_MODE: counts_out}}
         
         settings = await get_settings(query.message.chat.id)
         is_simple_mode = settings.get("simple_mode", True)

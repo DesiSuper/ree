@@ -39,6 +39,12 @@ db = client[DATABASE_NAME]
 primary = db["Primary"]
 cloud   = db["Cloud"]
 archive = db["Archive"]
+# 🌟 Master — Primary + Cloud + Archive का automatic, deduped union. Index के
+# समय हर फाइल यहाँ भी आती है (mirror), पर एक ही file_id दोबारा insert नहीं
+# होता — चाहे वो दूसरे source collection से क्यों न आ रही हो। ग्रुप-बिल्डिंग
+# और डिफ़ॉल्ट सर्च इसी से चलते हैं, इसलिए एक ही फाइल बार-बार scan/search
+# नहीं होती और सब कुछ तेज़ रहता है।
+master  = db["Master"]
 actors  = db["Actors"]  # 🎭 एक्टर प्रोफाइल के लिए डेटाबेस कलेक्शन
 posts   = db["Posts"]   # 📝 नया पोस्ट्स (CMS) कलेक्शन
 groups  = db["QualityGroups"]      # 🗂️ Quality/series groups; legacy collection name, separate from bot chats
@@ -50,6 +56,7 @@ COLLECTIONS = {
     "primary": primary,
     "cloud":   cloud,
     "archive": archive,
+    "master":  master,
     "actors":  actors,
 }
 
@@ -60,6 +67,135 @@ COLLECTIONS = {
 # file_id समझकर भेजने की कोशिश होती थी। अब सिर्फ़ file-schema वाले collections
 # का यह subset इस्तेमाल होता है, exclusion की कोई कॉपी नहीं बची।
 FILE_COLLECTIONS = {k: v for k, v in COLLECTIONS.items() if k != "actors"}
+
+
+def _master_col():
+    """Master collection handle, ya None (tests/legacy deployments jahan Master nahi).
+
+    ✅ DRY: Master optional mirror hai — tests apna FILE_COLLECTIONS dict dete hain
+    jisme Master hota hi nahi, aur purane deployments me bhi nahi hoga. Har
+    Master-touching code-path isi se handle leta hai: na ho to bilkul skip.
+    """
+    return FILE_COLLECTIONS.get("master")
+
+
+def source_file_collections():
+    """Authoritative source copies (Primary/Cloud/Archive) — Master mirror bina.
+
+    Master ek derived mirror hai: kisi bhi "kya file abhi zinda hai?" wale sawal
+    ka jawab sources se hi dena chahiye, warna stale mirror galat jawab dega.
+    """
+    return {k: v for k, v in FILE_COLLECTIONS.items() if k != "master"}
+
+
+def _master_cols_for_groups():
+    """Group-building ke liye scan/search karne wale collections.
+
+    Master ho to sirf wahi (deduped union — ek file ek baar, teen collections
+    scan karne ki zaroorat nahi). Na ho to purana fallback: teeno sources.
+    (Globals call-time par padhe jaate hain taaki tests apne fakes patch kar saken.)
+    """
+    mcol = _master_col()
+    if mcol is not None:
+        return [mcol]
+    return [primary, cloud, archive]
+
+
+# ─────────────────────────────────────────────────────────
+# 🌟 MASTER MIRROR ENGINE — insert-only, first copy wins
+# ─────────────────────────────────────────────────────────
+async def _insert_missing_into_master(docs, tag="primary"):
+    """File docs ko Master me mirror karta hai — nayi insert, purani par tag.
+
+    Dedup rule (user requirement): ek baar jo file Master me aa gayi, wo doosre
+    collection se dobara Master me NA aayegi — file fields kabhi overwrite nahi
+    hote (first copy wins). 🏷️ Tag model (user: "collections = tags"): har source
+    collection jahan file index hui, Master doc ke `sources` list me aa jata hai
+    ($addToSet) — re-index doosre collection me = sirf tag add.
+
+    Returns: number of docs newly mirrored (tag updates count nahi hote).
+    """
+    mcol = _master_col()
+    if mcol is None:
+        return 0
+    docs = [d for d in docs if d and d.get("_id") is not None]
+    # 🙈 master_hidden (Master-only delete): flagged copies dobara mirror nahi
+    # hoti — unhide (recycle restore) ya nayi copy index hone tak catalog se gayab.
+    docs = [d for d in docs if not d.get("master_hidden")]
+    if not docs:
+        return 0
+    tag = str(tag or "primary")
+    try:
+        existing = {
+            d["_id"] async for d in mcol.find({"_id": {"$in": [d["_id"] for d in docs]}}, {"_id": 1})
+        }
+        # 🏷️ Jahan file pehle se hai — sirf sources tag add (fields kabhi nahi).
+        if existing:
+            try:
+                await mcol.update_many({"_id": {"$in": list(existing)}}, {"$addToSet": {"sources": tag}})
+            except Exception:
+                logger.warning("Master sources tag write failed", exc_info=True)
+        ops = [InsertOne({**d, "sources": [tag]}) for d in docs if d["_id"] not in existing]
+        if not ops:
+            return 0
+        try:
+            res = await mcol.bulk_write(ops, ordered=False)
+            ins = getattr(res, "inserted_count", None)
+            return len(ops) if ins is None else int(ins)
+        except BulkWriteError as bwe:
+            # Race: kisi aur ne isi file ka mirror insert kar diya — fine, dedup hi hai.
+            return int((bwe.details or {}).get("nInserted") or 0)
+    except Exception:
+        logger.warning("Master mirror write failed (source copies are safe)", exc_info=True)
+        return 0
+
+
+async def prune_master_orphans(ids):
+    """Jin file_ids ka koi source copy na bache, unke Master mirror hata do.
+
+    Invariant: Master me file tab tak hai jab tak uska kam se kam ek source
+    (Primary/Cloud/Archive) copy zinda hai. Delete ke baad mirror stale na rahe,
+    isliye last source copy jaate hi mirror bhi jaata hai. Master khud kabhi
+    Recycle Bin me nahi jaata — restore par mirror dobara ban jaata hai.
+    """
+    mcol = _master_col()
+    if mcol is None or not ids:
+        return 0
+    removed = 0
+    ids = list({i for i in ids if i})
+    for start in range(0, len(ids), 1000):
+        chunk = ids[start:start + 1000]
+        still_live = set()
+        for col in source_file_collections().values():
+            try:
+                async for doc in col.find({"_id": {"$in": chunk}}, {"_id": 1}):
+                    still_live.add(doc["_id"])
+            except Exception:
+                logger.warning("Master orphan check failed (%s)", col.name, exc_info=True)
+                return removed  # shak ho to mirror rehne do — delete safe side
+        gone = [fid for fid in chunk if fid not in still_live]
+        if gone:
+            try:
+                res = await mcol.delete_many({"_id": {"$in": gone}})
+                removed += int(res.deleted_count or 0)
+            except Exception:
+                logger.warning("Master orphan prune failed", exc_info=True)
+    return removed
+
+async def _pull_master_tags(ids, tag):
+    """🏷️ Tag model: ek source copy jaate hi Master ke sources[] se tag hata do.
+
+    Views/copies lookups abhi asli copies se chalte hain (user rule: source
+    filter real copies match kare) — ye tag model ka sachai-metadata hai.
+    """
+    mcol = _master_col()
+    if mcol is None or not ids or not tag:
+        return
+    try:
+        await mcol.update_many({"_id": {"$in": [i for i in ids if i]}}, {"$pull": {"sources": tag}})
+    except Exception:
+        logger.warning("Master sources pull failed", exc_info=True)
+
 
 # ⚡ GLOBAL STATUS EXPENSIVE COUNT CACHE
 _stats_cache = None
@@ -154,16 +290,27 @@ async def db_count_documents():
         at_task = archive.count_documents(thumb_query)
 
         p, c, a, pt, ct, at = await asyncio.gather(p_task, c_task, a_task, pt_task, ct_task, at_task)
-        
+
+        # 🌟 Master = unique files (deduped union) — total se alag dikhata hai kyunki
+        # ek hi file Primary+Cloud dono me ho sakti hai, Master me sirf ek baar.
+        mcol = _master_col()
+        if mcol is not None:
+            m, mt = await asyncio.gather(mcol.estimated_document_count(), mcol.count_documents(thumb_query))
+        else:
+            m, mt = 0, 0
+
         _stats_cache = {
-            "primary": p, "cloud": c, "archive": a, "total": p + c + a,
-            "primary_thumb": pt, "cloud_thumb": ct, "archive_thumb": at, "total_thumb": pt + ct + at
+            "primary": p, "cloud": c, "archive": a, "master": m,
+            "total": p + c + a, "master_total": m,
+            "primary_thumb": pt, "cloud_thumb": ct, "archive_thumb": at,
+            "master_thumb": mt, "total_thumb": pt + ct + at,
         }
         _stats_cache_time = now
         return _stats_cache
     except Exception as e:
         logger.error(f"Count Breakdown error: {e}")
-        return {"primary": 0, "cloud": 0, "archive": 0, "total": 0, "primary_thumb": 0, "cloud_thumb": 0, "archive_thumb": 0, "total_thumb": 0}
+        return {"primary": 0, "cloud": 0, "archive": 0, "master": 0, "total": 0, "master_total": 0,
+                "primary_thumb": 0, "cloud_thumb": 0, "archive_thumb": 0, "master_thumb": 0, "total_thumb": 0}
 
 
 async def get_saved_group_counts():
@@ -408,6 +555,10 @@ async def apply_media_meta_update(col, file_id, media, current_type=None, probed
         {"_id": file_id},
         {"$set": set_payload, "$unset": {"meta.err": ""}},
     )
+    # 🌟 Meta/duration/file_type bhi file ka hissa hai: repair ka fresh/probed
+    # data (ground truth) SARI copies par force apply hota hai.
+    await propagate_file_fields(file_id, set_fields=set_payload,
+                                unset_fields=["meta.err"], skip_collections=[col])
     return meta
 
 
@@ -500,6 +651,12 @@ async def save_file(media, collection_type="primary", probed=None):
         if unset_payload: update_payload["$unset"] = unset_payload
 
         await col.update_one({"_id": file_id}, update_payload, upsert=True)
+        # 🌟 Master mirror: source save ke saath-saath Master me bhi (agar na ho).
+        if collection_type != "master":
+            mirror_doc = {"_id": file_id, **fields, "added_on": time.time()}
+            if caption:
+                mirror_doc["caption"] = caption
+            await _insert_missing_into_master([mirror_doc])
         return "suc"
     except Exception as e:
         logger.error(f"save_file error: {e}")
@@ -551,6 +708,15 @@ async def save_files_batch(medias, collection_type="primary"):
 
     duplicate += len(existing_ids)
     ops = [InsertOne(doc) for fid, doc in candidates.items() if fid not in existing_ids]
+
+    # 🌟 Master mirror — indexing ke waqt har file Master me bhi (deduped):
+    # ye chahe target collection me nayi ho ya wahan duplicate — Master me sirf
+    # tab aayegi jab wahan pehle se na ho ("ek baar aaya, dobara nahi").
+    # Ye source ke result counters (saved/duplicate/errors) ko chhu-ta bhi nahi —
+    # indexing bilkul pehle jaisa hi chalta hai.
+    if collection_type != "master":
+        await _insert_missing_into_master(list(candidates.values()), tag=collection_type)
+
     if not ops:
         return saved, duplicate, errors
 
@@ -571,6 +737,153 @@ async def save_files_batch(medias, collection_type="primary"):
         errors += len(ops)
 
     return saved, duplicate, errors
+
+
+# ─────────────────────────────────────────────────────────
+# 🌟 MASTER SYNC — one-time backfill + gap healer
+# ─────────────────────────────────────────────────────────
+_MASTER_SYNC_STATE = {"running": False}
+
+def is_master_sync_running():
+    return bool(_MASTER_SYNC_STATE.get("running"))
+
+
+async def sync_master_collection(batch_size=500):
+    """Primary/Cloud/Archive ki har file ka Master me mirror banao (jo missing ho).
+
+    Ye wahi index-time mirror rule follow karta hai: ek hi file_id Master me
+    sirf ek baar — pehli copy rehti hai (first copy wins), overwrite nahi.
+    Duplicate source copies (same file Primary me bhi, Cloud me bhi) apne aap
+    ek hi Master entry par converge ho jaati hain. Chunked bulk writes RAM-safe
+    hain, isliye lakhs wale DB par bhi chal jaata hai.
+
+    Returns stats dict: {"scanned", "copied", "existing", "errors"} ya None agar
+    Master collection hi maujood na ho (tests/legacy).
+    """
+    mcol = _master_col()
+    if mcol is None:
+        return None
+    if _MASTER_SYNC_STATE.get("running"):
+        return {"error": "already running"}
+    _MASTER_SYNC_STATE["running"] = True
+    stats = {"scanned": 0, "copied": 0, "existing": 0, "errors": 0}
+    try:
+        for name, col in source_file_collections().items():
+            buf = []
+            try:
+                async for doc in col.find({}).batch_size(batch_size):
+                    stats["scanned"] += 1
+                    buf.append(doc)
+                    if len(buf) >= batch_size:
+                        mirrored = await _insert_missing_into_master(buf, tag=name)
+                        stats["copied"] += mirrored
+                        stats["existing"] += len(buf) - mirrored
+                        buf = []
+                        await asyncio.sleep(0)  # event loop ko saans lene do
+                if buf:
+                    mirrored = await _insert_missing_into_master(buf, tag=name)
+                    stats["copied"] += mirrored
+                    stats["existing"] += len(buf) - mirrored
+            except Exception as e:
+                logger.error(f"Master sync failed while scanning {name}: {e}")
+                stats["errors"] += 1
+        # 🏷️ Purani Master rows jinme sources[] nahi — asli copies se bhar do.
+        try:
+            missing = [d["_id"] async for d in mcol.find({"sources": {"$exists": False}}, {"_id": 1})]
+            for fid in missing:
+                tags = [name for name, col in source_file_collections().items()
+                        if await col.find_one({"_id": fid}, {"_id": 1})]
+                if tags:
+                    await mcol.update_one({"_id": fid}, {"$set": {"sources": tags}})
+        except Exception:
+            logger.warning("Master sources backfill failed", exc_info=True)
+        logger.info(
+            "🌟 Master sync done: scanned=%s copied=%s existing=%s errors=%s",
+            stats["scanned"], stats["copied"], stats["existing"], stats["errors"],
+        )
+        return stats
+    finally:
+        _MASTER_SYNC_STATE["running"] = False
+
+
+async def master_needs_backfill():
+    """True agar Master abhi khali hai par sources me files hain (first migration).
+
+    Startup par ek baar auto-backfill chalane ke liye — normal restarts par
+    (Master bhar chuka ho) ye False deta hai, koi scan nahi hota.
+    """
+    mcol = _master_col()
+    if mcol is None:
+        return False
+    try:
+        if await mcol.estimated_document_count():
+            # 🏷️ Legacy rows (sources[] se pehle deploy): ek baar tag backfill chahiye.
+            return bool(await mcol.count_documents({"sources": {"$exists": False}}, limit=1))
+        counts = await asyncio.gather(
+            *(col.estimated_document_count() for col in source_file_collections().values())
+        )
+        return any(counts)
+    except Exception:
+        return False
+
+
+async def propagate_file_fields(file_id, set_fields=None, unset_fields=None,
+                                guard=None, skip_collections=()):
+    """Ek file ke changed fields uski SARI copies (Primary/Cloud/Archive/Master) par.
+
+    Ek file ka thumbnail/caption/meta jahan bhi index ho — sab jagah SAME rehna
+    chahiye, isliye ek copy par hua badlav har collection ki copy me apply hota hai.
+
+    • `guard`: optional extra filter jo HAR copy par lagta hai — jaise auto-fill
+      admin ke permanent thumb ko kabhi overwrite na kare.
+    • `skip_collections`: copies jo caller ne khud update ki hain (collection key,
+      collection name ya collection object — sab chalte hain).
+    • Ek copy fail ho to sirf warning — main write kabhi block nahi hota.
+    """
+    upd = {}
+    clean_set = {k: v for k, v in (set_fields or {}).items()}
+    if clean_set:
+        upd["$set"] = clean_set
+    if unset_fields:
+        upd["$unset"] = {k: "" for k in unset_fields}
+    if not upd:
+        return
+    skip_items = tuple(skip_collections)
+    skip = {str(name).lower() for name in skip_items}
+    for cname, col in FILE_COLLECTIONS.items():
+        if (cname in skip or str(col.name).lower() in skip
+                or any(item is col for item in skip_items)):
+            continue
+        flt = {"_id": file_id}
+        if guard:
+            flt.update(guard)
+        try:
+            await col.update_one(flt, upd)
+        except Exception:
+            logger.warning("File field propagate failed (%s)", cname, exc_info=True)
+
+
+async def propagate_file_edit(file_id, *, name=None, caption=None,
+                              quality=None, clear_quality=False):
+    """Ek file ki rename/caption/quality edit ko uski SARI copies par le jao.
+
+    Web editor se naam badalne par Master mirror (aur doosre source copies) stale
+    reh jaate the — Master-based search purana naam dikhata tha. Ab har copy par
+    same fields update hote hain. Ye helper idempotent hai: jis copy ko caller
+    ne khud update kiya tha, uspar dobara same $set lagana harmless hai.
+    """
+    set_fields = {}
+    if name is not None:
+        set_fields["file_name"] = name
+    if caption is not None:
+        set_fields["caption"] = caption
+    if quality:
+        set_fields["quality_override"] = quality
+    await propagate_file_fields(
+        file_id,
+        set_fields=set_fields or None,
+        unset_fields=["quality_override"] if clear_quality else None,
+    )
 
 # ─────────────────────────────────────────────────────────
 # 🔍 REGEX BUILDER WITH SHORT-QUERY SHIELD
@@ -734,6 +1047,10 @@ async def get_count(col, flt, bypass):
 # 🌐 PUBLIC SEARCH API (NEW UPGRADE: CROSS-COLLECTION MERGE)
 # ─────────────────────────────────────────────────────────
 async def get_search_results(query, max_results, offset=0, lang=None, collection_type="primary", bypass_count=False, cached_counts=None, counts_out=None, exclude_grouped=False, grouped_only=False):
+    if collection_type == "all" and _master_col() is not None:
+        # 🌟 All = Master catalog (user rename): deduped — ek file ek baar.
+        # Master na ho (tests/legacy) to purana 3-source merge fallback chalta hai.
+        collection_type = "master"
     if not query: return [], "", 0, collection_type
     raw_query  = str(query).strip()
     regex      = _build_regex(raw_query)
@@ -832,7 +1149,7 @@ async def get_search_results(query, max_results, offset=0, lang=None, collection
         col = COLLECTIONS.get(collection_type, primary)
         results, total = await _search(col, raw_query, regex, offset, max_results, lang, bypass_count=bypass_count,
                                        exclude_grouped=exclude_grouped, grouped_only=grouped_only)
-        actual_src = collection_type.capitalize()
+        actual_src = "All" if collection_type == "master" else collection_type.capitalize()
         if not results: total = 0
         # ✅ FIX: single-collection टैब (primary/cloud/archive) के लिए भी counts_out भरो
         if counts_out is not None:
@@ -897,6 +1214,9 @@ def _spell_fragments(words):
 
 
 async def get_db_spell_suggestions(query, limit=5, collection_type="all"):
+    if collection_type == "all" and _master_col() is not None:
+        # 🌟 All = Master catalog (user rename) — spell bhi deduped catalog se.
+        collection_type = "master"
     # Bound expensive fuzzy scans per bot instance. Under load, fail closed
     # rather than accumulating an unbounded queue of pending searches.
     loop = asyncio.get_running_loop()
@@ -994,6 +1314,9 @@ async def _find_db_spell_suggestions(query, limit, collection_type):
 # — सबसे नई अपलोड की गई फाइलें, ताकि पेज खाली ना लगे)
 # ─────────────────────────────────────────────────────────
 async def get_recent_files(max_results, offset=0, collection_type="all"):
+    if collection_type == "all" and _master_col() is not None:
+        # 🌟 All = Master catalog (user rename) — deduped recent list.
+        collection_type = "master"
     proj = {**FILE_PROJECTION, "added_on": 1}
 
     if collection_type == "all":
@@ -1104,8 +1427,12 @@ async def _move_to_recycle(source_col, docs, deleted_by=None, group_snapshot=Non
 
 
 async def _recycle_and_delete(source_col, col, flt, *, backup=False,
-                              deleted_by=None, batch_size=200):
-    """Stream matching docs into the RecycleBin, then delete them by exact ID."""
+                              deleted_by=None, batch_size=200, collect_ids=None):
+    """Stream matching docs into the RecycleBin, then delete them by exact ID.
+
+    `collect_ids` (optional list) me actually-deleted file_ids collect hote hain
+    — caller inhe Master orphan-prune ke liye use karta hai.
+    """
     deleted = 0
     batch = []
 
@@ -1117,6 +1444,9 @@ async def _recycle_and_delete(source_col, col, flt, *, backup=False,
         if ids:
             res = await col.delete_many({"_id": {"$in": ids}})
             deleted += res.deleted_count
+            await _pull_master_tags(ids, source_col)
+            if collect_ids is not None:
+                collect_ids.extend(ids)
         batch = []
 
     async for doc in col.find(flt):
@@ -1132,8 +1462,17 @@ async def _recycle_and_delete(source_col, col, flt, *, backup=False,
 async def delete_files(query, collection_type="all", deleted_by=None):
     deleted = 0
     try:
-        cols = [(name, col) for name, col in FILE_COLLECTIONS.items()
+        # Master-only delete = hide (user rule): file catalog (search/groups) se
+        # gayab, par Primary/Cloud/Archive ki copies mehfooz. Undo: Recycle Bin.
+        if collection_type == "master":
+            return await hide_matching_files(query, deleted_by=deleted_by)
+
+        # Master kabhi Recycle Bin me nahi jaata (derived mirror hai): recycle
+        # sirf source copies ka hota hai, Master mirror neeche prune ho jaata hai.
+        cols = [(name, col) for name, col in source_file_collections().items()
                 if collection_type == "all" or name == collection_type]
+
+        collected = []
 
         if query == "*":
             # /delete_all is also recoverable now. Telegram backup is skipped
@@ -1141,7 +1480,9 @@ async def delete_files(query, collection_type="all", deleted_by=None):
             # stall the bot); the full database documents still go to the bin.
             for name, col in cols:
                 deleted += await _recycle_and_delete(name, col, {}, backup=False,
-                                                     deleted_by=deleted_by)
+                                                     deleted_by=deleted_by,
+                                                     collect_ids=collected)
+            await prune_master_orphans(collected)
             return deleted
 
         regex = _build_regex(str(query))
@@ -1152,11 +1493,74 @@ async def delete_files(query, collection_type="all", deleted_by=None):
         for name, col in cols:
             # Keep the existing DELETE_CHANNEL media backup for targeted deletes.
             deleted += await _recycle_and_delete(name, col, flt, backup=True,
-                                                 deleted_by=deleted_by)
+                                                 deleted_by=deleted_by,
+                                                 collect_ids=collected)
+        # Jin files ka koi source copy na bache, unke Master mirrors bhi hata do.
+        await prune_master_orphans(collected)
         return deleted
     except Exception as e:
         logger.error(f"delete_files error: {e}")
         return deleted
+
+
+async def hide_from_master(file_id, deleted_by=None):
+    """Sirf Master catalog se hatao (hide); source copies mehfooz rehti hain.
+
+    User rule: "delete sirf Master se" = file search/groups se gayab, par
+    Primary/Cloud/Archive me har copy safe. Sync/backfill dobara mirror na
+    laaye isliye har source copy par `master_hidden` flag lagta hai.
+    Undo: Recycle Bin (source_col "master") se restore par flag hat-ta hai
+    aur mirror wapas aata hai.
+    """
+    try:
+        mcol = _master_col()
+        master_doc = await mcol.find_one({"_id": file_id}) if mcol is not None else None
+        source_doc = None
+        if master_doc is None:
+            for col in source_file_collections().values():
+                source_doc = await col.find_one({"_id": file_id})
+                if source_doc:
+                    break
+        original = master_doc or source_doc
+        if not original:
+            return False
+        group_snapshot = await groups.find_one({"members": file_id})
+        # Flag har source copy par: re-mirror rokne ke liye.
+        await propagate_file_fields(file_id, set_fields={"master_hidden": True},
+                                    skip_collections=["master"])
+        # Undo ke liye Recycle Bin entry (Master ki ek hi entry rehti hai).
+        await _move_to_recycle("master", [original], deleted_by,
+                               group_snapshot=group_snapshot)
+        if mcol is not None and master_doc is not None:
+            await mcol.delete_one({"_id": file_id})
+        return True
+    except Exception as e:
+        logger.error(f"hide_from_master error: {e}")
+        return False
+
+
+async def hide_matching_files(query, deleted_by=None):
+    """Bulk Master-only delete (hide): name/`*` se match karke har file hide karo."""
+    ids = []
+    try:
+        if query == "*":
+            flt = {}
+        else:
+            regex = _build_regex(str(query))
+            if not regex:
+                return 0
+            flt = {"file_name": regex}
+        for col in source_file_collections().values():
+            async for doc in col.find(flt, {"_id": 1}):
+                ids.append(doc["_id"])
+    except Exception as e:
+        logger.error(f"hide_matching_files lookup error: {e}")
+        return 0
+    hidden = 0
+    for fid in dict.fromkeys(ids):
+        if await hide_from_master(fid, deleted_by=deleted_by):
+            hidden += 1
+    return hidden
 
 
 async def delete_single_file(file_id, collection_type="primary", deleted_by=None):
@@ -1164,8 +1568,26 @@ async def delete_single_file(file_id, collection_type="primary", deleted_by=None
 
     The web /api/delete endpoint calls this. Non-file collections keep their
     previous hard-delete behaviour because Actor documents are not media files.
+
+    🌟 Master semantics: Master se delete = file hi delete (har source copy
+    Recycle Bin me, mirror drop). Source se delete = sirf wo copy; Master mirror
+    tab tak rehta hai jab tak koi aur source copy zinda ho.
     """
     try:
+        if collection_type == "master":
+            # Master is the canonical deduped view of the file itself: recycle
+            # every live source copy (each keeps its own restore entry) and drop
+            # the derived mirror. Restore re-creates the mirror automatically.
+            deleted_any = False
+            for name in list(source_file_collections()):
+                if await delete_single_file(file_id, name, deleted_by=deleted_by):
+                    deleted_any = True
+            mcol = _master_col()
+            if mcol is not None:
+                res = await mcol.delete_one({"_id": file_id})
+                deleted_any = deleted_any or bool(res.deleted_count)
+            return deleted_any
+
         col = COLLECTIONS.get(collection_type)
         if col is None:
             return False
@@ -1182,6 +1604,10 @@ async def delete_single_file(file_id, collection_type="primary", deleted_by=None
             if not ids:
                 return False
         res = await col.delete_one({"_id": file_id})
+        if res.deleted_count and collection_type in source_file_collections():
+            # 🏷️ Tag hatao, phir last source copy gayi to stale mirror bhi hata do.
+            await _pull_master_tags([file_id], collection_type)
+            await prune_master_orphans([file_id])
         return bool(res.deleted_count)
     except Exception as e:
         logger.error(f"delete_single_file error: {e}")
@@ -1243,10 +1669,11 @@ async def _restore_group_membership(snapshot, original, fid):
 
     # Only rebuild with members that are still live somewhere. A group with
     # fewer than two live files would not be a useful group.
+    # (Master mirror ko "live" nahi maante — liveness ka jawab sources dete hain.)
     live = {str(fid)}
     for member in snapshot.get("members") or []:
         mid = str(member)
-        for col in FILE_COLLECTIONS.values():
+        for col in source_file_collections().values():
             if await col.find_one({"_id": member}, {"_id": 1}):
                 live.add(mid)
                 break
@@ -1280,11 +1707,14 @@ async def _restore_group_membership(snapshot, original, fid):
         return
 
     # The survivor may have had its sparse group_id cleared during cleanup.
+    # Har copy (sources + Master mirror) par mark lagao taaki group filters
+    # kisi bhi collection se search ho, sab jagah consistent rahe.
     for member in live:
         for col in FILE_COLLECTIONS.values():
-            if await col.find_one({"_id": member}, {"_id": 1}):
+            try:
                 await col.update_one({"_id": member}, {"$set": {"group_id": gid}})
-                break
+            except Exception:
+                logger.warning("Restore group mark failed (%s)", col.name, exc_info=True)
 
 
 async def get_recycle_original(recycle_id):
@@ -1316,12 +1746,27 @@ async def restore_recycle_file(recycle_id):
         fid = original.get("_id")
         if fid is None:
             return {"ok": False, "error": "The stored file record is incomplete."}
+        # 🌟 Master-only delete (hide) ka undo: sources zinda hain — sirf unhide
+        # karo, mirror wapas lao, group wapas jodo.
+        if source_col == "master":
+            await propagate_file_fields(fid, unset_fields=["master_hidden"],
+                                        skip_collections=["master"])
+            restored = dict(original)
+            restored.pop("master_hidden", None)
+            await _insert_missing_into_master([restored])
+            await recycle_bin.delete_one({"_id": rid})
+            try:
+                await _restore_group_membership(item.get("group_snapshot"), original, fid)
+            except Exception as e:
+                logger.warning(f"Recycle restore group update failed: {e}")
+            return {"ok": True, "collection": "master"}
         if source_col not in FILE_COLLECTIONS:
             return {"ok": False, "error": "The original collection is no longer valid."}
 
         # A second copy may still be live in another collection. In that case
         # the file is already searchable; just clear the stale bin entry.
-        for name, col in FILE_COLLECTIONS.items():
+        # (Master mirror ko "live copy" nahi maante — wo sirf derived mirror hai.)
+        for name, col in source_file_collections().items():
             if await col.find_one({"_id": fid}, {"_id": 1}):
                 await recycle_bin.delete_one({"_id": rid})
                 return {"ok": True, "already": True, "collection": name}
@@ -1335,6 +1780,9 @@ async def restore_recycle_file(recycle_id):
             return {"ok": True, "already": True, "collection": source_col}
 
         await recycle_bin.delete_one({"_id": rid})
+
+        # 🌟 Restore = mirror bhi wapas: Master me agar ye file nahi hai to ab aa jayegi.
+        await _insert_missing_into_master([restored])
 
         # Re-join a surviving group, or rebuild one that was dissolved when a
         # two-member group lost this file. A failed group repair never rolls
@@ -1369,6 +1817,14 @@ async def get_file_details(file_id):
             doc = await col.find_one({"_id": file_id}, FILE_PROJECTION)
             if doc:
                 doc["file_id"] = doc["_id"]  
+                return doc
+        # 🌟 Safety net: Master mirror (source copies already checked above —
+        # normal me Master me file tab tak hai jab tak source copy zinda hai).
+        mcol = _master_col()
+        if mcol is not None:
+            doc = await mcol.find_one({"_id": file_id}, FILE_PROJECTION)
+            if doc:
+                doc["file_id"] = doc["_id"]
                 return doc
         return None
     except Exception as e:
@@ -1441,11 +1897,17 @@ async def get_group_for_file(file_id, group_id=None):
 
 
 async def get_files_by_ids(ids):
-    """Quality-group ki files: primary + cloud + archive teeno me se _id se, source_col tag ke saath.
-    (Group ki file chahe kisi bhi collection me ho, search me match ho ya na ho.)"""
+    """Quality-group ki files: Master se pehle (1 lookup), phir sources se fallback.
+
+    🌟 Group Master ke files se bante hain, isliye members aksar Master me milte
+    hi hain — pehle wahi dekho (fast), jo na mile unke liye Primary/Cloud/Archive
+    (legacy groups/backfill se pehle wale docs). source_col tag ke saath.
+    """
     remaining = {i for i in ids if i}
     out = []
-    for col in (primary, cloud, archive):
+    mcol = _master_col()
+    cols = ([mcol] if mcol is not None else []) + [primary, cloud, archive]
+    for col in cols:
         if not remaining:
             break
         try:
@@ -1457,6 +1919,23 @@ async def get_files_by_ids(ids):
         for d in docs:
             remaining.discard(d["_id"])
         out.extend(docs)
+    if out:
+        # 🌟 Copies: file kis-kis collection me hai — Source filter ko tag se
+        # nahi, asli maujudgi se match karna chahiye (Master mirror hone par
+        # har row "master" tag hoti thi, isliye Primary/Cloud/Archive filter
+        # kuch nahi dikhata tha). Cheap _id-only lookups, per call.
+        presence = {}
+        wanted = [d["_id"] for d in out]
+        for name, col in source_file_collections().items():
+            try:
+                async for hit in col.find({"_id": {"$in": wanted}}, {"_id": 1}):
+                    presence.setdefault(hit["_id"], set()).add(name)
+            except Exception:
+                logger.warning("file copies lookup failed (%s)", name, exc_info=True)
+        for d in out:
+            copies = set(presence.get(d["_id"], ()))
+            copies.add(d.get("source_col") or "primary")
+            d["copies"] = sorted(copies)
     return out
 
 # MongoDB's default English text index omits these words. Do not pick one as
@@ -1501,7 +1980,9 @@ async def find_phrase_files(phrase, limit=100):
             logger.warning(f"find_phrase_files error ({col.name}): {exc}")
             return None
 
-    results = await asyncio.gather(one(primary), one(cloud), one(archive))
+    results = await asyncio.gather(*(
+        one(col) for col in (_master_cols_for_groups())
+    ))
     if any(part is None for part in results):
         raise RuntimeError("Could not search all file collections for group siblings")
     return [doc for part in results for doc in part]

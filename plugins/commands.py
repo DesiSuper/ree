@@ -15,6 +15,7 @@ from database.ia_filterdb import (
     db_count_documents, get_file_details, delete_files,
     get_directory_counts, get_post_category_counts,
     get_group_for_file, get_files_by_ids, get_groups_by_ids,
+    sync_master_collection, is_master_sync_running,
 )
 from database.users_chats_db import db
 
@@ -90,6 +91,14 @@ async def load_send_all_setting():
     logger.info("📦 Send All group buttons: %s", "ON" if temp.SEND_ALL_ENABLED else "OFF")
 
 
+async def load_search_mode():
+    """Load the global search-source mode (default: master)."""
+    temp.SEARCH_MODE = await db.get_search_mode()
+    if temp.SEARCH_MODE == "all":  # purana mode: ab "All" ka matlab hi Master catalog hai
+        temp.SEARCH_MODE = "master"
+    logger.info("🔎 Search mode: %s", temp.SEARCH_MODE.upper())
+
+
 def _group_member_order(group):
     """Members in episode order for series groups, saved order otherwise."""
     members = list(dict.fromkeys(str(x) for x in (group.get("members") or [])))
@@ -161,21 +170,23 @@ async def build_stats_texts():
 
     uptime = get_readable_time(time_now() - temp.START_TIME)
 
-    # STATUS_TXT → 21 placeholders
+    # STATUS_TXT → 23 placeholders
     admin_text = script.STATUS_TXT.format(
         users, chats, premium,
         f.get('total', 0),
         f.get('primary', 0), f.get('primary_thumb', 0),
         f.get('cloud', 0), f.get('cloud_thumb', 0),
         f.get('archive', 0), f.get('archive_thumb', 0),
+        f.get('master', 0), f.get('master_thumb', 0),
         dir_total, dir_actors, dir_apps, dir_web,
         post_total, post_movies, post_webseries, post_appvid, post_porn,
         f.get('total_thumb', 0), uptime
     )
 
-    # USER_STATUS_TXT → 10 placeholders
+    # USER_STATUS_TXT → 11 placeholders
     user_text = script.USER_STATUS_TXT.format(
         f.get('total', 0), f.get('primary', 0), f.get('cloud', 0), f.get('archive', 0),
+        f.get('master', 0),
         dir_total, dir_actors, dir_apps, dir_web, post_total, uptime
     )
     return admin_text, user_text
@@ -307,6 +318,120 @@ async def send_all_toggle(client, message):
     await message.reply(
         f"✅ Send All buttons are now <b>{'ON' if enabled else 'OFF'}</b>."
     )
+
+
+# ─────────────────────────────────────────────
+# 🔍 SEARCH MODE SWITCH — /mode (BOT ADMIN)
+# डिफ़ॉल्ट मोड MASTER (deduped union): हर फाइल एक ही बार, तेज़ सर्च, कोई
+# duplicate result नहीं। एडमिन चाहे तो किसी एक collection (या all) पर
+# सर्च मोड स्विच कर सकता है — यह मोड पूरे बॉट (PM + groups) पर लागू होता है।
+# ─────────────────────────────────────────────
+SEARCH_MODE_LABELS = {
+    "master": "🌟 All",
+    "primary": "🟢 Primary",
+    "cloud": "🔵 Cloud",
+    "archive": "🟠 Archive",
+}
+
+
+def _search_mode_text(current):
+    return (
+        "🔍 <b>Search Mode</b>\n\n"
+        f"Current: <b>{SEARCH_MODE_LABELS.get(current, current.upper())}</b>\n\n"
+        "• <b>🌟 All</b> — default; Primary + Cloud + Archive का deduped union "
+        "(हर फाइल एक ही बार — fastest, no duplicates)\n"
+        "• <b>Primary / Cloud / Archive</b> — सिर्फ़ उसी collection में सर्च\n"
+        "यह मोड पूरे बॉट (PM + groups) पर लागू होता है।"
+    )
+
+
+def _search_mode_markup(current):
+    def label(mode):
+        return ("✅ " if mode == current else "") + SEARCH_MODE_LABELS[mode]
+
+    return ui_keyboard([
+        [
+            ui_button(label("master"), callback_data="mode#master"),
+            ui_button(label("primary"), callback_data="mode#primary"),
+        ],
+        [
+            ui_button(label("cloud"), callback_data="mode#cloud"),
+            ui_button(label("archive"), callback_data="mode#archive"),
+        ],
+        [
+            ui_button("❌ Close", callback_data="close_data"),
+        ],
+    ])
+
+
+@Client.on_message(filters.command("mode") & filters.user(ADMINS))
+async def search_mode_cmd(client, message):
+    await message.reply(_search_mode_text(temp.SEARCH_MODE),
+                        reply_markup=_search_mode_markup(temp.SEARCH_MODE))
+
+
+@Client.on_callback_query(filters.regex(r"^mode#"))
+async def search_mode_cb(client, query):
+    if not query.from_user or query.from_user.id not in ADMINS:
+        return await query.answer("❌ Admin access required.", show_alert=True)
+    mode = query.data.split("#", 1)[1].strip().lower()
+    if mode not in SEARCH_MODE_LABELS:
+        return await query.answer("❌ Invalid search mode.", show_alert=True)
+    temp.SEARCH_MODE = mode
+    try:
+        await db.set_search_mode(mode)
+    except Exception as e:
+        logger.error("Could not persist search mode: %s", e)
+        return await query.answer(
+            f"⚠️ Mode is {mode.upper()} for this run, but saving to DB failed.",
+            show_alert=True,
+        )
+    await query.answer(f"✅ Search mode: {mode.upper()}")
+    try:
+        await query.message.edit_text(_search_mode_text(mode),
+                                      reply_markup=_search_mode_markup(mode))
+    except Exception:
+        logger.debug("Could not refresh search-mode panel", exc_info=True)
+
+
+# ─────────────────────────────────────────────
+# 🌟 MASTER SYNC — /sync_master (BOT ADMIN)
+# पुरानी files जो Master में अभी नहीं हैं, वहाँ mirror करता है (एक बार का
+# backfill + हमेशा के लिए gap-healer). Index-time mirror अपने आप चलता रहता है।
+# ─────────────────────────────────────────────
+@Client.on_message(filters.command("sync_master") & filters.user(ADMINS))
+async def sync_master_cmd(client, message):
+    if is_master_sync_running():
+        return await message.reply("⏳ All catalog sync पहले से चल रहा है — खत्म होने दें।")
+    msg = await message.reply(
+        "🔄 <b>All catalog sync started...</b>\n"
+        "Primary / Cloud / Archive → All catalog (sirf missing copies)."
+    )
+
+    async def _run():
+        try:
+            stats = await sync_master_collection()
+            if stats is None:
+                text = "❌ All catalog is not available on this deployment."
+            elif stats.get("error"):
+                text = f"⚠️ All catalog sync {stats['error']}."
+            else:
+                text = (
+                    "✅ <b>All catalog sync complete</b>\n\n"
+                    f"🔎 Scanned: <code>{stats['scanned']}</code>\n"
+                    f"🌟 Newly mirrored: <code>{stats['copied']}</code>\n"
+                    f"♻️ Already in All catalog: <code>{stats['existing']}</code>\n"
+                    f"❗ Errors: <code>{stats['errors']}</code>"
+                )
+            await msg.edit(text)
+        except Exception as e:
+            logger.exception("All catalog sync task failed")
+            try:
+                await msg.edit(f"❌ All catalog sync failed: <code>{e}</code>")
+            except Exception:
+                pass
+
+    asyncio.create_task(_run())
 
 
 # ─────────────────────────────────────────────
@@ -443,33 +568,49 @@ async def stats(_, message):
 @Client.on_message(filters.command("delete") & filters.user(ADMINS))
 async def delete_file_cmd(client, message):
     if len(message.command) < 3:
-        return await message.reply("Usage: `/delete primary Avengers.mkv`")
+        return await message.reply(
+            "Usage: `/delete primary Avengers.mkv`\n"
+            "Storage: `primary`/`cloud`/`archive` (sirf us copy se), "
+            "`master` (sirf catalog se hide — copies safe), ya `all` (sab jagah se).")
     storage = message.command[1].lower()
-    if storage not in ["primary", "cloud", "archive"]:
-        return await message.reply("❌ Invalid Storage! Use: primary, cloud, archive")
+    if storage not in ["primary", "cloud", "archive", "master", "all"]:
+        return await message.reply("❌ Invalid Storage! Use: primary, cloud, archive, master, all")
 
-    msg = await message.reply("♻️ Moving matching files to Recycle Bin...")
+    msg = await message.reply("🙈 All catalog se hata rahe hain (copies safe rahengi)..."
+                              if storage == "master" else "♻️ Moving matching files to Recycle Bin...")
     count = await delete_files(" ".join(message.command[2:]), storage,
                                deleted_by=message.from_user.id)
     _clear_web_search_cache()
-    await msg.edit(
-        f"♻️ Moved `{count}` files to Recycle Bin from `{storage}`."
-        if count else "❌ No files found match."
-    )
+    if storage == "master":
+        await msg.edit(
+            f"📚 `{count}` files All catalog se hata di gayi (Primary/Cloud/Archive me safe). "
+            "Undo: Web → Recycle Bin → Restore."
+            if count else "❌ No files found match."
+        )
+    else:
+        await msg.edit(
+            f"♻️ Moved `{count}` files to Recycle Bin from `{storage}`."
+            if count else "❌ No files found match."
+        )
 
 
 @Client.on_message(filters.command("delete_all") & filters.user(ADMINS))
 async def delete_all_cmd(client, message):
     if len(message.command) < 2:
-        return await message.reply("Usage: `/delete_all primary`")
+        return await message.reply("Usage: `/delete_all primary` (ya `master`/`all`)")
     storage = message.command[1].lower()
-    if storage not in ["primary", "cloud", "archive", "all"]:
+    if storage not in ["primary", "cloud", "archive", "master", "all"]:
         return await message.reply("❌ Invalid Collection Target!")
 
+    is_hide = storage == "master"
     await message.reply(
-        f"⚠️ <b>DANGER ZONE WARNING!</b>\n\nYou are moving ALL documents from `{storage}` to the Recycle Bin.\nThey can be restored from Web → Recycle Bin.\nAre you absolutely sure?",
+        ("⚠️ <b>DANGER ZONE WARNING!</b>\n\nYou are hiding ALL documents from `master` "
+         "(catalog) — Primary/Cloud/Archive copies stay safe.\nUndo: Web → Recycle Bin.\nAre you absolutely sure?")
+        if is_hide else
+        (f"⚠️ <b>DANGER ZONE WARNING!</b>\n\nYou are moving ALL documents from `{storage}` to the Recycle Bin.\nThey can be restored from Web → Recycle Bin.\nAre you absolutely sure?"),
         reply_markup=ui_keyboard([[
-            ui_button("♻️ MOVE ALL TO RECYCLE BIN", callback_data=f"confirm_del#{storage}",
+            ui_button("🙈 HIDE ALL FROM MASTER" if is_hide else "♻️ MOVE ALL TO RECYCLE BIN",
+                      callback_data=f"confirm_del#{storage}",
                       style=enums.ButtonStyle.DANGER),
             ui_button("❌ ABORT", callback_data=f"close_{message.from_user.id}")
         ]])
@@ -622,13 +763,21 @@ async def confirm_del(client, query):
     await query.answer()
 
     storage = query.data.split("#")[1]
-    await query.message.edit("♻️ Moving collection blocks to Recycle Bin... Please stand by.")
+    await query.message.edit("🙈 All catalog se hata rahe hain... Please stand by."
+                             if storage == "master"
+                             else "♻️ Moving collection blocks to Recycle Bin... Please stand by.")
     count = await delete_files("*", storage, deleted_by=query.from_user.id)
     _clear_web_search_cache()
-    await query.message.edit(
-        f"♻️ Moved `{count}` files to Recycle Bin from `{storage}`. "
-        "Restore them from Web → Recycle Bin."
-    )
+    if storage == "master":
+        await query.message.edit(
+            f"📚 `{count}` files All catalog se hata di gayi (copies safe). "
+            "Undo: Web → Recycle Bin → Restore."
+        )
+    else:
+        await query.message.edit(
+            f"♻️ Moved `{count}` files to Recycle Bin from `{storage}`. "
+            "Restore them from Web → Recycle Bin."
+        )
 
 
 @Client.on_callback_query(filters.regex(r"^stream#"))

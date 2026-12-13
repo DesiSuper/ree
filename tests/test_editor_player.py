@@ -46,6 +46,7 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
         patches = [
             patch.object(db, "primary", self.cols["primary"]), patch.object(db, "cloud", self.cols["cloud"]),
             patch.object(db, "archive", self.cols["archive"]), patch.object(db, "groups", self.groups),
+            patch.object(db, "FILE_COLLECTIONS", dict(self.cols)),
             patch.object(db, "actors", self.actors), patch.object(api, "groups", self.groups),
             patch.object(api, "FILE_COLLECTIONS", self.cols),
             patch.object(api, "COLLECTIONS", {**self.cols, "actors": self.actors}),
@@ -127,6 +128,81 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
             file_doc['source_col'] = 'primary'
             self.assertIn('v=' + data['thumb_revision'], api._build_results_list([file_doc], 'tg')[0]['tg_thumb'])
         self.assertNotEqual(revisions[0], revisions[1])
+
+    async def test_upload_thumb_syncs_every_collection_copy_and_any_group_cover(self):
+        # File ki ek hi poster sab jagah SAME: upload ek copy par ho, apply SARI
+        # copies (yahan Master samet) par ho — aur group cover revision bhi
+        # tab bhi bump ho jab thumb_col upload wali collection na ho.
+        store_cols = dict(self.cols)
+        master = self.mongo["editor_test"]["Master"]
+        store_cols["master"] = master
+        for col in store_cols.values():
+            await col.insert_one({'_id': 'f1', 'file_name': 'Film'})
+        await self.groups.insert_one({'_id': '5', 'members': ['f1'], 'thumb_fid': 'f1', 'thumb_col': 'master'})
+        fd = FormData()
+        fd.add_field('file_id', 'f1')
+        fd.add_field('collection', 'primary')
+        fd.add_field('image', b'jpeg', filename='poster.jpg', content_type='image/jpeg')
+        with patch.object(api, 'FILE_COLLECTIONS', store_cols), \
+                patch.object(db, 'FILE_COLLECTIONS', store_cols):
+            response = await self.client.post('/api/upload_thumb', data=fd)
+        self.assertEqual(response.status, 200)
+        revision = (await response.json())['thumb_revision']
+        for key, col in store_cols.items():
+            doc = await col.find_one({'_id': 'f1'})
+            self.assertEqual(doc.get('thumb_url'), 'TG_ID:same-photo', key)
+            self.assertEqual(doc.get('thumb_revision'), revision, key)
+            self.assertIs(doc.get('is_thumb_permanent'), True, key)
+            self.assertEqual(doc.get('thumb_source'), 'web', key)
+        group = await self.groups.find_one({'_id': '5'})
+        self.assertEqual(group['thumb_revision'], revision)
+
+    async def test_api_delete_scope_pickers_master_hide_and_all(self):
+        store_cols = dict(self.cols)
+        master = self.mongo["editor_test"]["Master"]
+        store_cols["master"] = master
+        recycle = self.mongo["editor_test"]["RecycleBin"]
+        for fid in ("f1", "f2", "f3"):
+            for col in store_cols.values():
+                await col.insert_one({'_id': fid, 'file_name': 'Film ' + fid})
+        await self.groups.insert_one({'_id': '5', 'members': ['f1'], 'thumb_fid': 'f1', 'thumb_col': 'primary'})
+        with patch.object(api, 'FILE_COLLECTIONS', store_cols), \
+                patch.object(db, 'FILE_COLLECTIONS', store_cols), \
+                patch.object(db, 'COLLECTIONS', {**store_cols, 'actors': self.actors}), \
+                patch.object(db, 'recycle_bin', recycle):
+            # scope=master → hide: Master gayab, sources safe, group se bhi gayab.
+            r = await self.client.post('/api/delete', json={'file_id': 'f1', 'scope': 'master'})
+            self.assertEqual(r.status, 200)
+            self.assertTrue((await r.json())['success'])
+            self.assertIsNone(await master.find_one({'_id': 'f1'}))
+            for key in ('primary', 'cloud', 'archive'):
+                doc = await store_cols[key].find_one({'_id': 'f1'})
+                self.assertIsNotNone(doc, key)
+                self.assertIs(doc.get('master_hidden'), True, key)
+            self.assertIsNotNone(await recycle.find_one({'source_col': 'master', 'file_id': 'f1'}))
+            group = await self.groups.find_one({'_id': '5'})
+            self.assertTrue(group is None or 'f1' not in (group.get('members') or []))
+
+            # scope=all → cascade: sab copies Recycle Bin me, Master mirror drop.
+            r = await self.client.post('/api/delete', json={'file_id': 'f2', 'scope': 'all'})
+            self.assertEqual(r.status, 200)
+            self.assertTrue((await r.json())['success'])
+            for key, col in store_cols.items():
+                self.assertIsNone(await col.find_one({'_id': 'f2'}), key)
+            self.assertEqual(await recycle.count_documents({'file_id': 'f2'}), 3)
+
+            # scope=primary → sirf wahi copy gayi; cloud + master salamat.
+            r = await self.client.post('/api/delete', json={'file_id': 'f3', 'scope': 'primary'})
+            self.assertEqual(r.status, 200)
+            self.assertTrue((await r.json())['success'])
+            self.assertIsNone(await store_cols['primary'].find_one({'_id': 'f3'}))
+            self.assertIsNotNone(await store_cols['cloud'].find_one({'_id': 'f3'}))
+            self.assertIsNotNone(await master.find_one({'_id': 'f3'}))
+            self.assertIsNone(await master.find_one({'_id': 'f3', 'master_hidden': True}))
+
+            # file_copies endpoint dialog ko sahi jagah batata hai.
+            r = await self.client.get('/api/file_copies?file_id=f3')
+            self.assertEqual(sorted((await r.json())['copies']), ['archive', 'cloud', 'master'])
 
     async def test_thumbnail_partial_failure_is_reported_and_cache_invalidated(self):
         await self.cols['primary'].insert_one({'_id': 'f1', 'file_name': 'Film', 'thumb_url': 'TG_ID:old'})

@@ -230,6 +230,25 @@ CSS = """
 .primary .source-dot{background:#22c55e;box-shadow:0 0 4px #22c55e}
 .cloud .source-dot{background:#60a5fa;box-shadow:0 0 4px #60a5fa}
 .archive .source-dot{background:#fb923c;box-shadow:0 0 4px #fb923c}
+.source-pill.master{background:#3b0764;color:#d8b4fe;border:1px solid #a855f7}
+.master .source-dot{background:#a855f7;box-shadow:0 0 4px #a855f7}
+.show-group-btn{display:none;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:3;padding:8px 14px;border-radius:10px;border:0;background:#7c3aed;color:#fff;font-size:12px;font-weight:700;cursor:pointer;box-shadow:0 6px 18px rgba(0,0,0,.45);white-space:nowrap}
+.file-card.group-peek .show-group-btn{display:block}
+.file-card.admin-active .show-group-btn{display:block;top:34%}
+.sgm-title{font-size:17px;font-weight:800;margin:2px 0 8px;letter-spacing:.2px}
+.sgm-meta{display:flex;gap:8px;align-items:center;margin:0 0 12px;flex-wrap:wrap}
+.sgm-gid{background:#3b0764;color:#d8b4fe;border:1px solid #a855f7;border-radius:20px;padding:3px 10px;font-size:10px;font-weight:800;letter-spacing:.5px}
+.sgm-count{background:rgba(168,85,247,.18);color:#c4b5fd;border:1px solid rgba(168,85,247,.4);border-radius:20px;padding:3px 10px;font-size:10px;font-weight:800;letter-spacing:.5px}
+.sgm-list{display:flex;flex-direction:column;gap:10px}
+.sgm-item{border:1px solid var(--border,rgba(255,255,255,.1));border-radius:14px;overflow:hidden;background:rgba(255,255,255,.03)}
+.sgm-item .file-card{border:0;border-radius:0;box-shadow:none;margin:0}
+.sgm-actions{display:flex;gap:8px;padding:8px 10px;border-top:1px solid rgba(255,255,255,.07)}
+.sgm-actions a{flex:1;text-align:center;padding:9px 10px;border-radius:10px;font-size:12px;font-weight:700;text-decoration:none;cursor:pointer;font-family:inherit}
+.sgm-watch{background:#2563eb;color:#fff}
+.sgm-dl{background:rgba(255,255,255,.12);color:var(--text,#e5e7eb)}
+.sgm-close{width:100%;padding:11px;border-radius:12px;border:1px solid var(--border,rgba(255,255,255,.2));background:transparent;color:var(--text,#e5e7eb);cursor:pointer;font-size:13px;font-weight:700;font-family:inherit;margin-top:12px}
+.sg-inline{grid-column:1/-1;width:100%;margin:8px 0}
+.show-group-btn.sg-on{background:rgba(239,68,68,.18);border-color:rgba(239,68,68,.45);color:#f87171}
 
 .fc-body{padding:10px 11px 12px;flex:1;display:flex;flex-direction:column;justify-content:center}
 .fc-name{color:var(--text);font-family:inherit;font-size:12.5px;font-weight:600;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;cursor:pointer;transition:color .18s;text-decoration:none;text-align:left;border:0;padding:0;background:none;width:fit-content;max-width:100%}
@@ -388,18 +407,229 @@ function textFileKey(card,e){
     else toggleAdminBtns(card,e);
 }
 
+function posterTap(card,e){
+    if(e)e.stopPropagation();if(!card)return;
+    if(card.querySelector('.poster-admin')){toggleAdminBtns(card,e);return;}
+    var was=card.classList.contains('group-peek');
+    document.querySelectorAll('.file-card.group-peek').forEach(function(c){c.classList.remove('group-peek');});
+    if(!was)card.classList.add('group-peek');
+}
+function sgWatch(fid){
+    window.open('/setup_stream?file_id='+encodeURIComponent(fid||'')+'&mode=watch','_blank','noopener');
+}
+function sgEsc(x){return String(x==null?'':x).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
+function sgBuildGroup(d){
+    // /api/file/switches -> wahi g object jo groupHtml() ko chahiye (real group card UI).
+    var g0=d.group||{},isSeries=(g0.type==='series')||!!(d.episodes&&d.episodes.length);
+    var raws=[];
+    if(d.episodes&&d.episodes.length){
+        d.episodes.forEach(function(ep,ei){
+            (ep.items||[]).forEach(function(it,ii){raws.push({it:it,epLabel:ep.label||ep.custom||('E'+(ei+1)),pos:ii+1});});
+        });
+    }else{
+        (d.items||[]).forEach(function(it,ii){raws.push({it:it,epLabel:'',pos:ii+1});});
+    }
+    var variants=raws.map(function(r){
+        var it=r.it,fid=String(it.file_id||'');
+        return {
+            file_id:fid,
+            name:it.name||'Untitled',
+            size:it.size||'',
+            duration:it.duration||'',
+            res:it.res||it.label||'',
+            raw_collection:'master',
+            tg_thumb:'/api/thumb?file_id='+encodeURIComponent(fid)+'&col=master',
+            gid:String(g0.id||''),
+            group_type:isSeries?'series':String(g0.type||'quality'),
+            episode_label:r.epLabel,
+            episode_position:r.pos
+        };
+    });
+    var chips={};
+    if(isSeries){
+        raws.forEach(function(r){if(r.epLabel)chips[r.epLabel]=(chips[r.epLabel]||0)+1;});
+    }else{
+        (d.items||[]).forEach(function(it){var l=it.label||'';if(l)chips[l]=(chips[l]||0)+1;});
+    }
+    var common='';
+    if(variants.length&&variants.every(function(v){return v.duration&&v.duration===variants[0].duration;}))common=variants[0].duration;
+    return {
+        key:'sg-'+String(g0.id||'0'),
+        gid:String(g0.id||''),
+        num:g0.num,
+        name:g0.name||'',
+        title:sgEsc(g0.name||('Group '+(g0.num||g0.id||''))),
+        group_type:isSeries?'series':String(g0.type||'quality'),
+        count:variants.length,
+        episode_count:isSeries?(g0.episode_count||variants.length):null,
+        chips:Object.keys(chips).map(function(l){return {label:l,count:chips[l]};}),
+        duration:common,
+        tg_thumb:variants.length?variants[0].tg_thumb:'',
+        variants:variants,
+        manual:false
+    };
+}
+function sgRow(it,epLabel,group){
+    // Fallback (bina GROUP_ENGINE_JS page): wahi nested file-card + actions.
+    var mode=(typeof pMode!=='undefined'&&pMode)?pMode:'tg';
+    var raw=String(it.file_id||'');
+    var f={
+        file_id:raw,
+        name:it.name||'Untitled',
+        size:it.size||'',
+        duration:it.duration||'',
+        res:it.res||it.label||'',
+        tg_thumb:'/api/thumb?file_id='+encodeURIComponent(raw)+'&col=master',
+        raw_collection:'master',
+        gid:(group&&group.id)||'',
+        group_type:(group&&group.type)||'',
+        episode_label:epLabel||''
+    };
+    var card=(typeof renderMediaFile==='function')
+        ? renderMediaFile(f,mode,{nested:true,play:"sgWatch('"+raw.replace(/'/g,'')+"')"})
+        : '<div style="padding:12px;font-size:13px;font-weight:600">'+sgEsc(f.name)+'</div>';
+    var fid=encodeURIComponent(raw);
+    return '<div class="sgm-item">'+card+'<div class="sgm-actions">'+
+        '<a class="sgm-watch" href="/setup_stream?file_id='+fid+'&mode=watch" target="_blank" rel="noopener">&#9654; Watch</a>'+
+        '<a class="sgm-dl" href="/setup_stream?file_id='+fid+'&mode=download">&#11015; Download</a>'+
+        '</div></div>';
+}
+function toggleShowGroup(btn,fid){
+    // Show Group = usi card ki jagah ASLI group card khulta hai (card hat ke);
+    // naam click se band karo to file card wapas aa jata hai.
+    var card=btn&&btn.closest?btn.closest('.file-card'):null;
+    if(!card||!card.parentNode)return;
+    if(card.closest('.grp-card'))return;   // wo file to group ke andar hi hai — kuch nahi karna
+    var next=card.nextElementSibling;
+    if(next&&next.classList&&next.classList.contains('sg-inline')){
+        next.remove();card.style.display='';btn.classList.remove('sg-on');return;   // band = card wapas
+    }
+    document.querySelectorAll('.sg-inline').forEach(function(p){
+        if(p._srcCard)p._srcCard.style.display='';
+        if(p._sgClose&&p._sgClose.parentNode)p._sgClose.remove();
+        p.remove();
+    });
+    document.querySelectorAll('.show-group-btn.sg-on').forEach(function(b){b.classList.remove('sg-on');});
+    if(card._sgLoading)return;
+    card._sgLoading=1;
+    card.style.display='none';   // 🌟 card hat gaya — group yahin khulega
+    var ac=(window.AbortController)?new AbortController():null;
+    var to=ac?setTimeout(function(){try{ac.abort();}catch(e){}},10000):null;
+    fetch('/api/file/switches?file_id='+encodeURIComponent(fid||''),ac?{signal:ac.signal}:undefined).then(function(r){return r.json();}).then(function(d){
+        card._sgLoading=0;
+        if(to)clearTimeout(to);
+        if(!d||!d.group||!card.parentNode){card.style.display='';return;}
+        // Race-proof: doosre file ka panel khula ho to band + uska card wapas (last click jeet-ta hai).
+        document.querySelectorAll('.sg-inline').forEach(function(p){
+            if(p._sgObs){try{p._sgObs.disconnect();}catch(e){}}
+            if(p._srcCard)p._srcCard.style.display='';
+            p.remove();
+        });
+        var chk=card.nextElementSibling;
+        if(chk&&chk.classList&&chk.classList.contains('sg-inline')){chk.remove();card.style.display='';return;}
+        var panel=document.createElement('div');
+        panel.className='sg-inline';
+        panel._srcCard=card;
+        card.parentNode.insertBefore(panel,card.nextSibling);
+        btn.classList.add('sg-on');
+        var g=sgBuildGroup(d);
+        if(typeof groupHtml==='function'&&typeof openGroups!=='undefined'&&typeof renderMediaFile==='function'){
+            try{
+                openGroups[g.key]=1;
+                panel.innerHTML=groupHtml(g);
+                if(typeof staggerCards==='function'){staggerCards(panel);}
+                else{panel.querySelectorAll('.card-enter').forEach(function(c){c.classList.remove('card-enter');});}
+                // Group naam click = band; band = panel hat jaaye + file card wapas.
+                var gc=panel.querySelector('.grp-card');
+                if(gc&&window.MutationObserver){
+                    var mo=new MutationObserver(function(){
+                        if(!gc.classList.contains('open')){
+                            if(panel._sgObs){try{panel._sgObs.disconnect();}catch(e){}}
+                            if(panel.parentNode)panel.remove();
+                            card.style.display='';
+                            btn.classList.remove('sg-on');
+                        }
+                    });
+                    mo.observe(gc,{attributes:true,attributeFilter:['class']});
+                    panel._sgObs=mo;
+                }
+                return;
+            }catch(e){/* fallback niche */}}
+        var rows=[];
+        if(d.episodes&&d.episodes.length){
+            d.episodes.forEach(function(ep){
+                (ep.items||[]).forEach(function(it){rows.push(sgRow(it,ep.label||ep.custom||'',d.group));});
+            });
+        }else{
+            (d.items||[]).forEach(function(it){rows.push(sgRow(it,'',d.group));});
+        }
+        panel.innerHTML=rows.length?rows.join(''):'No group files found.';
+        var cb=document.createElement('button');
+        cb.className='sgm-close';cb.textContent='Close';
+        cb.addEventListener('click',function(){
+            if(panel.parentNode)panel.remove();
+            card.style.display='';
+            btn.classList.remove('sg-on');
+        });
+        panel._sgClose=cb;
+        panel.appendChild(cb);
+    }).catch(function(){card._sgLoading=0;if(to)clearTimeout(to);card.style.display='';});
+}
 document.addEventListener('click',function(){
     document.querySelectorAll('.file-card.admin-active').forEach(function(c){setFileMenu(c,false);});
+    document.querySelectorAll('.file-card.group-peek').forEach(function(c){c.classList.remove('group-peek');});
 });
 
 async function deleteFile(fid,col){
-    if(!confirm('Move this file to the Recycle Bin? Admin can restore it later.'))return;
+    var copies=[col];
     try{
-        var r=await fetch('/api/delete',{method:'POST',body:JSON.stringify({file_id:fid,collection:col}),headers:{'Content-Type':'application/json'}});
-        var res=await r.json();
-        if(res.success){ showToast('♻️ File moved to Recycle Bin'); refreshGridAfterEdit(); }
-        else{ showToast(res.error||'Delete failed!','error'); }
-    }catch(e){showToast('Delete failed','error');}
+        var r=await fetch('/api/file_copies?file_id='+encodeURIComponent(fid));
+        if(r.ok){var d=await r.json();if(d&&d.copies&&d.copies.length)copies=d.copies;}
+    }catch(e){}
+    deleteScopeModal(fid,col,copies);
+}
+function deleteScopeModal(fid,col,copies){
+    var old=document.getElementById('deleteScopeModal');if(old)old.remove();
+    var labels={primary:'Primary',cloud:'Cloud',archive:'Archive',master:'All'};
+    var opts=[{k:'all',t:'सभी जगह से डिलीट करें',d:'हर collection की copy + All catalog — सब Recycle Bin से restore हो सकती हैं'}];
+    if(copies.indexOf('master')>=0)opts.push({k:'master',t:'सिर्फ All से छिपाएँ',d:'Search और groups से गायब हो जाएगी; Primary/Cloud/Archive की copies सुरक्षित रहेंगी'});
+    ['primary','cloud','archive'].forEach(function(c){
+        if(copies.indexOf(c)>=0)opts.push({k:c,t:'सिर्फ '+labels[c]+' से',d:'सिर्फ यही copy Recycle Bin में जाएगी; बाकी जहाँ हैं वहाँ रहेंगी'});
+    });
+    var def='all';
+    for(var i=0;i<opts.length;i++){if(opts[i].k===col){def=col;break;}}
+    var rows=opts.map(function(o){
+        return '<label style="display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid rgba(255,255,255,.13);border-radius:12px;cursor:pointer;margin:8px 0">'+
+            '<input type="radio" name="delScope" value="'+o.k+'"'+(o.k===def?' checked':'')+' style="margin-top:4px">'+
+            '<span><b>'+o.t+'</b><br><span style="opacity:.72;font-size:12px;line-height:1.5">'+o.d+'</span></span></label>';
+    }).join('');
+    var wrap=document.createElement('div');wrap.id='deleteScopeModal';
+    wrap.style.cssText='position:fixed;inset:0;z-index:230;display:flex;align-items:center;justify-content:center;background:rgba(5,8,18,.66);backdrop-filter:blur(3px)';
+    wrap.innerHTML='<div style="width:min(92vw,430px);max-height:86vh;overflow:auto;background:#111827;border:1px solid rgba(255,255,255,.15);border-radius:16px;padding:18px;color:#e5e7eb">'+
+        '<div style="font-size:16px;font-weight:700">Delete — कहाँ-कहाँ से?</div>'+
+        '<div style="font-size:12px;opacity:.72;margin:4px 0 6px">File जहाँ-जहाँ मौजूद है, वो copies दिख रही हैं। जहाँ से हटाना है वो चुनें — Recycle Bin से restore कर सकते हैं।</div>'+
+        rows+
+        '<div style="display:flex;gap:8px;margin-top:12px">'+
+        '<button id="dsCancel" style="flex:1;padding:10px;border-radius:10px;border:1px solid rgba(255,255,255,.2);background:transparent;color:#e5e7eb;cursor:pointer">Cancel</button>'+
+        '<button id="dsGo" style="flex:1;padding:10px;border-radius:10px;border:0;background:#dc2626;color:#fff;font-weight:700;cursor:pointer">Delete</button>'+
+        '</div></div>';
+    document.body.appendChild(wrap);
+    wrap.addEventListener('click',function(e){if(e.target===wrap)wrap.remove();});
+    document.getElementById('dsCancel').onclick=function(){wrap.remove();};
+    document.getElementById('dsGo').onclick=async function(){
+        var picked=wrap.querySelector('input[name=delScope]:checked');
+        var scope=picked?picked.value:'all';
+        wrap.remove();
+        try{
+            var r=await fetch('/api/delete',{method:'POST',body:JSON.stringify({file_id:fid,scope:scope}),headers:{'Content-Type':'application/json'}});
+            var res=await r.json();
+            if(res.success){
+                showToast(scope==='master'?'📚 All से हटा दी गई (baaki copies safe)':'♻️ File moved to Recycle Bin');
+                refreshGridAfterEdit();
+            }
+            else showToast(res.error||'Delete failed!','error');
+        }catch(e){showToast('Delete failed','error');}
+    };
 }
 
 function setFileEditPreview(fid,col){

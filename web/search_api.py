@@ -26,7 +26,7 @@ from utils import temp, get_size, is_premium, get_duration_str
 from stream_security import sign_params, STREAM_TTL, verify
 from info import BIN_CHANNEL, ADMINS, BOT_TOKEN, MAX_WEB_RESULTS, MAX_THUMB_CACHE, IS_PREMIUM, MEDIA_STORAGE_CHANNEL
 # यहाँ db_stats के लिए 'db as filter_db' ऐड किया गया है
-from database.ia_filterdb import COLLECTIONS, FILE_COLLECTIONS, groups, group_seq, group_search_cursors, get_files_by_ids, find_phrase_files, search_groups, get_groups_by_ids, get_search_results, get_recent_files, db as filter_db, delete_single_file, build_media_meta, doc_resolution_text, msg_media, FILE_PROJECTION, FILE_PROJECTION_SCORED, GROUP_PROJECTION, _build_regex, _strict_text_query, build_query_filter, build_actor_search_filter, unpack_new_file_id
+from database.ia_filterdb import COLLECTIONS, FILE_COLLECTIONS, groups, group_seq, group_search_cursors, get_files_by_ids, find_phrase_files, search_groups, get_groups_by_ids, get_search_results, get_recent_files, db as filter_db, delete_single_file, build_media_meta, doc_resolution_text, msg_media, FILE_PROJECTION, FILE_PROJECTION_SCORED, GROUP_PROJECTION, _build_regex, _strict_text_query, build_query_filter, build_actor_search_filter, unpack_new_file_id, propagate_file_edit, propagate_file_fields, hide_from_master
 from web.utils.custom_dl import TGCustomYield
 from web.utils.media_info import get_media_info, prime_media_info
 from media_probe import probe_telegram_file, should_probe_media
@@ -191,6 +191,14 @@ async def _get_or_fetch_thumb(fid, col_name="primary", is_retry=False, version="
                                 {"_id": fid, "thumb_url": observed_thumb, "is_thumb_permanent": {"$ne": True}},
                                 {"$set": {"thumb_url": f"TG_ID:{saved_thumb_id}"}}
                             )
+                            # 🌟 Same file, same poster: extracted thumb SARI copies
+                            # par fill ho — admin ke permanent posters safe rahenge.
+                            await propagate_file_fields(
+                                fid,
+                                set_fields={"thumb_url": f"TG_ID:{saved_thumb_id}"},
+                                guard={"is_thumb_permanent": {"$ne": True}},
+                                skip_collections=[col_name],
+                            )
                             return img_bytes
                     else:
                         thumb_cache[cache_key] = "NO_THUMB"
@@ -266,6 +274,17 @@ async def _backfill_media_meta(col, fid, existing, msg):
         # the probe was running. Never overwrite a changed snapshot.
         observed_meta = existing.get("meta", {"$exists": False})
         saved = await col.update_one({"_id": fid, "meta": observed_meta}, {"$set": set_payload})
+        if saved.matched_count:
+            # 🌟 Meta bhi file ka hissa hai — same file, same meta. Probe
+            # (ground truth) safal raha to force; warna sirf missing copies.
+            if "meta.v" in set_payload:
+                await propagate_file_fields(fid, set_fields=set_payload, skip_collections=[col])
+            else:
+                await propagate_file_fields(
+                    fid, set_fields=set_payload,
+                    guard={"$or": [{"meta.w": {"$exists": False}}, {"meta.w": 0}]},
+                    skip_collections=[col],
+                )
         if saved.matched_count and pdur > 0:
             # Duration backfill runs before the probe; accept that value or the
             # original snapshot, but not a concurrent writer's newer value.
@@ -277,7 +296,10 @@ async def _backfill_media_meta(col, fid, existing, msg):
             allowed = [observed]
             if not observed and media_duration > 0:
                 allowed.append(media_duration)
-            await col.update_one({"_id": fid, "duration": {"$in": allowed}}, {"$set": {"duration": pdur}})
+            dur_saved = await col.update_one({"_id": fid, "duration": {"$in": allowed}}, {"$set": {"duration": pdur}})
+            if dur_saved.matched_count:
+                # 🌟 Probed duration ground truth hai — SARI copies par force.
+                await propagate_file_fields(fid, set_fields={"duration": pdur}, skip_collections=[col])
     except Exception as e:
         logger.debug(f"Media meta backfill skipped for {fid}: {e}")
 
@@ -298,7 +320,15 @@ async def _backfill_duration(col, fid, existing, msg):
         duration = int(getattr(media, "duration", 0) or 0)
         if duration > 0:
             observed = (existing or {}).get("duration", {"$exists": False})
-            await col.update_one({"_id": fid, "duration": observed}, {"$set": {"duration": duration}})
+            saved = await col.update_one({"_id": fid, "duration": observed}, {"$set": {"duration": duration}})
+            if saved.matched_count:
+                # 🌟 Duration file ka hissa hai — missing copies par bhar do
+                # (jo copy pehle se koi duration rakhti ho use chhedo mat).
+                await propagate_file_fields(
+                    fid, set_fields={"duration": duration},
+                    guard={"$or": [{"duration": {"$exists": False}}, {"duration": 0}, {"duration": None}]},
+                    skip_collections=[col],
+                )
     except Exception as e:
         logger.debug(f"Duration backfill skipped for {fid}: {e}")
 
@@ -438,6 +468,22 @@ def _thumb_version(doc):
     return str(doc.get("thumb_revision") or (f"{zlib.crc32(raw.encode('utf-8')):08x}" if raw.startswith("TG_ID:") else "0"))
 
 
+def _row_in_collection(row, col):
+    """Card/variant kya collection filter me match karta hai?
+
+    Asli `copies` (file jahan-jahan maujood hai) se match hota hai — tag sirf
+    ek jagah batata hai, aur Master mirror ke neeche har row "master" hoti thi.
+    copies na ho (purani/raw rows) to raw_collection fallback.
+    """
+    copies = row.get("copies")
+    if col in ("all", "master"):
+        # All/Master = catalog view — Master mirror me har file hai, har row eligible.
+        return True
+    if copies:
+        return col in copies
+    return row.get("raw_collection") == col
+
+
 def _build_results_list(all_m, mode):
     results_list = []
     for d in all_m:
@@ -469,6 +515,7 @@ def _build_results_list(all_m, mode):
             "type": d.get("file_type", "document").upper(),
             "source": source_collection_name.capitalize(),
             "raw_collection": source_collection_name,
+            "copies": list(d.get("copies") or ()) or [source_collection_name],
             "poster": poster_url,
             "tg_thumb": tg_thumb,
             "stream_id": fid,
@@ -805,7 +852,7 @@ def group_results(results, manual=None, blocked=None):
             "size": rep.get("size", ""),
             "source": rep.get("raw_collection", "primary"),
             "sources": [c for c in ("primary", "cloud", "archive")
-                        if any(d.get("raw_collection") == c for d in vlist)],
+                        if any(c in (d.get("copies") or [d.get("raw_collection")]) for d in vlist)],
             "chips": chips,
             "variants": vlist,
         })
@@ -1490,9 +1537,9 @@ async def _cursor_search_page(context, col, offset, lim, mode, gf, initial_group
     def eligible(card):
         if col != "all":
             if card.get("group"):
-                if not any(v.get("raw_collection") == col for v in card.get("variants", [])):
+                if not any(_row_in_collection(v, col) for v in card.get("variants", [])):
                     return False
-            elif card.get("raw_collection") != col:
+            elif not _row_in_collection(card, col):
                 return False
         if gf == "group":
             return bool(card.get("group"))
@@ -1561,7 +1608,7 @@ async def _grouped_cursor_page(q, col, offset, lim, mode, gf):
     context = _cursor_context(q, col, gf)
 
     async def initial_groups():
-        return await _group_hits(q) if q and col == "all" else []
+        return await _group_hits(q) if q and col in ("all", "master") else []
 
     async def raw_fetch(pos, count):
         if not q:
@@ -1629,7 +1676,12 @@ async def actor_search_page(actor_id, search_query, final_tags, col, offset, lim
 
 async def _ordered_file_page(q, col, offset, limit, plans=None):
     """Read only file collections, in Primary → Cloud → Archive order."""
-    sources = ('primary', 'cloud', 'archive') if col == 'all' else (col,)
+    if col == 'all':
+        # 🌟 All = Master catalog (user rename: Master me saari files hain) —
+        # ek file ek baar. Master na ho (tests/legacy) to purana 3-source fallback.
+        sources = ('master',) if FILE_COLLECTIONS.get('master') is not None else ('primary', 'cloud', 'archive')
+    else:
+        sources = (col,)
     result, skip = [], offset
     target = limit + 1  # Peek across source boundaries to avoid a blank final page.
     regex = _build_regex(q) if q else None
@@ -1752,7 +1804,7 @@ async def _collection_results_page(q, col, offset, limit, mode, groups_only):
                 # Batch collection reads for the whole page, not once per group.
                 rendered = await _group_cards(records, mode)
                 cards.extend(card for card in rendered if card.get('group') and
-                             (col == 'all' or any(v.get('raw_collection') == col for v in card.get('variants', []))))
+                             (col == 'all' or any(_row_in_collection(v, col) for v in card.get('variants', []))))
                 state['gg'] += len(records)
             if not more:
                 state['phase'] = 'files'
@@ -1799,7 +1851,10 @@ async def api_search(req):
     off = req.query.get("offset", "0")
     col = req.query.get("col", "all").lower()
     mode = req.query.get("mode", DEFAULT_MEDIA_MODE).lower()
-    want_group = req.query.get("group", "") == "1"     # dashboard hi bhejta hai; baaki users raw list
+    # 🌟 User rule: group cards sirf catalog views (All/Master) me — server-side
+    # enforced, client ke group=1 par bharosa nahi. Primary/Cloud/Archive me
+    # hamesha single files (Show Group button se group khulta hai).
+    want_group = req.query.get("group", "") == "1" and col in ("all", "master")     # dashboard hi bhejta hai; baaki users raw list
     gf = req.query.get("gf", "all").lower()
     gf = {"ungroup": "single", "single": "single", "group": "group",
           "quality": "quality", "series": "series"}.get(gf, "all") if want_group else "all"
@@ -1978,7 +2033,8 @@ def _switch_item(fid, doc, label):
     # The player renders these with textContent, so filenames stay plain text.
     size = get_size(doc.get("file_size")) if doc.get("file_size") else ""
     return {"file_id": fid, "name": str(doc.get("file_name") or "Untitled"),
-            "label": str(label or ""), "duration": get_duration_str(duration_seconds(doc)), "size": size}
+            "label": str(label or ""), "duration": get_duration_str(duration_seconds(doc)), "size": size,
+            "res": doc_resolution_text(doc)}
 
 
 def _switch_quality(doc):
@@ -2246,24 +2302,68 @@ async def api_delete(req):
     try:
         data = await req.json()
         fid = data.get("file_id")
-        col = data.get("collection", "primary").lower()
-        if col not in COLLECTIONS:
+        # 🌟 Delete scope (user rule): poochho kahan se delete karna hai —
+        # "all" (sab jagah), "master" (sirf catalog se hide), ya ek source
+        # collection (sirf us copy ko Recycle Bin me).
+        scope = str(data.get("scope") or data.get("collection") or "primary").lower()
+        cleanup_col = None
+        if scope == "all":
+            # Har source copy Recycle Bin me + Master mirror drop (cascade).
+            success = await delete_single_file(fid, "master", deleted_by=tg_id)
+            cleanup_col = "master"
+        elif scope == "master":
+            # Sirf Master catalog se gayab; Primary/Cloud/Archive mehfooz.
+            success = await hide_from_master(fid, deleted_by=tg_id)
+            if success:
+                try:
+                    await _group_cleanup(pull_ids=[fid], strict=True)
+                except Exception as e:
+                    logger.error(f"file hidden from Master but group cleanup failed: {e}")
+                    return web.json_response({"error": "File was hidden from All catalog, but group metadata could not be updated. Please check the group."}, status=500, dumps=fast_json)
+        elif scope in COLLECTIONS:
+            success = await delete_single_file(fid, scope, deleted_by=tg_id)
+            if scope in FILE_COLLECTIONS:
+                cleanup_col = scope
+        else:
             return web.json_response({"error": "Invalid target collection!"}, status=400, dumps=fast_json)
-        # Deletion moves the full record to the admin-only Recycle Bin; the
-        # existing DELETE_CHANNEL media backup is still sent inside the helper.
-        success = await delete_single_file(fid, col, deleted_by=tg_id)
-        if success:
+        if success and cleanup_col:
             try:
-                if col in FILE_COLLECTIONS:
-                    await _cleanup_deleted_copy(fid, col)
-                else:
-                    await _group_cleanup()
+                await _cleanup_deleted_copy(fid, cleanup_col)
             except Exception as e:
                 logger.error(f"file deleted but group cleanup failed: {e}")
                 return web.json_response({"error": "File was deleted, but group metadata could not be updated. Please check the group."}, status=500, dumps=fast_json)
+        elif success and scope not in FILE_COLLECTIONS:
+            try:
+                await _group_cleanup()
+            except Exception as e:
+                logger.error(f"file deleted but group cleanup failed: {e}")
+                return web.json_response({"error": "File was deleted, but group metadata could not be updated. Please check the group."}, status=500, dumps=fast_json)
+        if success:
+            for _copy_col in FILE_COLLECTIONS:
+                thumb_cache.pop(f"{_copy_col}:{fid}", None)
+            _invalidate_search_caches()
         return web.json_response({"success": success}, dumps=fast_json)
     except Exception as e:
         return web.json_response({"error": str(e)}, status=500, dumps=fast_json)
+
+
+@search_routes.get("/api/file_copies")
+async def api_file_copies(req):
+    """Delete dialog ko batata hai ki file kis-kis collection me maujood hai."""
+    role, _ = await get_user_role(req)
+    if role != "admin":
+        return web.json_response({"error": "Core Admin Authorization Required!"}, status=403, dumps=fast_json)
+    fid = str(req.query.get("file_id") or "")
+    if not fid:
+        return web.json_response({"error": "Missing file_id"}, status=400, dumps=fast_json)
+    copies = []
+    for name, col in FILE_COLLECTIONS.items():
+        try:
+            if await col.find_one({"_id": fid}, {"_id": 1}):
+                copies.append(name)
+        except Exception:
+            continue
+    return web.json_response({"copies": copies}, dumps=fast_json)
 
 
 @search_routes.get("/api/file/editor")
@@ -2312,6 +2412,13 @@ async def api_edit_name(req):
         if not fid or col not in COLLECTIONS or target_col not in COLLECTIONS:
             return web.json_response({"error": "Missing structural inputs!"}, status=400, dumps=fast_json)
 
+        # 🌟 Master auto-managed mirror hai: usse move karna allowed nahi (rename
+        # on Master allowed hai — wo propagate hokar sari copies par jaata hai).
+        if "master" in (col, target_col) and col != target_col:
+            return web.json_response(
+                {"error": "All catalog is auto-managed — move between Primary, Cloud and Archive only."},
+                status=400, dumps=fast_json)
+
         doc = await COLLECTIONS[col].find_one({"_id": fid})
         if not doc:
             return web.json_response({"error": "File not found in database!"}, status=404, dumps=fast_json)
@@ -2337,7 +2444,17 @@ async def api_edit_name(req):
             if clear_quality:
                 update["$unset"] = {"quality_override": ""}
             await COLLECTIONS[col].update_one({"_id": fid}, update)
-        
+
+        # 🌟 Edit ko file ki SARI copies par le jao (Master mirror + doosre
+        # sources) — warna Master-based search purana naam dikhata rehta.
+        await propagate_file_edit(
+            fid,
+            name=new_name or None,
+            caption=add_caption,
+            quality=(quality.strip() if (quality is not None and quality.strip()) else None),
+            clear_quality=clear_quality,
+        )
+
         if new_name:
             # Keep group-first search in sync with an edited member filename.
             await groups.update_many({"files.id": fid}, {
@@ -2413,6 +2530,10 @@ async def _cleanup_deleted_copy(fid, deleted_col):
         thumb_cache.pop(f"{deleted_col}:{fid}", None)
         remaining, source = None, ""
         for name, col in FILE_COLLECTIONS.items():
+            # Master mirror ko "kahin aur zinda" nahi maante — liveness ka jawab
+            # sirf source copies (Primary/Cloud/Archive) dete hain.
+            if name == "master":
+                continue
             remaining = await col.find_one({"_id": fid}, {"file_name": 1})
             if remaining:
                 source = name
@@ -2531,7 +2652,13 @@ async def _scan_all_groups():
         existing = [group async for group in groups.find({})]
         st["existing_groups"] = len(existing)
         owner = {fid: str(group["_id"]) for group in existing for fid in (group.get("members") or [])}
-        for col in FILE_COLLECTIONS.values():
+        # 🌟 Groups sirf MASTER ke files se bante hain. Master = Primary/Cloud/
+        # Archive ka deduped union, isliye ek hi file ek hi baar dikhti hai —
+        # scan 2/3 kam padhta hai aur duplicate copies se dobara group nahi banta.
+        # (Master na ho — tests/legacy — to purana fallback: teeno sources.)
+        master_scan = "master" in FILE_COLLECTIONS
+        scan_cols = {"master": FILE_COLLECTIONS["master"]} if master_scan else FILE_COLLECTIONS
+        for col in scan_cols.values():
             try:
                 st["total"] += await col.estimated_document_count()
             except Exception:
@@ -2542,7 +2669,7 @@ async def _scan_all_groups():
         excluded_ids, fix_set, fix_unset = set(), defaultdict(list), defaultdict(list)
         projection = {"file_name": 1, "duration": 1, "duration_seconds": 1,
                       "group_id": 1, "group_auto_excluded": 1}
-        for cname, col in FILE_COLLECTIONS.items():
+        for cname, col in scan_cols.items():
             async for doc in col.find({}, projection).batch_size(2000):
                 st["scanned"] += 1
                 if st["scanned"] % 2000 == 0:
@@ -2552,14 +2679,24 @@ async def _scan_all_groups():
                 seconds = duration_seconds(doc)
                 if seconds:
                     runtimes[fid].add(seconds)
-                locations[fid].append(cname)
+                if master_scan:
+                    # Marks SARI copies par lagne chahiye (sources + mirror) —
+                    # scan sirf Master dekh raha hai, par source copies par bhi
+                    # group_id mark chahiye taaki per-collection filters sahi rahen.
+                    if fid not in locations:
+                        locations[fid] = list(FILE_COLLECTIONS)
+                else:
+                    locations[fid].append(cname)
                 if doc.get("group_auto_excluded") and fid not in owner:
                     excluded_ids.add(fid)
                 observed, actual = doc.get("group_id"), owner.get(fid)
+                marks_targets = locations[fid] if master_scan else (cname,)
                 if actual and observed != actual:
-                    fix_set[(cname, actual)].append(fid)
+                    for cn in marks_targets:
+                        fix_set[(cn, actual)].append(fid)
                 elif not actual and observed:
-                    fix_unset[(cname, observed)].append(fid)
+                    for cn in marks_targets:
+                        fix_unset[(cn, observed)].append(fid)
         for fid, row in canonical.items():
             values = runtimes[fid]
             row["duration_seconds"] = next(iter(values)) if len(values) == 1 else 0
@@ -3281,16 +3418,29 @@ async def api_upload_thumb(req):
         if not result.matched_count:
             return web.json_response({"error": "File not found in database."}, status=404, dumps=fast_json)
 
+        # 🌟 Ek file ka poster — jahan bhi copy ho, sab jagah SAME. Uploaded
+        # thumb file ki SARI copies (Primary/Cloud/Archive/Master) par apply.
+        await propagate_file_fields(
+            file_id_field,
+            set_fields={"thumb_url": db_save_value, "thumb_revision": revision,
+                        "thumb_source": "web", "is_thumb_permanent": True},
+            skip_collections=[collection_field],
+        )
+
         # Group covers that point at this member have their own versioned URL.
         # Invalidate cached search data even if updating the group metadata fails.
         try:
-            await groups.update_many({"thumb_fid": file_id_field, "thumb_col": collection_field},
+            # Cover revision har us group ko bump karo jo ye file dikha raha ho
+            # — thumb_col koi bhi collection ho.
+            await groups.update_many({"thumb_fid": file_id_field},
                                      {"$set": {"thumb_revision": revision}})
         except Exception as exc:
             logger.error(f"Thumbnail saved, but group cover revision failed: {exc}")
             return web.json_response({"partial": True, "error": "Could not refresh the selected group cover. Edit the group to retry."}, status=500, dumps=fast_json)
         finally:
             thumb_cache.pop(cache_k, None)
+            for _copy_col in FILE_COLLECTIONS:
+                thumb_cache.pop(f"{_copy_col}:{file_id_field}", None)
             _invalidate_search_caches()
 
         return web.json_response({"success": True, "thumb_revision": revision}, dumps=fast_json)

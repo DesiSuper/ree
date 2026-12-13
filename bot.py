@@ -57,9 +57,9 @@ from info import (
 )
 from utils import temp
 from database.users_chats_db import db
-from database.ia_filterdb import ensure_indexes
+from database.ia_filterdb import ensure_indexes, sync_master_collection, master_needs_backfill
 from plugins.premium import check_premium_expired
-from plugins.commands import load_send_all_setting
+from plugins.commands import load_send_all_setting, load_search_mode
 
 # ❌ DEAD CODE REMOVED: यहाँ एक `/health` route था, पर web/dashboard_routes.py में
 # भी वही route रजिस्टर है। web/__init__.py का register_admin_components() इस
@@ -277,7 +277,27 @@ class Bot(Client):
             await load_send_all_setting()
         except Exception as e:
             logger.warning(f"Could not load Send All setting: {e}; keeping default ON")
+        try:
+            await load_search_mode()
+        except Exception as e:
+            logger.warning(f"Could not load search mode: {e}; keeping default MASTER")
         logger.info("✅ Database Connections & Indexes Fully Synced")
+
+        # 🌟 One-time Master backfill: jab Master collection naya/naya deploy hua
+        # ho aur purani files abhi tak sirf Primary/Cloud/Archive me hon, to unke
+        # mirrors background me bana do (default search/grouping Master se chalta
+        # hai). Master bhar chuka ho to ye kuch nahi karta.
+        try:
+            if await master_needs_backfill():
+                logger.info("🌟 Master is empty but source collections have files — starting one-time backfill")
+                async def _master_backfill():
+                    try:
+                        await sync_master_collection()
+                    except Exception:
+                        logger.exception("Startup Master backfill failed")
+                self._master_sync_task = asyncio.create_task(_master_backfill())
+        except Exception:
+            logger.exception("Could not schedule Master backfill")
 
         # 3. Load banned users & chats into Runtime Buckets
         try:

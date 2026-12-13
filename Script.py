@@ -74,7 +74,6 @@ class script(object):
 
     FILE_CAPTION = """<b>{file_name}</b>"""
 
-    WELCOME_TEXT = """👋 Hello {mention}, Welcome to {title} group! 💞"""
 
     HELP_TXT = """<blockquote><b>👋 Hello {},</b></blockquote>
 
@@ -91,15 +90,9 @@ Choose a category below. 👇</b>"""
 • /sendAll on|off - Toggle Send All group buttons
 • /mode - Choose search collection (Master/Primary/Cloud/Archive/All)
 • /sync_master - Backfill Master from Primary/Cloud/Archive
-• /users - Export users.txt backup
-• /chats - Export chats.txt backup
 
 <blockquote><b>🛠️ <u>Bot Maintenance:</u> 👇</b></blockquote>
 
-• /leave &lt;chat_id&gt; - Leave a chat
-• /invite_link &lt;chat_id&gt; - Generate invite link
-• /ban_grp | /unban_grp &lt;id&gt; [reason] - Ban / unban a group
-• /ban_user | /unban_user &lt;id&gt; [reason] - Ban / unban a user
 • /check_db - Primary → cloud migration check
 • /cancel - Cancel a running /check_db
 

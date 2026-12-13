@@ -273,12 +273,6 @@ class Database:
     
     # 'get_all_users' (पुराना ब्रॉडकास्ट कर्सर) पूरी तरह हटा दिया गया है ताकि रैम लीक न हो।
     
-    async def ban_user(self, uid, rsn="No Reason"): 
-        await self.users.update_one({"id": int(uid)}, {"$set": {"ban_status": {"is_banned": True, "ban_reason": rsn}}}, upsert=True)
-        
-    async def unban_user(self, uid): 
-        await self.users.update_one({"id": int(uid)}, {"$set": {"ban_status": self.df_ban}})
-        
     # ───────────────── GROUPS ─────────────────
     async def add_chat(self, gid, title): 
         await self.groups.update_one({"id": int(gid)}, {"$set": {"title": title}, "$setOnInsert": {"settings": self.df_set, "chat_status": self.df_chat}}, upsert=True)
@@ -289,12 +283,6 @@ class Database:
     async def total_chat_count(self): 
         return await self.groups.count_documents({})
     
-    async def disable_chat(self, gid, rsn="No Reason"): 
-        await self.groups.update_one({"id": int(gid)}, {"$set": {"chat_status": {"is_disabled": True, "reason": rsn}}})
-        
-    async def re_enable_chat(self, gid): 
-        await self.groups.update_one({"id": int(gid)}, {"$set": {"chat_status": self.df_chat}})
-
     # ───────────────── SETTINGS & INLINE UI MGMT ─────────────────
     async def update_settings(self, gid, st): 
         await self.groups.update_one({"id": int(gid)}, {"$set": {"settings": st}}, upsert=True)

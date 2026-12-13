@@ -513,9 +513,18 @@ function toggleShowGroup(btn,fid){
     if(card._sgLoading)return;
     card._sgLoading=1;
     card.style.display='none';   // 🌟 card hat gaya — group yahin khulega
-    fetch('/api/file/switches?file_id='+encodeURIComponent(fid||'')).then(function(r){return r.json();}).then(function(d){
+    var ac=(window.AbortController)?new AbortController():null;
+    var to=ac?setTimeout(function(){try{ac.abort();}catch(e){}},10000):null;
+    fetch('/api/file/switches?file_id='+encodeURIComponent(fid||''),ac?{signal:ac.signal}:undefined).then(function(r){return r.json();}).then(function(d){
         card._sgLoading=0;
+        if(to)clearTimeout(to);
         if(!d||!d.group||!card.parentNode){card.style.display='';return;}
+        // Race-proof: doosre file ka panel khula ho to band + uska card wapas (last click jeet-ta hai).
+        document.querySelectorAll('.sg-inline').forEach(function(p){
+            if(p._sgObs){try{p._sgObs.disconnect();}catch(e){}}
+            if(p._srcCard)p._srcCard.style.display='';
+            p.remove();
+        });
         var chk=card.nextElementSibling;
         if(chk&&chk.classList&&chk.classList.contains('sg-inline')){chk.remove();card.style.display='';return;}
         var panel=document.createElement('div');
@@ -533,13 +542,16 @@ function toggleShowGroup(btn,fid){
                 // Group naam click = band; band = panel hat jaaye + file card wapas.
                 var gc=panel.querySelector('.grp-card');
                 if(gc&&window.MutationObserver){
-                    new MutationObserver(function(){
+                    var mo=new MutationObserver(function(){
                         if(!gc.classList.contains('open')){
+                            if(panel._sgObs){try{panel._sgObs.disconnect();}catch(e){}}
                             if(panel.parentNode)panel.remove();
                             card.style.display='';
                             btn.classList.remove('sg-on');
                         }
-                    }).observe(gc,{attributes:true,attributeFilter:['class']});
+                    });
+                    mo.observe(gc,{attributes:true,attributeFilter:['class']});
+                    panel._sgObs=mo;
                 }
                 return;
             }catch(e){/* fallback niche */}}
@@ -561,7 +573,7 @@ function toggleShowGroup(btn,fid){
         });
         panel._sgClose=cb;
         panel.appendChild(cb);
-    }).catch(function(){card._sgLoading=0;card.style.display='';});
+    }).catch(function(){card._sgLoading=0;if(to)clearTimeout(to);card.style.display='';});
 }
 document.addEventListener('click',function(){
     document.querySelectorAll('.file-card.admin-active').forEach(function(c){setFileMenu(c,false);});

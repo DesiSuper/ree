@@ -323,6 +323,19 @@ class Database:
             upsert=True,
         )
 
+    # 🔐 Stream link signing secret (HMAC key) — random, DB-persisted.
+    async def get_stream_secret(self):
+        """Stream link HMAC key. Pehli baar par random generate karke Settings
+        mein save hota hai; restarts/multiple workers par wahi secret milta
+        hai (signed links stable rehte hain)."""
+        secret = secrets.token_urlsafe(32)
+        doc = await self.settings.find_one_and_update(
+            {"id": "stream_secret"},
+            {"$setOnInsert": {"value": secret}},
+            upsert=True, return_document=ReturnDocument.AFTER,
+        )
+        return doc["value"]
+
     # ───────────────── SECURITY STATS BREAKDOWN ─────────────────
     async def get_banned(self):
         banned_users = [u["id"] async for u in self.users.find({"ban_status.is_banned": True}, {"id": 1})]

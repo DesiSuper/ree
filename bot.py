@@ -59,6 +59,7 @@ from utils import temp
 from database.users_chats_db import db
 from database.ia_filterdb import ensure_indexes, sync_master_collection, master_needs_backfill
 from plugins.commands import load_send_all_setting, load_search_mode
+from stream_security import init_secret
 
 # ❌ DEAD CODE REMOVED: यहाँ एक `/health` route था, पर web/dashboard_routes.py में
 # भी वही route रजिस्टर है। web/__init__.py का register_admin_components() इस
@@ -261,6 +262,13 @@ class Bot(Client):
                 self.plugins = configured_plugins
 
     async def start(self):
+        # 0. Stream signing secret — DB se (web ke signed links ka HMAC key).
+        #    Web bind hone se pehle try, taaki fallback key par links na bane.
+        try:
+            await init_secret()
+        except Exception as e:
+            logger.error(f"Stream secret load failed (will retry after DB sync): {e}")
+
         # 1. Health/web first so Koyeb does not kill an instance that is waiting
         # for Telegram's auth backend.
         await self._start_web()
@@ -279,6 +287,10 @@ class Bot(Client):
             await load_search_mode()
         except Exception as e:
             logger.warning(f"Could not load search mode: {e}; keeping default MASTER")
+        try:
+            await init_secret()     # retry — idempotent (DB sync hone par)
+        except Exception as e:
+            logger.error(f"Stream secret load failed: {e}")
         logger.info("✅ Database Connections & Indexes Fully Synced")
 
         # 🌟 One-time Master backfill: jab Master collection naya/naya deploy hua

@@ -884,6 +884,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
               patch.object(bot_module, "ensure_indexes", AsyncMock()),
               patch.object(bot_module.db, "_ensure_indexes", AsyncMock()),
               patch.object(bot_module.db, "get_banned", AsyncMock(return_value=([], []))),
+              patch.object(bot_module.db, "get_stream_secret", AsyncMock(return_value="unit-secret")),
               patch.object(bot_module.web, "AppRunner", return_value=runner),
               patch.object(bot_module.web, "TCPSite", return_value=site),
               patch.object(bot_module, "auto_delete_worker", background),

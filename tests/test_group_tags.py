@@ -36,6 +36,7 @@ class GroupTagSearchTests(unittest.IsolatedAsyncioTestCase):
         }
         self.groups = store.QualityGroups
         self.actors = store.Actors
+        self.seq = store.QualityGroupSeq
         self.patches = [
             patch.object(db_layer, "COLLECTIONS", {**self.cols, "actors": self.actors}),
             patch.object(db_layer, "FILE_COLLECTIONS", dict(self.cols)),
@@ -182,6 +183,23 @@ class GroupTagSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await db_layer.group_tag_gids("romantic"), ["101"])   # cached
         db_layer.invalidate_group_tag_cache()
         self.assertEqual(await db_layer.group_tag_gids("romantic"), [])        # fresh
+
+    async def test_next_group_num_fills_gaps(self):
+        # User rule: #2 delete hua to naya group #2 par — #4 par nahi.
+        from web import search_api as api
+        with patch.object(api, "groups", self.groups), patch.object(api, "group_seq", self.seq):
+            made = []
+            for _ in range(3):
+                n = await api._next_group_num()
+                made.append(n)
+                await self.groups.insert_one({"_id": str(n), "num": n, "name": f"G{n}",
+                                              "members": [], "files": [], "group_type": "quality"})
+            self.assertEqual(made, [1, 2, 3])
+            await self.groups.delete_one({"_id": "2"})          # #2 delete
+            self.assertEqual(await api._next_group_num(), 2)     # gap bhara
+            await self.groups.insert_one({"_id": "2", "num": 2, "name": "G2b",
+                                          "members": [], "files": [], "group_type": "quality"})
+            self.assertEqual(await api._next_group_num(), 4)     # ab aage
 
     async def test_group_tag_gids_shape(self):
         await self._seed()

@@ -2515,9 +2515,33 @@ async def api_edit_name(req):
 #   auto_keys allow later same-name files to join, unless explicitly excluded.
 # ─────────────────────────────────────────────────────────
 async def _next_group_num():
-    d = await group_seq.find_one_and_update(
-        {"_id": "seq"}, {"$inc": {"n": 1}}, upsert=True, return_document=ReturnDocument.AFTER)
-    return int(d["n"])
+    """Naya group = sabse chhota KHALI number (user rule): #1 #2 #3 me se #2 delete
+    hua to naya group #2 par bane, #4 par nahi. Delete flow members ka group_id
+    saaf karta hai, isliye reuse safe hai. Lock ke andar chalta hai
+    (_serialize_group_writes / _AUTO_GROUP_LOCK) — race nahi."""
+    try:
+        used = set()
+        async for g in groups.find({}, {"num": 1, "_id": 1}):
+            n = g.get("num")
+            if isinstance(n, int):
+                used.add(n)
+            s = str(g.get("_id") or "")
+            if s.isdigit():
+                used.add(int(s))
+        n = 1
+        while n in used and n < 1000000:
+            n += 1
+        # Legacy counter ko bhi aage rakho (fallback path ke liye).
+        try:
+            await group_seq.update_one({"_id": "seq"}, {"$max": {"n": n}}, upsert=True)
+        except Exception:
+            pass
+        return n
+    except Exception as e:
+        logger.warning(f"gap-filling group num failed: {e}")
+        d = await group_seq.find_one_and_update(
+            {"_id": "seq"}, {"$inc": {"n": 1}}, upsert=True, return_document=ReturnDocument.AFTER)
+        return int(d["n"])
 
 
 async def _group_cleanup(pull_ids=None, strict=False, dissolve_ids=()):

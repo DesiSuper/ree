@@ -94,6 +94,7 @@ def _invalidate_search_caches():
     TRENDING_CACHE.clear()
     _GH_CACHE.clear()
     _SIB_CACHE.clear()
+    _ACTOR_TOTALS_CACHE.clear()
     invalidate_group_tag_cache()
 
 # ─────────────────────────────────────────────────────────
@@ -1611,7 +1612,10 @@ async def _grouped_cursor_page(q, col, offset, lim, mode, gf):
 
 async def actor_ordered_file_page(reg_flt, col, offset, limit):
     """Read actor-matched files in Primary → Cloud → Archive order with cross-collection skip."""
-    sources = ('primary', 'cloud', 'archive') if col == 'all' else (col,)
+    # "All" = Master catalog (user rule: web par All matlab Master); Master missing
+    # (tests/legacy) ho to purana 3-source walk chalta hai.
+    sources = ('master',) if col == 'all' and FILE_COLLECTIONS.get('master') is not None else \
+              (('primary', 'cloud', 'archive') if col == 'all' else (col,))
     result, skip = [], offset
     target = limit + 1
     for source in sources:
@@ -1663,6 +1667,78 @@ async def actor_search_page(actor_id, search_query, final_tags, col, offset, lim
         return await actor_ordered_file_page(reg_flt, col, pos, count)
 
     return await _cursor_search_page(context, col, offset, limit, mode, gf, initial_groups, raw_fetch)
+
+
+_ACTOR_TOTALS_CACHE = {}
+_ACTOR_TOTALS_TTL = 60
+_ACTOR_TOTALS_WALK_PAGES = 40
+
+
+async def actor_search_totals(actor_id, search_query, final_tags, col, gf, want_group=True):
+    """Current filter ke listing totals — (groups, single_files), page se independent.
+
+    Label hamesha "kitne groups + kitne bina-group files" poore result stream ka
+    sach dikhaye (page ka count nahi). Counting ke rules bilkul wahi hain jo paging
+    engine lagata hai (saved + auto cards, eligibility, gf filter, copy dedup) —
+    isliye engine ko hi thakakar cards gine hain, 60s cache me rakha hai
+    (admin edit par `_invalidate_search_caches` clear karta hai).
+    """
+    col = col if col in ('all', 'primary', 'cloud', 'archive') else 'all'
+    gf = {'ungroup': 'single', 'single': 'single', 'group': 'group',
+          'quality': 'quality', 'series': 'series'}.get(gf, 'all') if want_group else 'all'
+    regex, reg_flt, all_terms = build_actor_search_filter(search_query, final_tags)
+    if not reg_flt:
+        return 0, 0
+    key = (str(actor_id), search_query, tuple(all_terms), col, gf, bool(want_group))
+    hit = _ACTOR_TOTALS_CACHE.get(key)
+    if hit and hit[0] > time.time():
+        return hit[1]
+
+    if not want_group or gf == 'single':
+        # UnGroup view: har matched file ek card hai — count = matched files.
+        sources = ('master',) if col == 'all' and FILE_COLLECTIONS.get('master') is not None else \
+                  (('primary', 'cloud', 'archive') if col == 'all' else (col,))
+        total = 0
+        for source in sources:
+            collection = FILE_COLLECTIONS.get(source)
+            if collection is not None:
+                total += await collection.count_documents(reg_flt)
+        totals = (0, total)
+    else:
+        # Merged view: saved + auto group cards vs single cards — engine-walk.
+        # Cursor namespace alag (user paging ke cursors se takraye na).
+        context = _cursor_context(f"actor-total:{actor_id}:{'|'.join(t.lower() for t in all_terms)}", col, gf)
+
+        async def initial_groups():
+            try:
+                return await groups.find(
+                    {'$or': [{'name': regex}, {'files.name': regex},
+                             {'caption': regex}, {'actors': regex}]},
+                    GROUP_PROJECTION,
+                ).sort([('updated_at', -1), ('_id', -1)]).limit(600).to_list(length=600)
+            except Exception as exc:
+                logger.warning(f"actor totals group lookup failed: {exc}")
+                return []
+
+        async def raw_fetch(pos, count):
+            return await actor_ordered_file_page(reg_flt, col, pos, count)
+
+        g = f = 0
+        offset = '0'
+        for _ in range(_ACTOR_TOTALS_WALK_PAGES):
+            cards, offset = await _cursor_search_page(
+                context, col, offset, 600, DEFAULT_MEDIA_MODE, gf, initial_groups, raw_fetch
+            )
+            g += sum(1 for card in cards if card.get('group'))
+            f += sum(1 for card in cards if not card.get('group'))
+            if not offset:
+                break
+        totals = (g, f)
+
+    if len(_ACTOR_TOTALS_CACHE) > 200:
+        _ACTOR_TOTALS_CACHE.clear()
+    _ACTOR_TOTALS_CACHE[key] = (time.time() + _ACTOR_TOTALS_TTL, totals)
+    return totals
 
 
 async def _ordered_file_page(q, col, offset, limit, plans=None):

@@ -153,6 +153,7 @@ class ActorSearchSyncTests(unittest.IsolatedAsyncioTestCase):
             self.addCleanup(p.stop)
         api._GH_CACHE.clear()
         api._SIB_CACHE.clear()
+        api._ACTOR_TOTALS_CACHE.clear()
         api.PREFETCH_CACHE.clear()
         api.TRENDING_CACHE.clear()
         app = web.Application()
@@ -272,6 +273,46 @@ class ActorSearchSyncTests(unittest.IsolatedAsyncioTestCase):
         data = await r.json()
         self.assertEqual(r.status, 200, data)
         self.assertEqual({x['file_id'] for x in data['results']}, {'a3', 's2'})
+
+    async def test_actor_search_totals_match_full_listing(self):
+        """Label ka gcount/fcount poore result stream ka sach ho — page count nahi
+        (screenshot bug: '21 groups' likha tha jabki next page par aur groups the)."""
+        await self._seed_media()
+        for params, expected in (
+            ({'gf': 'all', 'col': 'all', 'mode': 'none', 'group': '1'}, (2, 2)),
+            ({'gf': 'group', 'col': 'all', 'mode': 'none', 'group': '1'}, (2, 0)),
+            ({'gf': 'group', 'col': 'primary', 'mode': 'none', 'group': '1'}, (1, 0)),
+            ({'gf': 'single', 'col': 'all', 'mode': 'none', 'group': '0'}, (0, 6)),
+            ({'gf': 'single', 'col': 'archive', 'mode': 'none', 'group': '0'}, (0, 2)),
+        ):
+            with patch.object(actor_routes, 'MAX_WEB_RESULTS', 1):
+                r = await self.client.get('/api/actor/search', params={'id': self.actor_id, **params})
+                data = await r.json()
+                self.assertEqual(r.status, 200, data)
+                self.assertEqual((data.get('gcount'), data.get('fcount')), expected, params)
+
+                # Poora stream page karo — actual cards ka total bilkul wahi ho.
+                got_g = got_f = 0
+                offset, seen = '0', set()
+                for _ in range(30):
+                    r = await self.client.get('/api/actor/search',
+                                             params={'id': self.actor_id, 'offset': offset, **params})
+                    page = await r.json()
+                    self.assertEqual(r.status, 200, page)
+                    for card in page['results']:
+                        if card.get('group'):
+                            key = card.get('key')
+                            if key in seen:
+                                continue  # client jaisa group-card dedup
+                            seen.add(key)
+                            got_g += 1
+                        else:
+                            got_f += 1
+                    self.assertEqual((page.get('gcount'), page.get('fcount')), expected, params)
+                    offset = page.get('next_offset') or ''
+                    if not offset:
+                        break
+                self.assertEqual((got_g, got_f), expected, params)
 
     async def test_actor_search_pagination_for_grouped_and_single(self):
         await self._seed_media()

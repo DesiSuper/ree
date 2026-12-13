@@ -262,6 +262,34 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.cols["cloud"].find_one({"_id": "b"}))["group_id"], group["_id"])
         self.assertEqual((await self.cols["archive"].find_one({"_id": "c"}))["group_id"], group["_id"])
 
+    async def test_group_scan_uses_master_only_and_marks_every_copy(self):
+        # User rule: groups sirf MASTER collection ki files se bante hain.
+        # Primary me pari ek file jiska mirror NAHI hai wo group me nahi aayegi;
+        # group_id marks har copy (Primary/Cloud/Archive/Master) par lagte hain.
+        master = self.db.Master
+        with patch.object(api, "FILE_COLLECTIONS", {**self.cols, "master": master}), \
+                patch.object(db, "FILE_COLLECTIONS", {**self.cols, "master": master}):
+            await self.insert_files(doc("x", "Film 480p.mkv"),
+                                    doc("a", "Film 720p.mkv"), doc("b", "Film 1080p.mkv", "cloud"))
+            await master.insert_one(doc("a", "Film 720p.mkv"))
+            await master.insert_one(doc("b", "Film 1080p.mkv"))
+            await api._scan_all_groups()
+            self.assertEqual(api.SCAN_STATE.get("error"), "")
+            self.assertEqual(await self.groups.count_documents({}), 1)
+            group = await self.groups.find_one({})
+            # 'x' (Film 480p) ka master mirror nahi — scan ne use chhua bhi nahi.
+            self.assertEqual(set(group["members"]), {"a", "b"})
+            self.assertIsNone((await self.cols["primary"].find_one({"_id": "x"})).get("group_id"))
+            # group_id marks har copy par — jahan file hai wahan (yahan 'a'
+            # primary+master me, 'b' cloud+master me).
+            all_cols = {**self.cols, "master": master}
+            for col_name in ("primary", "master"):
+                row = await all_cols[col_name].find_one({"_id": "a"})
+                self.assertEqual(row and row.get("group_id"), group["_id"], col_name)
+            for col_name in ("cloud", "master"):
+                row = await all_cols[col_name].find_one({"_id": "b"})
+                self.assertEqual(row and row.get("group_id"), group["_id"], col_name)
+
     async def test_auto_group_respects_exclusion_in_any_collection(self):
         await self.insert_files(doc("a", "Film 720p.mkv"),
                                 doc("a", "Film 720p.mkv", "cloud", group_auto_excluded=True),

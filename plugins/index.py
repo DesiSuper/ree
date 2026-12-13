@@ -32,7 +32,9 @@ def _msg_key(msg):
 
 
 async def _safe_edit(msg, bot, text, reply_markup=None):
-    kwargs = {"reply_markup": reply_markup} if reply_markup is not None else {}
+    if reply_markup is None:
+        reply_markup = ui_keyboard([])
+    kwargs = {"reply_markup": reply_markup}
     for attempt in range(2):
         try:
             await msg.edit(text, **kwargs)
@@ -131,7 +133,7 @@ async def index_files(bot, query):
         chat = data_parts[2]
         lst_msg_id = data_parts[3]
 
-        await query.message.edit("📝 <b>Send the number of messages to skip:</b>\n\nSend <code>0</code> to start from beginning.")
+        await query.message.edit("📝 <b>Send the number of messages to skip:</b>\n\nSend <code>0</code> to start from beginning.", reply_markup=ui_keyboard([]))
 
         try:
             msg = await wait_for_user_message(bot, chat_id=query.message.chat.id, user_id=query.from_user.id, timeout=60)
@@ -139,7 +141,7 @@ async def index_files(bot, query):
             if not 0 <= skip <= int(lst_msg_id):
                 raise ValueError
         except (ValueError, TypeError, asyncio.TimeoutError):
-            return await query.message.edit("❌ Invalid number or Timeout. Try again.")
+            return await query.message.edit("❌ Invalid number or Timeout. Try again.", reply_markup=ui_keyboard([]))
         try:
             await msg.delete()
         except Exception:

@@ -1,4 +1,4 @@
-import asyncio, io, time, html, re, uuid
+import io, time, html, re, uuid
 from urllib.parse import urlencode, urlsplit
 from aiohttp import web
 from bson.objectid import ObjectId
@@ -7,7 +7,7 @@ from info import MAX_WEB_RESULTS, MEDIA_STORAGE_CHANNEL
 from database.ia_filterdb import actors, delete_actor_profile, delete_gallery_image_by_index
 # ✅ DRY: fast_json + DIRECTORY_CSS अब web_assets से आते हैं (पहले दोनों यहाँ copy थे)
 from web.web_assets import build_page, get_auth, fast_json, DIRECTORY_CSS, DIRECTORY_FILTER_CSS, DEFAULT_CATALOG_MODE, DEFAULT_MEDIA_MODE, render_category_picker
-from web.search_api import actor_search_page, actor_search_totals, _invalidate_search_caches, _GroupCursorLimitError, _GroupCursorStorageError
+from web.search_api import actor_search_page, _invalidate_search_caches, _GroupCursorLimitError, _GroupCursorStorageError
 from web.dashboard_routes import SEARCH_PANEL_CSS, GROUP_CARD_CSS, GROUP_ENGINE_JS
 from web.catalog_cards import render_catalog_card
 from web.catalog_search import CATALOG_PAGE_SIZE, catalog_page
@@ -874,11 +874,7 @@ async function triggerActorSearchAjax(fresh){{
         grid.className='res-grid mode-'+actMode+(selMode?' sel-mode':'');
         if(!d.results||!d.results.length){{
             actNextOffset=d.next_offset||'';actPageGroups[actOffset]=[];
-            if(resInfo&&resCount&&(typeof d.gcount==='number')&&(d.gcount||d.fcount)){{
-                var eParts=[];if(d.gcount)eParts.push(d.gcount+(d.gcount===1?' group':' groups'));if(d.fcount)eParts.push(d.fcount+(d.fcount===1?' file':' files'));
-                resCount.textContent=eParts.join(' · ')+(q?' for \"'+q+'\"':'');
-                resInfo.style.display='flex';
-            }}else if(resInfo)resInfo.style.display='none';
+            if(resInfo)resInfo.style.display='none';
             grid.innerHTML='<div class="empty"><p>No video assets matching filters found.</p>'+(actNextOffset?'<p>More results may be on the next page.</p>':'')+'</div>';
             document.getElementById('actor_page_box').style.display=(actNextOffset||actCurPage>1)?'flex':'none';
             document.getElementById('actor_pBtn').disabled=(actCurPage<=1);
@@ -891,9 +887,7 @@ async function triggerActorSearchAjax(fresh){{
         var rows=d.results.filter(function(f){{return !(f.group&&earlier[f.key]);}});
         actPageGroups[actOffset]=rows.filter(function(f){{return f.group;}}).map(function(f){{return f.key;}});
         if(resInfo&&resCount){{
-            var pg=rows.filter(function(f){{return f.group;}}).length;
-            var gCount=(typeof d.gcount==='number')?d.gcount:pg,
-                fCount=(typeof d.fcount==='number')?d.fcount:rows.length-pg;
+            var gCount=rows.filter(function(f){{return f.group;}}).length,fCount=rows.length-gCount;
             var parts=[];if(gCount)parts.push(gCount+(gCount===1?' group':' groups'));if(fCount)parts.push(fCount+(fCount===1?' file':' files'));
             resCount.textContent=parts.length?(parts.join(' · ')+(q?' for "'+q+'"':'')):'';
             resInfo.style.display=parts.length?'flex':'none';
@@ -979,20 +973,9 @@ async def api_actor_search_handler(req):
     if not search_query:
         return web.json_response({"results": [], "next_offset": "", "is_admin": role == "admin"}, dumps=fast_json)
 
-    async def _safe_totals():
-        try:
-            return await actor_search_totals(actor_id, search_query, final_tags, col, gf, want_group)
-        except Exception as exc:
-            logger.warning(f"actor totals failed: {exc}")
-            return None
-
     try:
-        # Page aur totals saath me — label ke counts search ko slow na karein.
-        (results_list, next_offset), totals = await asyncio.gather(
-            actor_search_page(
-                actor_id, search_query, final_tags, col, off, MAX_WEB_RESULTS, mode, gf, want_group
-            ),
-            _safe_totals(),
+        results_list, next_offset = await actor_search_page(
+            actor_id, search_query, final_tags, col, off, MAX_WEB_RESULTS, mode, gf, want_group
         )
     except ValueError:
         return web.json_response({"error": "Invalid or expired pagination cursor. Start the search again."}, status=400, dumps=fast_json)
@@ -1003,11 +986,7 @@ async def api_actor_search_handler(req):
     except Exception:
         return web.json_response({"error": "Search is temporarily unavailable."}, status=503, dumps=fast_json)
 
-    # Label ke real totals (kitne groups + kitne bina-group files) — poore filter ke.
-    payload = {"results": results_list, "next_offset": next_offset, "is_admin": role == "admin"}
-    if totals is not None:
-        payload["gcount"], payload["fcount"] = totals
-    return web.json_response(payload, dumps=fast_json)
+    return web.json_response({"results": results_list, "next_offset": next_offset, "is_admin": role == "admin"}, dumps=fast_json)
 
 # ─────────────────────────────────────────────────────────
 # ⚙️ PROFILE: UPDATE PROFILE DATA

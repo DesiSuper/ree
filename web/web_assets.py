@@ -155,6 +155,8 @@ CSS = """
 .poster-admin{position:absolute;bottom:0;left:0;right:0;display:flex;flex-wrap:wrap;gap:6px;padding:26px 8px 8px;background:linear-gradient(transparent,rgba(0,0,0,.88));opacity:0;visibility:hidden;transform:translateY(8px);transition:opacity .2s ease,transform .22s ease;pointer-events:none;z-index:4}
 .file-card.admin-active .poster-admin{opacity:1;visibility:visible;transform:translateY(0);pointer-events:all}
 .text-admin-row{display:none;gap:5px;padding:5px 11px 0;flex-wrap:wrap}
+.admin-row{display:flex;gap:6px;width:100%}
+.poster-admin .show-group-btn{display:block;position:static;transform:none;flex:1;min-width:0;padding:6px 0;border-radius:6px;font-size:11px;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none}
 .file-card.admin-active .text-admin-row{display:flex}
 .text-file-trigger:focus-visible,.grp-textinfo[role=button]:focus-visible,.grp-openhead[data-text-trigger]:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}
 .file-poster-trigger,.group-poster-trigger{position:absolute;inset:0;z-index:3;width:100%;height:100%;border:0;padding:0;background:transparent;cursor:pointer}

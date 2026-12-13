@@ -230,8 +230,16 @@ function dashboardFileAction(button, action){
 }
 function cardHtml(f,nested){
     FILE_DATA[f.file_id]=f;
-    var actions=isAdminView?`<button class="btn-edit" onclick="event.stopPropagation();dashboardFileAction(this,'edit')">&#9999; Edit</button><button class="btn-edit" onclick="event.stopPropagation();dashboardFileAction(this,'merge')">&#128256; Merge</button><button class="btn-del" onclick="event.stopPropagation();dashboardFileAction(this,'delete')">&#128465; Delete</button><button class="btn-edit" onclick="event.stopPropagation();dashboardFileAction(this,'group')">&#128279; Group</button>`:'';
-    if(isAdminView&&f.gid)actions+=`<button class="btn-edit" onclick="event.stopPropagation();dashboardFileAction(this,'remove')">&#10006; Remove</button>`;
+    var actions='';
+    if(isAdminView){
+        var bEdit=`<button class="btn-edit" onclick="event.stopPropagation();dashboardFileAction(this,'edit')">&#9999; Edit</button>`;
+        var bMerge=`<button class="btn-edit" onclick="event.stopPropagation();dashboardFileAction(this,'merge')">&#128256; Merge</button>`;
+        var bDel=`<button class="btn-del" onclick="event.stopPropagation();dashboardFileAction(this,'delete')">&#128465; Delete</button>`;
+        var bGroup=`<button class="btn-edit" onclick="event.stopPropagation();dashboardFileAction(this,'group')">&#128279; Group</button>`;
+        var bRemove=f.gid?`<button class="btn-edit" onclick="event.stopPropagation();dashboardFileAction(this,'remove')">&#10006; Remove</button>`:'';
+        if(f.gid||f.group_num)actions=bEdit+bDel+bGroup+bRemove+'<!--row-->__SG__'+bMerge;
+        else actions=bEdit+bMerge+bDel+bGroup;
+    }
     return renderMediaFile(f,pMode,{nested:nested,selected:!!SEL[f.file_id],admin:isAdminView,actions:actions,play:"playDashboardFile(this.closest('.file-card').dataset.fid,this.closest('.file-card'))"});
 }
 

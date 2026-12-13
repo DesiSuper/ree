@@ -54,6 +54,12 @@ function renderMediaFile(f, mode, opts) {
     var hasGroup = !!(f.gid || f.group_num);
     var showGroupBtn = (hasGroup && !opts.nested) ? `<button type="button" class="show-group-btn" onclick="toggleShowGroup(this,'${fid}')">&#128101; Show Group</button>` : '';
     var trigger = (opts.admin || hasGroup) ? `<button type="button" class="file-poster-trigger" aria-label="${opts.admin ? 'Show file editing options' : 'Show group options'}" aria-expanded="false" onclick="posterTap(this.closest('.file-card'),event)"></button>` : '';
+    if(!text&&showGroupBtn&&actions.indexOf('<!--row-->')>=0){
+        actions=actions.split('<!--row-->').map(function(r){return '<div class="admin-row">'+r.split('__SG__').join(showGroupBtn)+'</div>';}).join('');
+        showGroupBtn='';
+    }else{
+        actions=actions.split('<!--row-->').join('').split('__SG__').join('');
+    }
     var visual = text ? '<div class="fc-text-info">'+badges+'</div>'+(opts.admin?'<div class="text-admin-row">'+actions+'</div>':'') :
         '<div class="poster-box" id="poster-box-'+fid+'"><img src="'+mediaEscape(f.tg_thumb || '')+'" id="img-poster-'+fid+'" class="fc-poster" onload="this.classList.add(\'loaded\')" onerror="handleThumbError(this.closest(\'.file-card\').dataset.fid)" loading="lazy" decoding="async"><div class="poster-top">'+badges+'</div>'+trigger+showGroupBtn+(opts.admin?'<div class="poster-admin">'+actions+'</div>':'')+'</div>';
     var control = opts.admin && text ? ' role="button" tabindex="0" aria-label="Show file editing options" aria-expanded="false" onclick="textFileClick(this,event)" onkeydown="textFileKey(this,event)"' : '';

@@ -26,7 +26,8 @@ class script(object):
 <b>🗄️ <u>Data Centre (Total: {}):</u></b>
 <blockquote><b>🟢 Primary:</b> <code>{}</code> (🖼️ <code>{}</code>)
 <b>🔵 Cloud:</b> <code>{}</code> (🖼️ <code>{}</code>)
-<b>🟠 Archive:</b> <code>{}</code> (🖼️ <code>{}</code>)</blockquote>
+<b>🟠 Archive:</b> <code>{}</code> (🖼️ <code>{}</code>)
+<b>🌟 Master:</b> <code>{}</code> (🖼️ <code>{}</code>)</blockquote>
 
 <b>🗂️ <u>Universal Directory (Total: {}):</u></b>
 <blockquote><b>🎭 Actors:</b> <code>{}</code>
@@ -50,7 +51,8 @@ class script(object):
 <blockquote><b>🚀 Total Titles:</b> <code>{}</code>
 <b>🟢 Primary:</b> <code>{}</code>
 <b>🔵 Cloud:</b> <code>{}</code>
-<b>🟠 Archive:</b> <code>{}</code></blockquote>
+<b>🟠 Archive:</b> <code>{}</code>
+<b>🌟 Master (Unique):</b> <code>{}</code></blockquote>
 
 <b>🗂️ <u>Universal Directory:</u></b>
 <blockquote><b>🌟 Total Profiles:</b> <code>{}</code>
@@ -93,6 +95,8 @@ Choose a category below. 👇</b>"""
 • /web_users - Web users
 {repair_command}• /restart - Restart bot
 • /sendAll on|off - Toggle Send All group buttons
+• /mode - Choose search collection (Master/Primary/Cloud/Archive/All)
+• /sync_master - Backfill Master from Primary/Cloud/Archive
 • /users - Export users.txt backup
 • /chats - Export chats.txt backup
 

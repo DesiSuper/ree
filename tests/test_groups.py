@@ -183,6 +183,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             patch.object(db, "primary", self.cols["primary"]),
             patch.object(db, "cloud", self.cols["cloud"]), patch.object(db, "archive", self.cols["archive"]),
             patch.object(db, "groups", self.groups),
+            patch.object(db, "FILE_COLLECTIONS", dict(self.cols)),
             patch.object(self.groups, "aggregate", AsyncMock(wraps=self.groups.aggregate)),
         ]
         for p in patches:
@@ -742,6 +743,8 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
               patch.object(bot_module, "ADMINS", []), patch.object(bot_module, "LOG_CHANNEL", None),
               patch.object(bot_module, "STARTUP_GROUP_SCAN", True),
               patch.object(bot_module, "load_send_all_setting", AsyncMock()),
+              patch.object(bot_module, "load_search_mode", AsyncMock()),
+              patch.object(bot_module, "master_needs_backfill", AsyncMock(return_value=False)),
               patch.object(api, "_scan_all_groups", delayed_scan)):
             await asyncio.wait_for(instance.start(), 2)
             await asyncio.wait_for(entered.wait(), 2)
@@ -1162,7 +1165,9 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
                                          doc("wrong", "Film (2023) 720p.mkv")])
         cloud = Collection("Cloud", [doc("b", "Film.2024.1080p.mkv")])
         archive = Collection("Archive", [])
-        with patch.object(db, "primary", primary), patch.object(db, "cloud", cloud), patch.object(db, "archive", archive):
+        with patch.object(db, "primary", primary), patch.object(db, "cloud", cloud), \
+             patch.object(db, "archive", archive), \
+             patch.object(db, "FILE_COLLECTIONS", {"primary": primary, "cloud": cloud, "archive": archive}):
             rows = await db.find_phrase_files("film 2024")
             self.assertEqual({row["_id"] for row in rows}, {"a", "b"})
             self.assertIn("$text", primary.query)

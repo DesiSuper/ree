@@ -1069,6 +1069,7 @@ SEARCH_ZONE = (
                 '<span class="cdd-arrow" aria-hidden="true">&#9660;</span>'
                 '<div class="cdd-menu" id="cddColMenu" style="display:none">'
                     '<button type="button" class="cdd-item selected" data-val="all" onclick="pickCol(\'all\',\'All\',this,event)">All</button>'
+                    '<button type="button" class="cdd-item" data-val="master" onclick="pickCol(\'master\',\'\U0001f31f Master\',this,event)">\U0001f31f Master</button>'
                     '<button type="button" class="cdd-item" data-val="primary" onclick="pickCol(\'primary\',\'\U0001f7e2 Primary\',this,event)">\U0001f7e2 Primary</button>'
                     '<button type="button" class="cdd-item" data-val="cloud" onclick="pickCol(\'cloud\',\'\U0001f535 Cloud\',this,event)">\U0001f535 Cloud</button>'
                     '<button type="button" class="cdd-item" data-val="archive" onclick="pickCol(\'archive\',\'\U0001f7e0 Archive\',this,event)">\U0001f7e0 Archive</button>'

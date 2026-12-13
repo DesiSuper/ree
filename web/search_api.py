@@ -26,7 +26,7 @@ from utils import temp, get_size, is_premium, get_duration_str
 from stream_security import sign_params, STREAM_TTL, verify
 from info import BIN_CHANNEL, ADMINS, BOT_TOKEN, MAX_WEB_RESULTS, MAX_THUMB_CACHE, IS_PREMIUM, MEDIA_STORAGE_CHANNEL
 # यहाँ db_stats के लिए 'db as filter_db' ऐड किया गया है
-from database.ia_filterdb import COLLECTIONS, FILE_COLLECTIONS, groups, group_seq, group_search_cursors, get_files_by_ids, find_phrase_files, search_groups, get_groups_by_ids, get_search_results, get_recent_files, db as filter_db, delete_single_file, build_media_meta, doc_resolution_text, msg_media, FILE_PROJECTION, FILE_PROJECTION_SCORED, GROUP_PROJECTION, _build_regex, _strict_text_query, build_query_filter, build_actor_search_filter, unpack_new_file_id
+from database.ia_filterdb import COLLECTIONS, FILE_COLLECTIONS, groups, group_seq, group_search_cursors, get_files_by_ids, find_phrase_files, search_groups, get_groups_by_ids, get_search_results, get_recent_files, db as filter_db, delete_single_file, build_media_meta, doc_resolution_text, msg_media, FILE_PROJECTION, FILE_PROJECTION_SCORED, GROUP_PROJECTION, _build_regex, _strict_text_query, build_query_filter, build_actor_search_filter, unpack_new_file_id, propagate_file_edit
 from web.utils.custom_dl import TGCustomYield
 from web.utils.media_info import get_media_info, prime_media_info
 from media_probe import probe_telegram_file, should_probe_media
@@ -2312,6 +2312,13 @@ async def api_edit_name(req):
         if not fid or col not in COLLECTIONS or target_col not in COLLECTIONS:
             return web.json_response({"error": "Missing structural inputs!"}, status=400, dumps=fast_json)
 
+        # 🌟 Master auto-managed mirror hai: usse move karna allowed nahi (rename
+        # on Master allowed hai — wo propagate hokar sari copies par jaata hai).
+        if "master" in (col, target_col) and col != target_col:
+            return web.json_response(
+                {"error": "Master is auto-managed — move between Primary, Cloud and Archive only."},
+                status=400, dumps=fast_json)
+
         doc = await COLLECTIONS[col].find_one({"_id": fid})
         if not doc:
             return web.json_response({"error": "File not found in database!"}, status=404, dumps=fast_json)
@@ -2337,7 +2344,17 @@ async def api_edit_name(req):
             if clear_quality:
                 update["$unset"] = {"quality_override": ""}
             await COLLECTIONS[col].update_one({"_id": fid}, update)
-        
+
+        # 🌟 Edit ko file ki SARI copies par le jao (Master mirror + doosre
+        # sources) — warna Master-based search purana naam dikhata rehta.
+        await propagate_file_edit(
+            fid,
+            name=new_name or None,
+            caption=add_caption,
+            quality=(quality.strip() if (quality is not None and quality.strip()) else None),
+            clear_quality=clear_quality,
+        )
+
         if new_name:
             # Keep group-first search in sync with an edited member filename.
             await groups.update_many({"files.id": fid}, {
@@ -2413,6 +2430,10 @@ async def _cleanup_deleted_copy(fid, deleted_col):
         thumb_cache.pop(f"{deleted_col}:{fid}", None)
         remaining, source = None, ""
         for name, col in FILE_COLLECTIONS.items():
+            # Master mirror ko "kahin aur zinda" nahi maante — liveness ka jawab
+            # sirf source copies (Primary/Cloud/Archive) dete hain.
+            if name == "master":
+                continue
             remaining = await col.find_one({"_id": fid}, {"file_name": 1})
             if remaining:
                 source = name
@@ -2531,7 +2552,13 @@ async def _scan_all_groups():
         existing = [group async for group in groups.find({})]
         st["existing_groups"] = len(existing)
         owner = {fid: str(group["_id"]) for group in existing for fid in (group.get("members") or [])}
-        for col in FILE_COLLECTIONS.values():
+        # 🌟 Groups sirf MASTER ke files se bante hain. Master = Primary/Cloud/
+        # Archive ka deduped union, isliye ek hi file ek hi baar dikhti hai —
+        # scan 2/3 kam padhta hai aur duplicate copies se dobara group nahi banta.
+        # (Master na ho — tests/legacy — to purana fallback: teeno sources.)
+        master_scan = "master" in FILE_COLLECTIONS
+        scan_cols = {"master": FILE_COLLECTIONS["master"]} if master_scan else FILE_COLLECTIONS
+        for col in scan_cols.values():
             try:
                 st["total"] += await col.estimated_document_count()
             except Exception:
@@ -2542,7 +2569,7 @@ async def _scan_all_groups():
         excluded_ids, fix_set, fix_unset = set(), defaultdict(list), defaultdict(list)
         projection = {"file_name": 1, "duration": 1, "duration_seconds": 1,
                       "group_id": 1, "group_auto_excluded": 1}
-        for cname, col in FILE_COLLECTIONS.items():
+        for cname, col in scan_cols.items():
             async for doc in col.find({}, projection).batch_size(2000):
                 st["scanned"] += 1
                 if st["scanned"] % 2000 == 0:
@@ -2552,14 +2579,24 @@ async def _scan_all_groups():
                 seconds = duration_seconds(doc)
                 if seconds:
                     runtimes[fid].add(seconds)
-                locations[fid].append(cname)
+                if master_scan:
+                    # Marks SARI copies par lagne chahiye (sources + mirror) —
+                    # scan sirf Master dekh raha hai, par source copies par bhi
+                    # group_id mark chahiye taaki per-collection filters sahi rahen.
+                    if fid not in locations:
+                        locations[fid] = list(FILE_COLLECTIONS)
+                else:
+                    locations[fid].append(cname)
                 if doc.get("group_auto_excluded") and fid not in owner:
                     excluded_ids.add(fid)
                 observed, actual = doc.get("group_id"), owner.get(fid)
+                marks_targets = locations[fid] if master_scan else (cname,)
                 if actual and observed != actual:
-                    fix_set[(cname, actual)].append(fid)
+                    for cn in marks_targets:
+                        fix_set[(cn, actual)].append(fid)
                 elif not actual and observed:
-                    fix_unset[(cname, observed)].append(fid)
+                    for cn in marks_targets:
+                        fix_unset[(cn, observed)].append(fid)
         for fid, row in canonical.items():
             values = runtimes[fid]
             row["duration_seconds"] = next(iter(values)) if len(values) == 1 else 0

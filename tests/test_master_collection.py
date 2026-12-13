@@ -1,0 +1,269 @@
+"""Master collection: deduped mirror, index-time auto-fill, group/search source.
+
+User rules under test:
+- indexing into Primary/Cloud/Archive works exactly as before;
+- every indexed file ALSO lands in Master at index time;
+- Master never holds a second copy of a file (first copy wins);
+- groups build from Master; default bot search comes from Master;
+- deleting the last source copy removes the stale Master mirror;
+- deleting from Master removes the file everywhere (recycle per source copy);
+- restoring a file re-creates its Master mirror.
+"""
+import os
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+for key, value in {
+    "API_ID": "1", "API_HASH": "test", "BOT_TOKEN": "1:test", "ADMINS": "1",
+    "LOG_CHANNEL": "-1001", "BIN_CHANNEL": "-1002",
+    "DATABASE_URL": "mongodb://localhost:27017", "URL": "https://example.com",
+    "UPI_ID": "test@upi", "UPI_NAME": "Test Merchant", "RECEIPT_SEND_USERNAME": "@admin",
+}.items():
+    os.environ.setdefault(key, value)
+
+from mongomock_motor import AsyncMongoMockClient
+
+from database import ia_filterdb as db_layer
+
+
+class MasterCollectionTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.mongo = AsyncMongoMockClient()
+        store = self.mongo.test
+        self.cols = {
+            "primary": store.Primary,
+            "cloud": store.Cloud,
+            "archive": store.Archive,
+            "master": store.Master,
+        }
+        self.recycle = store.RecycleBin
+        self.groups = store.QualityGroups
+        self.patches = [
+            patch.object(db_layer, "COLLECTIONS", {**self.cols, "actors": store.Actors}),
+            patch.object(db_layer, "FILE_COLLECTIONS", dict(self.cols)),
+            patch.object(db_layer, "primary", self.cols["primary"]),
+            patch.object(db_layer, "cloud", self.cols["cloud"]),
+            patch.object(db_layer, "archive", self.cols["archive"]),
+            patch.object(db_layer, "master", self.cols["master"]),
+            patch.object(db_layer, "recycle_bin", self.recycle),
+            patch.object(db_layer, "groups", self.groups),
+            patch.object(db_layer, "_backup_before_delete", AsyncMock()),
+        ]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _media(self, fid, name):
+        return SimpleNamespace(file_id=fid, file_name=name, file_size=1024,
+                               mime_type="video/mp4", width=1280, height=720,
+                               duration=60, caption="")
+
+    async def _seed(self, collection, fid, name="Film 1080p.mkv", **extra):
+        doc = {"_id": fid, "file_name": name, "file_ref": f"ref-{fid}", "file_size": 1024}
+        doc.update(extra)
+        await self.cols[collection].insert_one(doc)
+        return doc
+
+    # ── index-time mirroring + dedup ──────────────────────────────────────
+    async def test_batch_save_mirrors_into_master_without_duplicates(self):
+        with patch.object(db_layer, "unpack_new_file_id", side_effect=lambda f: f"u_{f}"), \
+             patch.object(db_layer, "media_true_type", return_value="video"), \
+             patch.object(db_layer, "should_probe_media", return_value=False):
+            saved, dup, errs = await db_layer.save_files_batch(
+                [self._media("f1", "Alpha.mkv"), self._media("f1", "Alpha.mkv")],
+                collection_type="primary")
+
+        # Source behaviour is unchanged: one saved, one in-batch duplicate.
+        self.assertEqual((saved, dup, errs), (1, 1, 0))
+        # Master got the file exactly once.
+        self.assertEqual(await self.cols["master"].count_documents({}), 1)
+        self.assertEqual((await self.cols["master"].find_one({"_id": "u_f1"}))["file_name"], "Alpha mkv")
+
+        # The same file indexed into Cloud stays out of Master (first copy wins).
+        with patch.object(db_layer, "unpack_new_file_id", side_effect=lambda f: f"u_{f}"), \
+             patch.object(db_layer, "media_true_type", return_value="video"), \
+             patch.object(db_layer, "should_probe_media", return_value=False):
+            await db_layer.save_files_batch([self._media("f1", "Alpha.mkv")], collection_type="cloud")
+        self.assertEqual(await self.cols["cloud"].count_documents({}), 1)
+        self.assertEqual(await self.cols["master"].count_documents({}), 1)
+
+    async def test_batch_save_into_master_target_does_not_double_insert(self):
+        with patch.object(db_layer, "unpack_new_file_id", side_effect=lambda f: f"u_{f}"), \
+             patch.object(db_layer, "media_true_type", return_value="video"), \
+             patch.object(db_layer, "should_probe_media", return_value=False):
+            saved, dup, errs = await db_layer.save_files_batch(
+                [self._media("f9", "Solo.mkv")], collection_type="master")
+        self.assertEqual((saved, dup, errs), (1, 0, 0))
+        self.assertEqual(await self.cols["master"].count_documents({}), 1)
+
+    # ── one-time backfill ─────────────────────────────────────────────────
+    async def test_sync_master_backfills_and_dedupes_cross_copies(self):
+        await self._seed("primary", "a", "One.mkv")
+        await self._seed("cloud", "a", "One.mkv")   # same file, second copy
+        await self._seed("archive", "b", "Two.mkv")
+
+        self.assertTrue(await db_layer.master_needs_backfill())
+        stats = await db_layer.sync_master_collection()
+        self.assertEqual(stats["scanned"], 3)
+        self.assertEqual(stats["copied"], 2)         # deduped: 'a' once + 'b'
+        self.assertEqual(stats["existing"], 1)
+        self.assertEqual(await self.cols["master"].count_documents({}), 2)
+
+        # Re-running heals nothing new and never duplicates.
+        stats = await db_layer.sync_master_collection()
+        self.assertEqual(stats["copied"], 0)
+        self.assertEqual(await self.cols["master"].count_documents({}), 2)
+        self.assertFalse(await db_layer.master_needs_backfill())
+
+    # ── delete semantics ──────────────────────────────────────────────────
+    async def test_source_delete_keeps_mirror_until_last_copy_is_gone(self):
+        await self._seed("primary", "a")
+        await self._seed("cloud", "a")
+        await db_layer.sync_master_collection()
+        self.assertEqual(await self.cols["master"].count_documents({}), 1)
+
+        # First copy deleted → file still lives in Cloud → mirror stays.
+        self.assertTrue(await db_layer.delete_single_file("a", "primary", deleted_by=1))
+        self.assertEqual(await self.cols["master"].count_documents({}), 1)
+
+        # Last copy deleted → stale mirror is pruned.
+        self.assertTrue(await db_layer.delete_single_file("a", "cloud", deleted_by=1))
+        self.assertEqual(await self.cols["master"].count_documents({}), 0)
+        # Source copies were recycled (restorable), the mirror was not.
+        self.assertEqual(await self.recycle.count_documents({}), 2)
+
+    async def test_master_delete_cascades_to_all_source_collections(self):
+        await self._seed("primary", "a")
+        await self._seed("archive", "a")
+        await db_layer.sync_master_collection()
+
+        self.assertTrue(await db_layer.delete_single_file("a", "master", deleted_by=7))
+        self.assertEqual(await self.cols["master"].count_documents({}), 0)
+        self.assertEqual(await self.cols["primary"].count_documents({}), 0)
+        self.assertEqual(await self.cols["archive"].count_documents({}), 0)
+        # Each source copy is restorable from the Recycle Bin.
+        self.assertEqual(await self.recycle.count_documents({}), 2)
+
+    async def test_delete_files_prunes_master_orphans(self):
+        await self._seed("primary", "a", "Alpha.mkv")
+        await self._seed("primary", "b", "Beta.mkv")
+        await self._seed("cloud", "b", "Beta.mkv")
+        await db_layer.sync_master_collection()
+
+        deleted = await db_layer.delete_files("Alpha", "primary", deleted_by=1)
+        self.assertEqual(deleted, 1)
+        self.assertIsNone(await self.cols["master"].find_one({"_id": "a"}))
+        # 'b' still has a Cloud copy → its mirror survives.
+        self.assertIsNotNone(await self.cols["master"].find_one({"_id": "b"}))
+
+    async def test_restore_re_creates_master_mirror(self):
+        await self._seed("primary", "a")
+        await db_layer.sync_master_collection()
+        self.assertTrue(await db_layer.delete_single_file("a", "primary", deleted_by=1))
+        self.assertEqual(await self.cols["master"].count_documents({}), 0)
+
+        total, docs = await db_layer.list_recycle_files()
+        self.assertEqual(total, 1)
+        result = await db_layer.restore_recycle_file(docs[0]["_id"])
+        self.assertTrue(result["ok"])
+        self.assertIsNotNone(await self.cols["primary"].find_one({"_id": "a"}))
+        self.assertIsNotNone(await self.cols["master"].find_one({"_id": "a"}))
+
+    async def test_restore_with_live_mirror_only_counts_real_source_copies(self):
+        # A stale mirror must not make restore claim "already live".
+        await self._seed("master", "ghost")
+        await self.recycle.insert_one({
+            "source_col": "primary", "file_id": "ghost",
+            "file_name": "Ghost.mkv", "deleted_at": 1,
+            "original": {"_id": "ghost", "file_name": "Ghost.mkv", "file_ref": "ref-ghost"},
+        })
+        from bson import ObjectId
+        rid = (await self.recycle.find_one({"file_id": "ghost"}))["_id"]
+        result = await db_layer.restore_recycle_file(rid)
+        self.assertTrue(result["ok"])
+        self.assertNotIn("already", result)
+        self.assertIsNotNone(await self.cols["primary"].find_one({"_id": "ghost"}))
+
+    # ── search / group helpers honour Master ──────────────────────────────
+    async def test_get_files_by_ids_prefers_master_and_falls_back_to_sources(self):
+        await self._seed("master", "m1", "Master One.mkv")
+        await self._seed("cloud", "s1", "Source One.mkv")
+        docs = await db_layer.get_files_by_ids(["m1", "s1", "missing"])
+        by_id = {d["_id"]: d for d in docs}
+        self.assertEqual(set(by_id), {"m1", "s1"})
+        self.assertEqual(by_id["m1"]["source_col"], "master")
+        self.assertEqual(by_id["s1"]["source_col"], "cloud")
+
+    async def test_get_file_details_falls_back_to_master(self):
+        await self._seed("master", "only-mirror", "Mirror.mkv")
+        doc = await db_layer.get_file_details("only-mirror")
+        self.assertIsNotNone(doc)
+        self.assertEqual(doc["file_id"], "only-mirror")
+
+    async def test_find_phrase_files_scans_master_only_when_present(self):
+        # All-stop-word phrase → pure regex path (mongomock has no $text).
+        await self._seed("master", "m1", "The Of Everything.mkv")
+        await self._seed("primary", "p1", "The Of Nothing.mkv")  # not backfilled
+        found = await db_layer.find_phrase_files("the of")
+        self.assertEqual([d["_id"] for d in found], ["m1"])
+
+    # ── rename propagation keeps every copy in sync ───────────────────────
+    async def test_propagate_file_edit_updates_all_copies(self):
+        await self._seed("primary", "a", "Old Name.mkv")
+        await self._seed("cloud", "a", "Old Name.mkv")
+        await db_layer.sync_master_collection()
+        await db_layer.propagate_file_edit("a", name="New Name", caption="Tag",
+                                           quality="1080p")
+        for name in ("primary", "cloud", "master"):
+            doc = await self.cols[name].find_one({"_id": "a"})
+            self.assertEqual(doc["file_name"], "New Name", name)
+            self.assertEqual(doc["caption"], "Tag", name)
+            self.assertEqual(doc["quality_override"], "1080p", name)
+        await db_layer.propagate_file_edit("a", clear_quality=True)
+        for name in ("primary", "cloud", "master"):
+            self.assertNotIn("quality_override", await self.cols[name].find_one({"_id": "a"}))
+
+
+class SearchModeCommandTests(unittest.IsolatedAsyncioTestCase):
+    """/mode — bot admin chooses the search collection (default: master)."""
+
+    async def test_mode_callback_switches_and_persists_for_admins_only(self):
+        from plugins import commands as cmd
+        from utils import temp
+
+        saved = temp.SEARCH_MODE
+        self.addCleanup(lambda: setattr(temp, "SEARCH_MODE", saved))
+
+        message = SimpleNamespace(edit_text=AsyncMock())
+        admin_q = SimpleNamespace(data="mode#primary", message=message,
+                                  from_user=SimpleNamespace(id=1), answer=AsyncMock())
+        with patch.object(cmd.db, "set_search_mode", AsyncMock()) as persist:
+            await cmd.search_mode_cb(None, admin_q)
+        persist.assert_awaited_once_with("primary")
+        self.assertEqual(temp.SEARCH_MODE, "primary")
+        self.assertIn("PRIMARY", admin_q.answer.await_args.args[0])
+
+        user_q = SimpleNamespace(data="mode#archive", message=message,
+                                 from_user=SimpleNamespace(id=9), answer=AsyncMock())
+        await cmd.search_mode_cb(None, user_q)
+        self.assertIn("Admin", user_q.answer.await_args.args[0])
+        self.assertEqual(temp.SEARCH_MODE, "primary")  # unchanged
+
+    async def test_mode_command_shows_all_choices_and_defaults_to_master(self):
+        from plugins import commands as cmd
+        from utils import temp
+
+        self.assertEqual(temp.SEARCH_MODE, "master")
+        message = SimpleNamespace(reply=AsyncMock())
+        await cmd.search_mode_cmd(None, message)
+        text = message.reply.await_args.args[0]
+        markup = message.reply.await_args.kwargs["reply_markup"]
+        buttons = [b for row in markup.inline_keyboard for b in row]
+        labels = " ".join(b.text for b in buttons)
+        self.assertIn("Master", labels)
+        self.assertIn("Primary", labels)
+        self.assertIn("Cloud", labels)
+        self.assertIn("Archive", labels)
+        self.assertIn("All", labels)
+        self.assertIn("Master", text)

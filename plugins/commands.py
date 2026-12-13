@@ -15,6 +15,7 @@ from database.ia_filterdb import (
     db_count_documents, get_file_details, delete_files,
     get_directory_counts, get_post_category_counts,
     get_group_for_file, get_files_by_ids, get_groups_by_ids,
+    sync_master_collection, is_master_sync_running,
 )
 from database.users_chats_db import db
 
@@ -90,6 +91,12 @@ async def load_send_all_setting():
     logger.info("📦 Send All group buttons: %s", "ON" if temp.SEND_ALL_ENABLED else "OFF")
 
 
+async def load_search_mode():
+    """Load the global search-source mode (default: master)."""
+    temp.SEARCH_MODE = await db.get_search_mode()
+    logger.info("🔎 Search mode: %s", temp.SEARCH_MODE.upper())
+
+
 def _group_member_order(group):
     """Members in episode order for series groups, saved order otherwise."""
     members = list(dict.fromkeys(str(x) for x in (group.get("members") or [])))
@@ -161,21 +168,23 @@ async def build_stats_texts():
 
     uptime = get_readable_time(time_now() - temp.START_TIME)
 
-    # STATUS_TXT → 21 placeholders
+    # STATUS_TXT → 23 placeholders
     admin_text = script.STATUS_TXT.format(
         users, chats, premium,
         f.get('total', 0),
         f.get('primary', 0), f.get('primary_thumb', 0),
         f.get('cloud', 0), f.get('cloud_thumb', 0),
         f.get('archive', 0), f.get('archive_thumb', 0),
+        f.get('master', 0), f.get('master_thumb', 0),
         dir_total, dir_actors, dir_apps, dir_web,
         post_total, post_movies, post_webseries, post_appvid, post_porn,
         f.get('total_thumb', 0), uptime
     )
 
-    # USER_STATUS_TXT → 10 placeholders
+    # USER_STATUS_TXT → 11 placeholders
     user_text = script.USER_STATUS_TXT.format(
         f.get('total', 0), f.get('primary', 0), f.get('cloud', 0), f.get('archive', 0),
+        f.get('master', 0),
         dir_total, dir_actors, dir_apps, dir_web, post_total, uptime
     )
     return admin_text, user_text
@@ -307,6 +316,125 @@ async def send_all_toggle(client, message):
     await message.reply(
         f"✅ Send All buttons are now <b>{'ON' if enabled else 'OFF'}</b>."
     )
+
+
+# ─────────────────────────────────────────────
+# 🔍 SEARCH MODE SWITCH — /mode (BOT ADMIN)
+# डिफ़ॉल्ट मोड MASTER (deduped union): हर फाइल एक ही बार, तेज़ सर्च, कोई
+# duplicate result नहीं। एडमिन चाहे तो किसी एक collection (या all) पर
+# सर्च मोड स्विच कर सकता है — यह मोड पूरे बॉट (PM + groups) पर लागू होता है।
+# ─────────────────────────────────────────────
+SEARCH_MODE_LABELS = {
+    "master": "🌟 Master",
+    "primary": "🟢 Primary",
+    "cloud": "🔵 Cloud",
+    "archive": "🟠 Archive",
+    "all": "🔀 All",
+}
+
+
+def _search_mode_text(current):
+    return (
+        "🔍 <b>Search Mode</b>\n\n"
+        f"Current: <b>{SEARCH_MODE_LABELS.get(current, current.upper())}</b>\n\n"
+        "• <b>🌟 Master</b> — default; Primary + Cloud + Archive का deduped union "
+        "(हर फाइल एक ही बार — fastest, no duplicates)\n"
+        "• <b>Primary / Cloud / Archive</b> — सिर्फ़ उसी collection में सर्च\n"
+        "• <b>🔀 All</b> — तीनों collections merge (duplicate copies भी दिख सकती हैं)\n\n"
+        "यह मोड पूरे बॉट (PM + groups) पर लागू होता है।"
+    )
+
+
+def _search_mode_markup(current):
+    def label(mode):
+        return ("✅ " if mode == current else "") + SEARCH_MODE_LABELS[mode]
+
+    return ui_keyboard([
+        [
+            ui_button(label("master"), callback_data="mode#master"),
+            ui_button(label("primary"), callback_data="mode#primary"),
+        ],
+        [
+            ui_button(label("cloud"), callback_data="mode#cloud"),
+            ui_button(label("archive"), callback_data="mode#archive"),
+        ],
+        [
+            ui_button(label("all"), callback_data="mode#all"),
+        ],
+        [
+            ui_button("❌ Close", callback_data="close_data"),
+        ],
+    ])
+
+
+@Client.on_message(filters.command("mode") & filters.user(ADMINS))
+async def search_mode_cmd(client, message):
+    await message.reply(_search_mode_text(temp.SEARCH_MODE),
+                        reply_markup=_search_mode_markup(temp.SEARCH_MODE))
+
+
+@Client.on_callback_query(filters.regex(r"^mode#"))
+async def search_mode_cb(client, query):
+    if not query.from_user or query.from_user.id not in ADMINS:
+        return await query.answer("❌ Admin access required.", show_alert=True)
+    mode = query.data.split("#", 1)[1].strip().lower()
+    if mode not in SEARCH_MODE_LABELS:
+        return await query.answer("❌ Invalid search mode.", show_alert=True)
+    temp.SEARCH_MODE = mode
+    try:
+        await db.set_search_mode(mode)
+    except Exception as e:
+        logger.error("Could not persist search mode: %s", e)
+        return await query.answer(
+            f"⚠️ Mode is {mode.upper()} for this run, but saving to DB failed.",
+            show_alert=True,
+        )
+    await query.answer(f"✅ Search mode: {mode.upper()}")
+    try:
+        await query.message.edit_text(_search_mode_text(mode),
+                                      reply_markup=_search_mode_markup(mode))
+    except Exception:
+        logger.debug("Could not refresh search-mode panel", exc_info=True)
+
+
+# ─────────────────────────────────────────────
+# 🌟 MASTER SYNC — /sync_master (BOT ADMIN)
+# पुरानी files जो Master में अभी नहीं हैं, वहाँ mirror करता है (एक बार का
+# backfill + हमेशा के लिए gap-healer). Index-time mirror अपने आप चलता रहता है।
+# ─────────────────────────────────────────────
+@Client.on_message(filters.command("sync_master") & filters.user(ADMINS))
+async def sync_master_cmd(client, message):
+    if is_master_sync_running():
+        return await message.reply("⏳ Master sync पहले से चल रहा है — खत्म होने दें।")
+    msg = await message.reply(
+        "🔄 <b>Master sync started...</b>\n"
+        "Primary / Cloud / Archive → Master (sirf missing copies)."
+    )
+
+    async def _run():
+        try:
+            stats = await sync_master_collection()
+            if stats is None:
+                text = "❌ Master collection is not available on this deployment."
+            elif stats.get("error"):
+                text = f"⚠️ Master sync {stats['error']}."
+            else:
+                text = (
+                    "✅ <b>Master sync complete</b>\n\n"
+                    f"🔎 Scanned: <code>{stats['scanned']}</code>\n"
+                    f"🌟 Newly mirrored: <code>{stats['copied']}</code>\n"
+                    f"♻️ Already in Master: <code>{stats['existing']}</code>\n"
+                    f"❗ Errors: <code>{stats['errors']}</code>"
+                )
+            await msg.edit(text)
+        except Exception as e:
+            logger.exception("Master sync task failed")
+            try:
+                await msg.edit(f"❌ Master sync failed: <code>{e}</code>")
+            except Exception:
+                pass
+
+    asyncio.create_task(_run())
 
 
 # ─────────────────────────────────────────────

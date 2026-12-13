@@ -32,6 +32,9 @@ class temp(object):
     BOT_READY = False
     CANCEL = False
     SEND_ALL_ENABLED = True
+    # 🔍 Global search-source mode (master/primary/cloud/archive/all).
+    # Default "master" — the deduped union collection; /mode switches it.
+    SEARCH_MODE = "master"
     FILES, PM_FILES = {}, {}
     USER_SESSIONS = {}   # web dashboard login sessions  (web/login_routes.py)
     REG_PENDING = {}     # web registration OTP flow      (web/login_routes.py)

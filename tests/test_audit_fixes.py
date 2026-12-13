@@ -184,6 +184,8 @@ class BatchIndexingTests(unittest.IsolatedAsyncioTestCase):
         from database import ia_filterdb
         client = AsyncMongoMockClient()
         col = client.test.Primary
+        master = client.test.Master
+        cloud = client.test.Cloud
 
         def _fake_unpack(fid):
             return None if fid == 'bad' else f'u_{fid}'
@@ -195,7 +197,8 @@ class BatchIndexingTests(unittest.IsolatedAsyncioTestCase):
 
         await col.insert_one({'_id': 'u_f1', 'file_name': 'Movie One mp4'})
 
-        with patch.dict(ia_filterdb.COLLECTIONS, {'primary': col}, clear=False), \
+        with patch.dict(ia_filterdb.COLLECTIONS, {'primary': col, 'master': master}, clear=False), \
+             patch.object(ia_filterdb, 'FILE_COLLECTIONS', {'primary': col, 'master': master}), \
              patch.object(ia_filterdb, 'unpack_new_file_id', side_effect=_fake_unpack), \
              patch.object(ia_filterdb, 'media_true_type', return_value='video'), \
              patch.object(ia_filterdb, 'should_probe_media', return_value=True):
@@ -210,6 +213,21 @@ class BatchIndexingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(doc['meta']['v'], 1)
         self.assertEqual(doc['meta']['w'], 1920)
         self.assertEqual(doc['meta']['h'], 1080)
+        # 🌟 Master mirror: har candidate file Master me gayi (source me nayi ho
+        # ya duplicate) — aur ek hi baar (in-batch dup dobara insert nahi hota).
+        self.assertEqual(await master.count_documents({}), 2)
+        self.assertIsNotNone(await master.find_one({'_id': 'u_f1'}))
+        self.assertEqual((await master.find_one({'_id': 'u_f2'}))['file_name'], 'Movie Two mkv')
+        # Second run from ANOTHER collection must not duplicate the Master copy
+        # (first copy wins — user rule: ek baar Master me aa gayi to dobara nahi).
+        with patch.dict(ia_filterdb.COLLECTIONS, {'primary': col, 'cloud': cloud, 'master': master}, clear=False), \
+             patch.object(ia_filterdb, 'FILE_COLLECTIONS', {'primary': col, 'cloud': cloud, 'master': master}), \
+             patch.object(ia_filterdb, 'unpack_new_file_id', side_effect=_fake_unpack), \
+             patch.object(ia_filterdb, 'media_true_type', return_value='video'), \
+             patch.object(ia_filterdb, 'should_probe_media', return_value=True):
+            await ia_filterdb.save_files_batch([m_new1], collection_type='cloud')
+        self.assertEqual(await cloud.count_documents({}), 1)
+        self.assertEqual(await master.count_documents({}), 2)
 
     async def test_index_files_to_db_batches_and_counts_accurately(self):
         from pyrogram import enums

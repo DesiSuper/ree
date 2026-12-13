@@ -26,7 +26,7 @@ _STATS_CSS = """<style>
 .overview-value{font-size:clamp(44px,5vw,64px);font-weight:900;letter-spacing:-2.5px;line-height:1.05;margin:13px 0 8px;color:var(--stat-text);font-variant-numeric:tabular-nums}
 .overview-note{font-size:12px;line-height:1.5;color:var(--stat-muted)}.overview-side{border-left:1px solid var(--stat-border);padding-left:32px;display:flex;flex-direction:column;justify-content:center;min-width:0}
 .overview-side-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:16px}.overview-side-head strong{font-size:13px;color:var(--stat-text)}.overview-side-head span{font-size:11px;color:var(--stat-muted)}
-.distribution-bar,.meter{display:flex;width:100%;height:8px;overflow:hidden;border-radius:99px;background:var(--bg4)}.distribution-bar span{height:100%}.dist-primary{background:#e62c3c}.dist-cloud{background:#4b9cf6}.dist-archive{background:#a77af1}
+.distribution-bar,.meter{display:flex;width:100%;height:8px;overflow:hidden;border-radius:99px;background:var(--bg4)}.distribution-bar span{height:100%}.dist-primary{background:#e62c3c}.dist-cloud{background:#4b9cf6}.dist-archive{background:#a77af1}.dist-master{background:#f59e0b}
 .distribution-legend{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:15px}.legend-item{min-width:0}.legend-label{display:flex;align-items:center;gap:6px;color:var(--stat-muted);font-size:11px}.legend-dot{width:7px;height:7px;border-radius:50%;flex:none}.legend-value{font-size:14px;font-weight:800;color:var(--stat-text);margin-top:5px;font-variant-numeric:tabular-nums}
 .section-heading{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;margin:0 0 15px}.section-heading h2{font-size:19px;letter-spacing:-.45px;margin:6px 0 0;color:var(--stat-text)}.section-heading p{font-size:12px;color:var(--stat-muted);line-height:1.5}
 .collection-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-bottom:31px}.stats-card{background:var(--stat-surface);border:1px solid var(--stat-border);border-radius:14px;padding:20px;min-width:0;transition:border-color .2s,transform .2s}
@@ -144,10 +144,11 @@ def _icon(name):
     return f'<svg viewBox="0 0 24 24" aria-hidden="true">{_ICON[name]}</svg>'
 
 
-def _collection_card(name, count, thumbs, pct, colour):
+def _collection_card(name, count, thumbs, pct, colour, caption='Files in this collection', badge=None):
+    badge = f'{pct}% of files' if badge is None else badge
     return f'''<article class="stats-card collection-card">
-      <div class="card-top"><div class="card-title"><span class="stat-icon">{_icon('database')}</span><h3>{name}</h3></div><span class="card-badge">{pct}% of files</span></div>
-      <div class="collection-number">{count:,}</div><div class="card-caption">Files in this collection</div>
+      <div class="card-top"><div class="card-title"><span class="stat-icon">{_icon('database')}</span><h3>{name}</h3></div><span class="card-badge">{badge}</span></div>
+      <div class="collection-number">{count:,}</div><div class="card-caption">{caption}</div>
       <div class="meter" aria-hidden="true"><span class="{colour}" style="width:{pct}%"></span></div>
       <div class="collection-meta"><span>Thumbnail records</span><strong>{thumbs:,}</strong></div>
     </article>'''
@@ -168,8 +169,8 @@ async def stats(req):
     if role != 'admin':
         return web.HTTPFound('/dashboard')
 
-    default_s = {'total': 0, 'primary': 0, 'cloud': 0, 'archive': 0,
-                 'primary_thumb': 0, 'cloud_thumb': 0, 'archive_thumb': 0, 'total_thumb': 0}
+    default_s = {'total': 0, 'primary': 0, 'cloud': 0, 'archive': 0, 'master': 0,
+                 'primary_thumb': 0, 'cloud_thumb': 0, 'archive_thumb': 0, 'master_thumb': 0, 'total_thumb': 0}
 
     async def _safe(coro, default):
         try:
@@ -195,6 +196,9 @@ async def stats(req):
     grand_total = s.get('total', 0)
     divisor = grand_total or 1
     p_pct, c_pct, a_pct = (int(n / divisor * 100) for n in (p_tot, c_tot, a_tot))
+    m_tot = s.get('master', 0)
+    # Master = unique files (deduped union) — total copies ka kitna hissa unique hai
+    m_pct = int(m_tot / divisor * 100) if grand_total else 0
 
     def group_count_markup(key, delay):
         if group_stats is None:
@@ -210,7 +214,7 @@ async def stats(req):
   </header>
 
   <section class="overview-panel" aria-label="File overview">
-    <div class="overview-main"><div class="overview-label">Total Files</div><div class="overview-value">{grand_total:,}</div><div class="overview-note">Across Primary, Cloud and Archive collections</div></div>
+    <div class="overview-main"><div class="overview-label">Total Files</div><div class="overview-value">{grand_total:,}</div><div class="overview-note">Across Primary, Cloud &amp; Archive copies — Master holds one copy per file</div></div>
     <div class="overview-side"><div class="overview-side-head"><strong>Collection breakdown</strong><span>Share of total files</span></div>
       <div class="distribution-bar" aria-hidden="true"><span class="dist-primary" style="width:{p_pct}%"></span><span class="dist-cloud" style="width:{c_pct}%"></span><span class="dist-archive" style="width:{a_pct}%"></span></div>
       <div class="distribution-legend"><div class="legend-item"><div class="legend-label"><span class="legend-dot dist-primary"></span>Primary</div><div class="legend-value">{p_pct}%</div></div><div class="legend-item"><div class="legend-label"><span class="legend-dot dist-cloud"></span>Cloud</div><div class="legend-value">{c_pct}%</div></div><div class="legend-item"><div class="legend-label"><span class="legend-dot dist-archive"></span>Archive</div><div class="legend-value">{a_pct}%</div></div></div>
@@ -218,7 +222,7 @@ async def stats(req):
   </section>
 
   <section aria-labelledby="collections-title"><div class="section-heading"><div><div class="section-kicker">01 / Library</div><h2 id="collections-title">File collections</h2></div><p>File and thumbnail records by source</p></div>
-    <div class="collection-grid">{_collection_card('Primary', p_tot, s.get('primary_thumb', 0), p_pct, 'dist-primary')}{_collection_card('Cloud', c_tot, s.get('cloud_thumb', 0), c_pct, 'dist-cloud')}{_collection_card('Archive', a_tot, s.get('archive_thumb', 0), a_pct, 'dist-archive')}</div>
+    <div class="collection-grid">{_collection_card('🌟 Master', m_tot, s.get('master_thumb', 0), m_pct, 'dist-master', 'Unique files (deduped union)', 'unique')}{_collection_card('Primary', p_tot, s.get('primary_thumb', 0), p_pct, 'dist-primary')}{_collection_card('Cloud', c_tot, s.get('cloud_thumb', 0), c_pct, 'dist-cloud')}{_collection_card('Archive', a_tot, s.get('archive_thumb', 0), a_pct, 'dist-archive')}</div>
   </section>
 
   <section aria-labelledby="content-title"><div class="section-heading"><div><div class="section-kicker">02 / Content &amp; community</div><h2 id="content-title">At a glance</h2></div><p>A closer look at what you have saved</p></div>
@@ -226,7 +230,7 @@ async def stats(req):
       <article class="stats-card detail-card" id="saved-group-stats"><div class="card-top"><div class="card-title"><span class="section-icon">{_icon('groups')}</span><h3>Saved Groups · Total</h3></div><span class="card-badge">GROUPS</span></div>
         <div class="detail-number" id="saved-group-total">{group_count_markup('total', 0)}</div><div class="detail-description">Saved group records, including legacy records</div>
         <div class="breakdown"><div class="breakdown-item"><div class="breakdown-label">Quality Groups</div><div class="breakdown-value" id="saved-quality-count">{group_count_markup('quality', 0)}</div></div><div class="breakdown-item"><div class="breakdown-label">Series Groups</div><div class="breakdown-value" id="saved-series-count">{group_count_markup('series', 0)}</div></div></div>
-        <div class="group-scan"><h4>Automatic grouping</h4><div class="detail-description">Scan Primary, Cloud and Archive for compatible files. Large libraries may take several minutes.</div>
+        <div class="group-scan"><h4>Automatic grouping</h4><div class="detail-description">Scan the Master collection (deduped union of Primary, Cloud and Archive) for compatible files. Large libraries may take several minutes.</div>
           <button class="cache-btn" id="group-rescan" type="button" disabled>Checking scan…</button><div class="cache-status" id="group-scan-status" role="status" aria-live="polite">Checking scan status…</div>
         </div>
       </article>

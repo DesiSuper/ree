@@ -95,7 +95,7 @@ class BotSuggestionTests(unittest.IsolatedAsyncioTestCase):
     async def test_database_only_even_when_empty(self):
         with patch.object(bot_filter, 'get_db_spell_suggestions', AsyncMock(return_value=[])) as lookup:
             self.assertEqual(await bot_filter.get_spell_suggestions('helo'), [])
-        lookup.assert_awaited_once_with('helo', limit=5)
+        lookup.assert_awaited_once_with('helo', limit=5, collection_type='all')
         self.assertFalse(hasattr(bot_filter, 'get_google_spell_suggestions'))
 
     async def test_group_and_pm_show_only_owned_searchable_buttons_and_respect_settings(self):
@@ -220,16 +220,24 @@ class SuggestionLoadTests(unittest.IsolatedAsyncioTestCase):
 
 
 class SearchEntryPointTests(unittest.IsolatedAsyncioTestCase):
-    async def test_pm_and_group_use_shared_all_collection_flow(self):
+    async def test_pm_and_group_use_shared_mode_collection_flow(self):
+        # PM + group search always share the CURRENT search mode (default:
+        # master — the deduped union; /mode switches it bot-wide).
         client = object()
-        for chat_id, entry in ((55, bot_filter.pm_search), (-10055, bot_filter.group_search)):
-            message = SimpleNamespace(text='Avngers', chat=SimpleNamespace(id=chat_id), from_user=SimpleNamespace(id=55))
-            with patch.object(bot_filter, 'is_valid_search', AsyncMock(return_value=True)), \
-                 patch.object(bot_filter, 'is_premium', AsyncMock(return_value=True)), \
-                 patch.object(bot_filter, 'get_settings', AsyncMock(return_value={'spell_check': True, 'search_enabled': True})), \
-                 patch.object(bot_filter, 'auto_filter', AsyncMock()) as core:
-                await entry(client, message)
-            core.assert_awaited_once_with(client, message, collection_type='all', settings={'spell_check': True, 'search_enabled': True})
+        saved_mode = bot_filter.temp.SEARCH_MODE
+        try:
+            for mode in ('master', 'all', 'archive'):
+                bot_filter.temp.SEARCH_MODE = mode
+                for chat_id, entry in ((55, bot_filter.pm_search), (-10055, bot_filter.group_search)):
+                    message = SimpleNamespace(text='Avngers', chat=SimpleNamespace(id=chat_id), from_user=SimpleNamespace(id=55))
+                    with patch.object(bot_filter, 'is_valid_search', AsyncMock(return_value=True)), \
+                         patch.object(bot_filter, 'is_premium', AsyncMock(return_value=True)), \
+                         patch.object(bot_filter, 'get_settings', AsyncMock(return_value={'spell_check': True, 'search_enabled': True})), \
+                         patch.object(bot_filter, 'auto_filter', AsyncMock()) as core:
+                        await entry(client, message)
+                    core.assert_awaited_once_with(client, message, collection_type=mode, settings={'spell_check': True, 'search_enabled': True})
+        finally:
+            bot_filter.temp.SEARCH_MODE = saved_mode
 
     async def test_search_disabled_group_never_suggests(self):
         message = SimpleNamespace(text='Avngers', chat=SimpleNamespace(id=-10055), from_user=SimpleNamespace(id=55))

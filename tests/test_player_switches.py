@@ -33,6 +33,7 @@ class SwitchTests(unittest.IsolatedAsyncioTestCase):
             patch.object(db, "cloud", self.cols["cloud"]),
             patch.object(db, "archive", self.cols["archive"]),
             patch.object(db, "groups", self.groups),
+            patch.object(db, "FILE_COLLECTIONS", dict(self.cols)),
             patch.object(api, "groups", self.groups),
             patch.object(api, "FILE_COLLECTIONS", self.cols),
             patch.object(api, "get_user_role", AsyncMock(side_effect=lambda _req: self.role)),

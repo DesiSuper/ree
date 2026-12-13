@@ -46,6 +46,7 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
         patches = [
             patch.object(db, "primary", self.cols["primary"]), patch.object(db, "cloud", self.cols["cloud"]),
             patch.object(db, "archive", self.cols["archive"]), patch.object(db, "groups", self.groups),
+            patch.object(db, "FILE_COLLECTIONS", dict(self.cols)),
             patch.object(db, "actors", self.actors), patch.object(api, "groups", self.groups),
             patch.object(api, "FILE_COLLECTIONS", self.cols),
             patch.object(api, "COLLECTIONS", {**self.cols, "actors": self.actors}),

@@ -1,33 +1,3 @@
-# ⚠️⚠️⚠️ TEMPORARY FILE — use only once for DB Copy/Migration ⚠️⚠️⚠️
-# Usage:
-#   1. Drop this into your /plugins/ folder and restart the bot
-#   2. Send in PM:
-#        /check_db MONGO_URL [DB_NAME]
-#      Example:
-#        /check_db mongodb+srv://user:pass@cluster0.xxxxx.mongodb.net/?retryWrites=true&w=majority
-#      (Skip the URL to use the default DATABASE_URL/DATABASE_NAME from info.py)
-#   3. Bot shows connection status, collections, document counts and storage size
-#   4. Then shows 3 buttons:
-#        📦 Copy    → copies the whole DB to a new URI
-#        📁 Select  → pick one collection to copy
-#        🔁 Migrate → copies the whole DB + shows a "now update env var" message
-#   5. After tapping a button (or picking a collection), reply with the
-#      destination MongoDB URI — optionally followed by a DB_NAME
-#   6. If the destination collection already has documents, bot asks:
-#        ▶️ Resume   → only copies documents newer than what's already there
-#        ♻️ Replace  → drops the destination collection, then copies fresh
-#        ⏭️ Skip     → leaves that collection untouched, moves to the next one
-#        ❌ Cancel   → stops the whole operation
-#   7. Copy runs with a live progress bar
-#   8. Once done, delete the message that contains the password
-#   9. Remove this file from /plugins/ and restart the bot when finished
-#
-# Notes on resume: if the bot restarts mid-copy, in-memory state is lost, so
-# you'll need to re-run /check_db and pick the collection/DB again. But when
-# you do, the destination-already-has-data check + "Resume" option means only
-# the missing documents (by _id) get copied — it won't rescan or redo the
-# part that's already there.
-
 import asyncio
 import time
 from pymongo import AsyncMongoClient
@@ -37,16 +7,12 @@ from keyboards import ui_button, ui_keyboard
 from info import ADMINS, DATABASE_URL, DATABASE_NAME
 
 BATCH_SIZE = 500
-STATUS_EDIT_INTERVAL = 4  # seconds between progress message edits
-DECISION_TIMEOUT = 300  # seconds to wait for existing-collection decision
+STATUS_EDIT_INTERVAL = 4
+DECISION_TIMEOUT = 300
 
-# user_id -> {"action": "copy_db"/"copy_collection"/"migrate", "collection": str|None}
 PENDING = {}
-# user_id -> True  (while the collection-picker step is active)
 CHOOSING_COLLECTION = {}
-# user_id -> {"url": str, "db_name": str}  — the DB last checked via /check_db
 SOURCE = {}
-# user_id -> asyncio.Future  — waiting on a resume/replace/skip/cancel decision
 DECISION_FUTURES = {}
 
 
@@ -66,7 +32,6 @@ def _progress_bar(done, total, width=12):
 
 @Client.on_message(filters.private & filters.user(ADMINS) & filters.command("check_db"))
 async def check_db_cmd(bot, message):
-    # /check_db [MONGO_URL] [DB_NAME] — no URL given -> use info.py default
     if len(message.command) > 1:
         check_url = message.command[1]
         check_db_name = message.command[2] if len(message.command) > 2 else DATABASE_NAME
@@ -90,7 +55,6 @@ async def check_db_cmd(bot, message):
     try:
         collections = await old_db.list_collection_names()
 
-        # count all collections concurrently instead of one-by-one
         counts = await asyncio.gather(
             *(old_db[c].estimated_document_count() for c in collections)
         )
@@ -152,7 +116,6 @@ async def dbop_callback(bot, cq):
         await cq.message.edit("📁 Which collection do you want to copy?", reply_markup=ui_keyboard(rows))
         return await cq.answer()
 
-    # copy_db or migrate
     PENDING[cq.from_user.id] = {"action": action, "collection": None}
     label = "Full DB Copy" if action == "copy_db" else "Migrate"
     await cq.message.edit(
@@ -183,7 +146,7 @@ async def collection_selected(bot, cq):
 
 @Client.on_callback_query(filters.user(ADMINS) & filters.regex(r"^existwarn:"))
 async def existing_collection_decision(bot, cq):
-    action = cq.data.split(":", 1)[1]  # resume / replace / skip / cancel
+    action = cq.data.split(":", 1)[1]
     fut = DECISION_FUTURES.get(cq.from_user.id)
     if fut and not fut.done():
         fut.set_result(action)
@@ -204,7 +167,6 @@ async def cancel_pending(bot, message):
 
 
 async def _ask_existing_collection_decision(bot, chat_id, user_id, col_name, dest_count):
-    """Shows Resume/Replace/Skip/Cancel buttons and waits for the admin's choice."""
     fut = asyncio.get_event_loop().create_future()
     DECISION_FUTURES[user_id] = fut
 
@@ -242,14 +204,9 @@ async def _ask_existing_collection_decision(bot, chat_id, user_id, col_name, des
 async def receive_new_url(bot, message):
     pending = PENDING.get(message.from_user.id)
     if not pending:
-        # Returning normally would still swallow this update: Pyrogram breaks out
-        # of the handler group after a successful match. Let /start, searches and
-        # every other plugin see ordinary admin text.
         raise ContinuePropagation
 
     if message.text.startswith("/"):
-        # A new command while waiting for the destination URI — let the command
-        # plugins handle it (use /cancel to leave this flow).
         raise ContinuePropagation
 
     parts = message.text.strip().split()
@@ -303,7 +260,6 @@ async def receive_new_url(bot, message):
             old_col = old_db[col_name]
             new_col = new_db[col_name]
 
-            # --- existing-collection check ---
             query = {}
             dest_count = await new_col.count_documents({})
             if dest_count > 0:
@@ -317,18 +273,17 @@ async def receive_new_url(bot, message):
                 elif decision == "replace":
                     await new_col.drop()
                     query = {}
-                else:  # resume
+                else:
                     last_doc = await new_col.find_one({}, sort=[("_id", -1)])
                     if last_doc:
                         query = {"_id": {"$gt": last_doc["_id"]}}
 
             total = await old_col.count_documents(query)
             if total == 0:
-                continue  # nothing left to copy for this collection
+                continue
 
             copied, failed, batch = 0, 0, []
 
-            # sort by _id so resume (query on _id) always picks up where it left off
             cursor = old_col.find(query, batch_size=BATCH_SIZE).sort("_id", 1)
             async for doc in cursor:
                 batch.append(doc)
@@ -353,7 +308,6 @@ async def receive_new_url(bot, message):
                 copied += ins
                 failed += err
 
-            # copy non-default indexes so the new collection performs the same
             try:
                 existing_indexes = await new_col.index_information()
                 async for index in await old_col.list_indexes():
@@ -363,7 +317,7 @@ async def receive_new_url(bot, message):
                     opts = {k: v for k, v in index.items() if k not in ("key", "v", "ns")}
                     await new_col.create_index(keys, **opts)
             except Exception:
-                pass  # index copy is best-effort, never block the data copy
+                pass
 
             grand_total += copied
             grand_failed += failed
@@ -415,15 +369,6 @@ async def receive_new_url(bot, message):
 
 
 async def _insert_batch(new_col, batch):
-    """
-    Returns (inserted_count, real_failed_count).
-    ordered=False so one bad doc doesn't block the rest of the batch.
-    Duplicate-key errors (code 11000, e.g. re-running a copy) are NOT counted
-    as real failures — they just mean that doc was already there. Any other
-    write error (validation, disk full, etc.) IS counted as a real failure,
-    instead of the old behaviour of silently reporting the whole batch as
-    "copied" when the entire insert_many call raised.
-    """
     try:
         res = await new_col.insert_many(batch, ordered=False)
         return len(res.inserted_ids), 0
@@ -434,6 +379,4 @@ async def _insert_batch(new_col, batch):
         inserted = len(batch) - len(write_errors)
         return inserted, real_errors
     except Exception:
-        # total failure (auth error, network drop, disk full, etc.) — don't
-        # pretend this batch succeeded
         return 0, len(batch)

@@ -2,7 +2,6 @@ from pathlib import Path
 
 class script(object):
 
-    # 🍿 आपके लाइव फीचर्स और प्रीमियम मॉडल के अनुसार स्टार्ट टेक्स्ट (DM locked logic ready)
     START_TXT = """<blockquote><b><i>Hey {}, {}</i></b></blockquote>
 <blockquote><b><i>I am a powerful & smart auto filter bot! I can provide movies and series with direct stream & download links. 🚀</i></b></blockquote>
 
@@ -12,16 +11,13 @@ class script(object):
 <blockquote><b><i>📱 Advanced Mini App Cinematic Search</i></b></blockquote>
 <blockquote><b><i>🎬 In-Built Player With Double-Tap Skip</i></b></blockquote>
 <blockquote><b><i>⚡ Superfast Direct Download Links</i></b></blockquote>
-<blockquote><b><i>🛡️ Auto Delete Queue (Restart Proof)</i></b></blockquote>
-<blockquote><b><i>✨ Join Premium For Ads Free Experience</i></b></blockquote>"""
+<blockquote><b><i>🛡️ Auto Delete Queue (Restart Proof)</i></b></blockquote>"""
 
-    # 📊 ✅ NEW PREMIUM UI: एकदम नया मॉडर्न लुक जिसमें Directory भी शामिल है (Admin Only)
     STATUS_TXT = """<b>🤖 Fast Finder System Telemetry</b>
 
 <b>👥 <u>Network Dynamics:</u></b>
 <blockquote><b>🤵 Users:</b> <code>{}</code>
-<b>🏘️ Groups:</b> <code>{}</code>
-<b>💎 Premium:</b> <code>{}</code></blockquote>
+<b>🏘️ Groups:</b> <code>{}</code></blockquote>
 
 <b>🗄️ <u>Data Centre (Total: {}):</u></b>
 <blockquote><b>🟢 Primary:</b> <code>{}</code> (🖼️ <code>{}</code>)
@@ -44,7 +40,6 @@ class script(object):
 <blockquote><b>🖼️ Global Thumbs:</b> <code>{}</code>
 <b>⏱️ Uptime:</b> <code>{}</code></blockquote>"""
 
-    # ✅ सिर्फ प्रीमियम/नॉर्मल यूज़र्स के लिए ग्लोबल लाइब्रेरी स्टैट्स
     USER_STATUS_TXT = """<b>📊 Fast Finder Global Library</b>
 
 <b>🗄️ <u>Content Vault:</u></b>
@@ -72,11 +67,10 @@ class script(object):
 
 💡 <u>Please Check:</u>
 » Spelling should be correct (check Google)
-» Search with movie name only ( things like 4k, Bluray, Season, Year हटा दें)</b>"""
+» Search with movie name only (remove things like 4k, Bluray, Season, Year)</b>"""
 
     FILE_CAPTION = """<b>{file_name}</b>"""
 
-    WELCOME_TEXT = """👋 Hello {mention}, Welcome to {title} group! 💞"""
 
     HELP_TXT = """<blockquote><b>👋 Hello {},</b></blockquote>
 
@@ -89,58 +83,30 @@ Choose a category below. 👇</b>"""
 • /stats - Database stats
 • /delete - Delete file
 • /delete_all - Clear collection
-• /add_prm - Add premium
-• /rm_prm - Remove premium
-• /prm_list - Premium users
-• /web_users - Web users
 {repair_command}• /restart - Restart bot
 • /sendAll on|off - Toggle Send All group buttons
 • /mode - Choose search collection (Master/Primary/Cloud/Archive/All)
 • /sync_master - Backfill Master from Primary/Cloud/Archive
-• /users - Export users.txt backup
-• /chats - Export chats.txt backup
 
 <blockquote><b>🛠️ <u>Bot Maintenance:</u> 👇</b></blockquote>
 
-• /leave &lt;chat_id&gt; - Leave a chat
-• /invite_link &lt;chat_id&gt; - Generate invite link
-• /ban_grp | /unban_grp &lt;id&gt; [reason] - Ban / unban a group
-• /ban_user | /unban_user &lt;id&gt; [reason] - Ban / unban a user
 • /check_db - Primary → cloud migration check
 • /cancel - Cancel a running /check_db
 
 <blockquote><b>⚙️ <u>Group Commands:</u> 👇</b></blockquote>
 
 • /search - Auto Filter
-• /settings - Group settings
-• /button_style - Result style""".replace(
+• /settings - Group settings""".replace(
         "{repair_command}",
         "• /repair_library - Refresh thumbnails and migrate metadata (temporary)\n"
         if (Path(__file__).parent / "plugins" / "temp" / "repair_library_TEMP.py").is_file() else "",
     )
 
-    PLAN_TXT = """💎 <b>Fast Finder Premium Plans</b> 💎
-
-Activate a premium plan to unlock exclusive, high-speed features!
-
-⚡ <b>Price:</b> <code>₹{} / Per Day</code> ⚡
-
-🚀 <b>Premium Features Include:</b>
-» 🍿 Ad-Free Experience (No interruptions)
-» 🎬 Online Streaming & Superfast Downloads
-» 🔓 No Need to Join Extra Channels (No FSUB)
-» ⚡ Zero Verification / Shortlinks Required
-» 👑 Dedicated Admin Support
-
-👨‍🚒 <b>Support & Verification:</b> {}"""
-
     USER_COMMAND_TXT = """<blockquote><b>👨‍💻 <u>Bot User Commands:</u> 👇</b></blockquote>
 
 • /start - Main menu
-• /plan - Premium plans
-• /myplan - Premium status
 • /id - User & Chat ID
-• /link - Watch & Download link (reply to media, Premium)"""
+• /link - Watch & Download link (reply to media)"""
 
     LOG_INDEX_TXT = """📢 <b>#Indexing_Report 📊</b>
 

@@ -1,10 +1,3 @@
-"""Presentation helpers for quality and series groups.
-
-Existing QualityGroups documents have no group_type: they remain quality groups
-until an administrator explicitly changes them. Episode labels are never guessed
-from a file's position; files with identical names can be labelled by an admin.
-"""
-
 import re
 import unicodedata
 from collections import defaultdict
@@ -14,8 +7,6 @@ AUTO_GROUP_MIN = 2
 AUTO_QUALITY_MAX = 30
 AUTO_SERIES_MAX = 500
 
-# Release details are not part of a title. Keep years and other numbers: they
-# can distinguish different films (or be the whole name of a series, e.g. 24).
 _RELEASE_WORDS = frozenset("""
 144p 240p 360p 480p 540p 576p 720p 1080p 1440p 2160p 4320p 4k 8k uhd hd sd
 hdr hdr10 hdr10plus dv sdr 10bit 8bit hevc x264 x265 h264 h265 avc xvid divx
@@ -31,7 +22,6 @@ _RESOLUTION = re.compile(r"(?<![A-Za-z0-9])(?:\d{3,4}[x×]\d{3,4}|(?:240|360|480
 
 
 def duration_seconds(value):
-    """Read a positive runtime from a file document, a card, or a clock string."""
     if isinstance(value, dict):
         raw = value.get("duration_seconds")
         if raw in (None, "", 0, "0"):
@@ -56,14 +46,10 @@ def duration_seconds(value):
 
 def _normalized_title(text):
     text = unicodedata.normalize("NFKC", str(text or "")).casefold()
-    # Bracketed uploader/release tags vary between quality versions. Keep a
-    # purely numeric tag because it may be a year or a numeric title.
     text = re.sub(r"\[([^\[\]]*)\]|\(([^()]*)\)",
                   lambda match: " " + (match.group(1) or match.group(2) or "").strip() + " "
                   if (match.group(1) or match.group(2) or "").strip().isdigit() else " ", text)
     text = _RESOLUTION.sub(" ", text)
-    # Combining marks are part of words in Hindi and many other scripts; a
-    # plain regex \w would split कहानी into fragments and conflate titles.
     chars = [ch if ch.isalnum() or unicodedata.category(ch).startswith("M") else " " for ch in text]
     words = [word for word in "".join(chars).split() if word not in _RELEASE_WORDS]
     return " ".join(words[:12])
@@ -94,7 +80,6 @@ def _episode_match(name):
 
 
 def episode_number(name):
-    """Return (season, episode, label) only for an explicit filename marker."""
     found = _episode_match(name)
     if not found:
         return None
@@ -112,7 +97,6 @@ def episode_identity(name):
 
 
 def quality_title_key(name):
-    """Title independent of release tags; episode identity is compared separately."""
     text = str(name or "")
     for pattern, _ in _EPISODE_PATTERNS:
         text = pattern.sub(" ", text)
@@ -126,18 +110,15 @@ def _series_title_part(name):
         return ""
     match, _ = found
     prefix = text[:match.start()]
-    # The marker itself may be inside a trailing [tag] or (tag).
     for opening, closing in (("[", "]"), ("(", ")")):
         if prefix.rfind(opening) > prefix.rfind(closing):
             prefix = prefix[:prefix.rfind(opening)]
     if _normalized_title(prefix):
         return prefix
-    # Some uploads start with the episode marker instead of the show name.
     return text[match.end():]
 
 
 def series_key(name):
-    """Use the complete show title before its episode marker, not a short prefix."""
     return _normalized_title(_series_title_part(name))
 
 
@@ -150,12 +131,6 @@ def series_title(name):
 
 
 def auto_group_plan(rows, blocked=()):
-    """Partition unowned files into safe series first, then quality groups.
-
-    File IDs, not database copies, determine the threshold. A series needs at
-    least two different explicit episodes; its members may have any runtimes.
-    Quality variants need one title, episode identity and positive exact runtime.
-    """
     blocked = set(blocked or ())
     unique = {}
     for row in rows:
@@ -196,11 +171,6 @@ def auto_group_plan(rows, blocked=()):
 
 
 def order_series(variants, group):
-    """Apply admin order/labels, else sort explicit episode numbers naturally.
-
-    Unnumbered files keep their stored member order. New members not yet in an
-    admin's order are appended, without silently assigning episode numbers.
-    """
     group = group or {}
     saved_order = {fid: i for i, fid in enumerate(group.get("episode_order") or [])}
     member_order = {fid: i for i, fid in enumerate(group.get("members") or [])}

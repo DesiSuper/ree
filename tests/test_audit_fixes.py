@@ -1,4 +1,3 @@
-"""Regression tests for security and concurrency bugs found in the code audit."""
 import asyncio
 import os
 import time
@@ -10,7 +9,6 @@ for key, value in {
     'API_ID': '1', 'API_HASH': 'test', 'BOT_TOKEN': '1:test', 'ADMINS': '1',
     'LOG_CHANNEL': '-1001', 'BIN_CHANNEL': '-1002',
     'DATABASE_URL': 'mongodb://localhost:27017', 'URL': 'https://example.com',
-    'UPI_ID': 'test@upi', 'UPI_NAME': 'Test Merchant', 'RECEIPT_SEND_USERNAME': '@admin',
 }.items():
     os.environ.setdefault(key, value)
 
@@ -52,19 +50,15 @@ class WebEscapingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_profile_escapes_messages_and_database_values(self):
         email = 'user\" onfocus=alert(12) x=\"@example.com'
-        plan = '<svg/onload=alert(13)>'
         fake_web_db = SimpleNamespace(col=SimpleNamespace(find_one=AsyncMock(return_value={'email': email})))
-        fake_user_db = SimpleNamespace(get_plan=AsyncMock(return_value={'premium': True, 'expire': plan}))
         with patch.object(profile_routes, 'get_auth', AsyncMock(return_value=('user', 2))), \
-                patch.object(profile_routes, 'web_db', fake_web_db), patch.object(profile_routes, 'user_db', fake_user_db):
+                patch.object(profile_routes, 'web_db', fake_web_db):
             response = await self.client.get('/profile', params={'err': '<svg/onload=alert(14)>'})
             body = await response.text()
         self.assertEqual(response.status, 200)
         self.assertNotIn(email, body)
-        self.assertNotIn(plan, body)
         self.assertNotIn('<svg/onload=alert(14)>', body)
         self.assertIn('user&quot; onfocus=alert(12) x=&quot;@example.com', body)
-        self.assertIn('&lt;svg/onload=alert(13)&gt;', body)
 
 
 class OTPConcurrencyTests(unittest.IsolatedAsyncioTestCase):
@@ -213,13 +207,9 @@ class BatchIndexingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(doc['meta']['v'], 1)
         self.assertEqual(doc['meta']['w'], 1920)
         self.assertEqual(doc['meta']['h'], 1080)
-        # 🌟 Master mirror: har candidate file Master me gayi (source me nayi ho
-        # ya duplicate) — aur ek hi baar (in-batch dup dobara insert nahi hota).
         self.assertEqual(await master.count_documents({}), 2)
         self.assertIsNotNone(await master.find_one({'_id': 'u_f1'}))
         self.assertEqual((await master.find_one({'_id': 'u_f2'}))['file_name'], 'Movie Two mkv')
-        # Second run from ANOTHER collection must not duplicate the Master copy
-        # (first copy wins — user rule: ek baar Master me aa gayi to dobara nahi).
         with patch.dict(ia_filterdb.COLLECTIONS, {'primary': col, 'cloud': cloud, 'master': master}, clear=False), \
              patch.object(ia_filterdb, 'FILE_COLLECTIONS', {'primary': col, 'cloud': cloud, 'master': master}), \
              patch.object(ia_filterdb, 'unpack_new_file_id', side_effect=_fake_unpack), \
@@ -315,7 +305,6 @@ class IndexQueueTests(unittest.IsolatedAsyncioTestCase):
             t1 = asyncio.create_task(index.index_files(bot, q1))
             await started.wait()
 
-            # While chan1 is indexing, auto_index accepts another channel link and notes queue position.
             pm = SimpleNamespace(
                 text='https://t.me/chan2/200',
                 forward_from_chat=None,
@@ -324,14 +313,12 @@ class IndexQueueTests(unittest.IsolatedAsyncioTestCase):
             await index.auto_index(bot, pm)
             self.assertIn('Queue (#1)', pm.reply.await_args.args[0])
 
-            # Enqueue chan2 and chan3 while chan1 is running.
             await index.index_files(bot, q2)
             await index.index_files(bot, q3)
             self.assertIn('Added to Indexing Queue (#1)', msg2.edit.await_args.args[0])
             self.assertIn('Added to Indexing Queue (#2)', msg3.edit.await_args.args[0])
             self.assertEqual(len(index.INDEX_QUEUE), 2)
 
-            # Remove chan2 from queue before chan1 finishes; non-admin cannot remove it.
             job2_id = index.INDEX_QUEUE[0]['id']
             bad_qdel = SimpleNamespace(data=f'index#qdel#{job2_id}', from_user=SimpleNamespace(id=2), answer=AsyncMock(), message=msg2)
             await index.index_files(bot, bad_qdel)
@@ -343,7 +330,6 @@ class IndexQueueTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('Removed from Indexing Queue', msg2.edit.await_args.args[0])
             self.assertEqual(len(index.INDEX_QUEUE), 1)
 
-            # Finish chan1 -> chan3 starts automatically.
             release_first.set()
             await t1
 
@@ -413,7 +399,7 @@ class AutoDeleteTimerTests(unittest.IsolatedAsyncioTestCase):
         client = SimpleNamespace(delete_messages=AsyncMock())
         await start_auto_delete_timer(client, 1, 2, delay=100)
         old = ACTIVE_DELETE_TASKS['1_2']
-        await asyncio.sleep(0)  # let the old task enter its sleep
+        await asyncio.sleep(0)
         await start_auto_delete_timer(client, 1, 2, delay=100)
         replacement = ACTIVE_DELETE_TASKS['1_2']
         await old
@@ -484,7 +470,7 @@ class RegistrationSafetyTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_failed_delivery_removes_pending_password(self):
         fake_db = SimpleNamespace(col=SimpleNamespace(find_one=AsyncMock(return_value=None)))
-        with patch.object(login_routes, 'web_db', fake_db), patch.object(temp, 'BOT', SimpleNamespace(send_message=AsyncMock(side_effect=RuntimeError('offline')))):
+        with patch.object(login_routes, 'ADMINS', [123]), patch.object(login_routes, 'web_db', fake_db), patch.object(temp, 'BOT', SimpleNamespace(send_message=AsyncMock(side_effect=RuntimeError('offline')))):
             response = await self.client.post('/api/register_step1', data={'tg_id': '123', 'email': 'a@example.com', 'password': 'password'}, allow_redirects=False)
         self.assertIn('Failed+to+send+OTP', response.headers['Location'])
         self.assertNotIn(123, temp.REG_PENDING)
@@ -497,7 +483,7 @@ class RegistrationSafetyTests(unittest.IsolatedAsyncioTestCase):
             await proceed.wait()
             return True, 'success'
         fake_db = SimpleNamespace(col=SimpleNamespace(find_one=AsyncMock(return_value=None)), create_user=AsyncMock(side_effect=create))
-        with patch.object(login_routes, 'web_db', fake_db), patch.object(temp, 'BOT', SimpleNamespace(send_message=AsyncMock())):
+        with patch.object(login_routes, 'ADMINS', [123]), patch.object(login_routes, 'web_db', fake_db), patch.object(temp, 'BOT', SimpleNamespace(send_message=AsyncMock())):
             await self.client.post('/api/register_step1', data={'tg_id': '123', 'email': 'a@example.com', 'password': 'password'}, allow_redirects=False)
             self.assertNotIn(99, temp.REG_PENDING)
             otp = temp.REG_PENDING[123]['otp']
@@ -543,7 +529,7 @@ class ScanBugFixTests(unittest.IsolatedAsyncioTestCase):
         cap, _ = bot_filter.get_filter_ui(
             'test',
             [{'_id': '1', 'file_size': 1024, 'file_name': 'Tom & Jerry <1080p>.mkv'}],
-            1, 'primary', 0, -1001, 5, '-1001-1', '', simple_mode=True,
+            1, 'primary', 0, -1001, 5, '-1001-1', '',
         )
         self.assertIn('Tom &amp; Jerry &lt;1080p&gt;.mkv', cap)
 
@@ -556,27 +542,18 @@ class ScanBugFixTests(unittest.IsolatedAsyncioTestCase):
         q.answer.assert_awaited_once()
         self.assertTrue(q.answer.await_args.kwargs.get('show_alert'))
 
-    async def test_profile_password_length_and_premium_expired_fallback(self):
-        from web import profile_routes, dashboard_routes
+    async def test_profile_password_length(self):
+        from web import profile_routes
         app = web.Application()
         app.add_routes(profile_routes.profile_routes)
-        app.add_routes(dashboard_routes.dashboard_routes)
         client = TestClient(TestServer(app))
         await client.start_server()
-        saved_uname = temp.U_NAME
         try:
             with patch.object(profile_routes, 'get_auth', AsyncMock(return_value=('user', 42))), \
                     patch.object(profile_routes, 'web_db', SimpleNamespace(col=SimpleNamespace(find_one=AsyncMock(return_value=None)))):
                 resp = await client.post('/api/update_profile', data={'new_email': 'u@example.com', 'new_pass': '123'}, allow_redirects=False)
             self.assertIn('at+least+6+characters', resp.headers['Location'])
-
-            temp.U_NAME = None
-            with patch.object(dashboard_routes, 'get_auth', AsyncMock(return_value=('user', 42))):
-                page = await client.get('/premium_expired')
-                html_text = await page.text()
-            self.assertNotIn('https://t.me/None', html_text)
         finally:
-            temp.U_NAME = saved_uname
             await client.close()
 
 
@@ -589,7 +566,7 @@ class SecurityHardeningTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsInstance(temp.BANNED_USERS, set)
         self.assertIsInstance(temp.BANNED_CHATS, set)
-        self.assertFalse(stream_security.verify(1, 0, "नहीं"))
+        self.assertFalse(stream_security.verify(1, 0, "wrong-secret"))
 
         def _make_init_data(auth_date: int) -> str:
             payload = {
@@ -659,12 +636,12 @@ class SecurityHardeningTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status, 500)
             self.assertNotIn("secret stack info", body["error"])
 
-            with patch.object(login_routes, "web_db", SimpleNamespace(generate_otp=AsyncMock(return_value=None))):
+            with patch.object(login_routes, "ADMINS", [12345, 12346, 12347]), patch.object(login_routes, "web_db", SimpleNamespace(generate_otp=AsyncMock(return_value=None))):
                 fp_unreg = await client.post("/api/forgot_password", data={"tg_id": "12345"}, allow_redirects=False)
-            with patch.object(login_routes, "web_db", SimpleNamespace(generate_otp=AsyncMock(return_value="123456"))), \
+            with patch.object(login_routes, "ADMINS", [12345, 12346, 12347]), patch.object(login_routes, "web_db", SimpleNamespace(generate_otp=AsyncMock(return_value="123456"))), \
                     patch.object(login_routes.temp, "BOT", SimpleNamespace(send_message=AsyncMock(side_effect=RuntimeError("blocked")))):
                 fp_dm_fail = await client.post("/api/forgot_password", data={"tg_id": "12346"}, allow_redirects=False)
-            with patch.object(login_routes, "web_db", SimpleNamespace(generate_otp=AsyncMock(side_effect=OTPRateLimited("limit")))):
+            with patch.object(login_routes, "ADMINS", [12345, 12346, 12347]), patch.object(login_routes, "web_db", SimpleNamespace(generate_otp=AsyncMock(side_effect=OTPRateLimited("limit")))):
                 fp_rate = await client.post("/api/forgot_password", data={"tg_id": "12347"}, allow_redirects=False)
             self.assertEqual(fp_unreg.headers["Location"], fp_dm_fail.headers["Location"])
             self.assertEqual(fp_unreg.headers["Location"], fp_rate.headers["Location"])
@@ -687,7 +664,7 @@ class SecurityHardeningTests(unittest.IsolatedAsyncioTestCase):
 
         class _TruncatedYield:
             async def yield_file(self, *args, **kwargs):
-                yield b"12345"  # only 5 of 100 bytes
+                yield b"12345"
 
         app = web.Application()
         app.add_routes(stream_routes.routes)
@@ -775,5 +752,3 @@ class AutoDeleteStreamProtectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn((commands.BIN_CHANNEL, 777, 21600), calls)
         self.assertIn((5, 88, 3600), calls)
         self.assertIn((5, 89, 3600), calls)
-
-

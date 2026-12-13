@@ -1,4 +1,3 @@
-"""Bot spelling suggestions must be relevant, local, and searchable."""
 import asyncio
 import os
 import unittest
@@ -9,7 +8,6 @@ for key, value in {
     'API_ID': '1', 'API_HASH': 'test', 'BOT_TOKEN': '1:test', 'ADMINS': '1',
     'LOG_CHANNEL': '-1001', 'BIN_CHANNEL': '-1002',
     'DATABASE_URL': 'mongodb://localhost:27017', 'URL': 'https://example.com',
-    'UPI_ID': 'test@upi', 'UPI_NAME': 'Test Merchant', 'RECEIPT_SEND_USERNAME': '@admin',
 }.items():
     os.environ.setdefault(key, value)
 
@@ -27,9 +25,6 @@ class DatabaseSuggestionTests(unittest.IsolatedAsyncioTestCase):
         self.patches = [patch.object(db, name, col) for name, col in zip(('primary', 'cloud', 'archive'), self.cols)]
         self.patches.append(patch.object(db, 'COLLECTIONS', dict(zip(('primary', 'cloud', 'archive'), self.cols))))
         self.patches.append(patch.object(db, 'FILE_COLLECTIONS', dict(zip(('primary', 'cloud', 'archive'), self.cols))))
-        # mongomock doesn't implement Mongo $text. Exercise the actual bot
-        # search/pagination path with its regex filter while candidate lookup
-        # independently tests its timeout-bounded regex fallback.
         self.patches.append(patch.object(db, 'build_query_filter', lambda raw, regex, lang=None: ({'file_name': regex}, False) if regex else (None, False)))
         for p in self.patches: p.start()
 
@@ -131,7 +126,7 @@ class BotSuggestionTests(unittest.IsolatedAsyncioTestCase):
             await bot_filter.spell_check_handler(None, query)
             self.assertIn('expired', query.answer.await_args.args[0])
         query.data = 'spellchk_5_-10099-77_0'
-        with patch.object(bot_filter, 'IS_PREMIUM', False), patch.object(bot_filter, 'get_search_results', AsyncMock(return_value=([], '', 0, 'None'))):
+        with patch.object(bot_filter, 'get_search_results', AsyncMock(return_value=([], '', 0, 'None'))):
             await bot_filter.spell_check_handler(None, query)
         self.assertIn('no longer available', message.edit_text.await_args.args[0])
 
@@ -139,7 +134,7 @@ class BotSuggestionTests(unittest.IsolatedAsyncioTestCase):
         message = SimpleNamespace(chat=SimpleNamespace(id=123), id=77, edit_text=AsyncMock())
         bot_filter.SPELL_SUGGESTIONS['123-77'] = ['Hoot 2020.mkv']
         query = SimpleNamespace(data='spellchk_5_123-77_0', from_user=SimpleNamespace(id=5), message=message, answer=AsyncMock())
-        with patch.object(bot_filter, 'IS_PREMIUM', False), \
+        with \
              patch.object(bot_filter, 'get_search_results', AsyncMock(side_effect=RuntimeError('offline'))), \
              self.assertLogs('plugins.filter', level='ERROR'):
             await bot_filter.spell_check_handler(None, query)
@@ -153,9 +148,9 @@ class BotSuggestionTests(unittest.IsolatedAsyncioTestCase):
         bot_filter.SPELL_SUGGESTIONS['123-77'] = [title]
         query = SimpleNamespace(data='spellchk_5_123-77_0', from_user=SimpleNamespace(id=5), message=message, answer=AsyncMock())
         files = [{'_id': 'file1', 'file_name': title, 'file_size': 100}]
-        with patch.object(bot_filter, 'IS_PREMIUM', False), \
+        with \
              patch.object(bot_filter, 'get_search_results', AsyncMock(return_value=(files, '', 1, 'Primary'))) as search, \
-             patch.object(bot_filter, 'get_settings', AsyncMock(return_value={'simple_mode': True})), \
+             patch.object(bot_filter, 'get_settings', AsyncMock(return_value={})), \
              patch.object(bot_filter, 'get_filter_ui', return_value=('results', None)), \
              patch.object(bot_filter, 'start_auto_delete_timer', AsyncMock()):
             await bot_filter.spell_check_handler(None, query)
@@ -224,8 +219,6 @@ class SuggestionLoadTests(unittest.IsolatedAsyncioTestCase):
 
 class SearchEntryPointTests(unittest.IsolatedAsyncioTestCase):
     async def test_pm_and_group_use_shared_mode_collection_flow(self):
-        # PM + group search always share the CURRENT search mode (default:
-        # master — the deduped union; /mode switches it bot-wide).
         client = object()
         saved_mode = bot_filter.temp.SEARCH_MODE
         try:
@@ -234,7 +227,6 @@ class SearchEntryPointTests(unittest.IsolatedAsyncioTestCase):
                 for chat_id, entry in ((55, bot_filter.pm_search), (-10055, bot_filter.group_search)):
                     message = SimpleNamespace(text='Avngers', chat=SimpleNamespace(id=chat_id), from_user=SimpleNamespace(id=55))
                     with patch.object(bot_filter, 'is_valid_search', AsyncMock(return_value=True)), \
-                         patch.object(bot_filter, 'is_premium', AsyncMock(return_value=True)), \
                          patch.object(bot_filter, 'get_settings', AsyncMock(return_value={'spell_check': True, 'search_enabled': True})), \
                          patch.object(bot_filter, 'auto_filter', AsyncMock()) as core:
                         await entry(client, message)

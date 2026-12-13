@@ -5,8 +5,7 @@ MongoDB mock and test-only configuration. They check signed inline/range headers
 thumbnail revisions, partial failures, and preservation of post/profile data;
 they do not connect to Telegram or require a running MongoDB server. The dependency
 upgrade checks also exercise the real PyMongo async driver against a mock MongoDB
-wire-protocol server. Premium callback tests cover duplicate clicks, simultaneous
-approve/reject decisions, Telegram edit errors and retryable database failures; that is not a substitute for testing a live MongoDB deployment. Grouping
+wire-protocol server. Grouping
 checks cover the two-distinct-file group threshold, runtime/episode matching,
 legacy/manual groups, exclusions, live joins, full scans and pagination across
 collections. Bot startup schedules the full scan in the background after database
@@ -138,15 +137,7 @@ server version before deployment. The container remains on Python 3.11 until a
 newer Python image and its native dependencies can be validated. Plyr 3.8.5 is
 maintenance-only; a future player replacement should be tested separately.
 
-Payment decisions are recorded under each `Premiums` document, keyed by Telegram
-receipt chat and message IDs. The decision and plan update share a single atomic
-MongoDB write; the required unique `Premiums.id` index is verified before a decision.
-If the index cannot be created (for example due to duplicate user records), the
-approval fails closed and logs the error. Records approved before this mechanism
-was deployed do not have a decision marker; check their plan before acting on an
-old or stale receipt. Purchase-conversation locking is per running bot instance.
-
-Payment QR images use qrcode with its PyPNG backend, not Pillow. Timezone handling
+Timezone handling
 uses Python `zoneinfo`: the Docker image installs system tzdata, and the Python
 requirements install `tzdata` on Windows. Other environments without a system
 IANA timezone database must install the `tzdata` package separately. Auto-delete

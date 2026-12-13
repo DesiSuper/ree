@@ -1,5 +1,3 @@
-"""Grouping regression tests. No Telegram account or live MongoDB is required."""
-
 import asyncio
 import copy
 import os
@@ -10,12 +8,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-# info.py validates configuration at import time; these are test-only values.
 for key, value in {
     "API_ID": "1", "API_HASH": "test", "BOT_TOKEN": "1:test", "ADMINS": "1",
     "LOG_CHANNEL": "-1001", "BIN_CHANNEL": "-1002",
     "DATABASE_URL": "mongodb://localhost:27017", "URL": "https://example.com",
-    "UPI_ID": "test@upi", "UPI_NAME": "Test Merchant", "RECEIPT_SEND_USERNAME": "@admin",
 }.items():
     os.environ.setdefault(key, value)
 
@@ -41,8 +37,6 @@ class GroupingUnitTests(unittest.TestCase):
         self.assertNotIn('GROUP #${', miniapp)
 
     def test_ui_rules_master_pill_show_group_and_server_side_source_gate(self):
-        # User rules: MIXED kabhi nahi; group card tag MASTER; master pill allow;
-        # thumbnail par Show Group; groups sirf All/Master views me (server-side).
         root = Path(__file__).resolve().parents[1]
         dash = (root / 'web' / 'dashboard_routes.py').read_text()
         self.assertIn('source-pill master', dash)
@@ -55,8 +49,6 @@ class GroupingUnitTests(unittest.TestCase):
         self.assertIn('function toggleShowGroup', assets)
         self.assertIn('sg-inline', assets)
         self.assertIn('function posterTap', assets)
-        # Show Group modal = group-nam-click jaisa nested file-card UI —
-        # aur ab modal ASLI groupHtml() card hi call karta hai.
         self.assertIn('sgm-item', assets)
         self.assertIn('renderMediaFile', assets)
         self.assertIn('sgBuildGroup', assets)
@@ -70,8 +62,6 @@ class GroupingUnitTests(unittest.TestCase):
         mini = (root / 'web' / 'miniapp.html').read_text()
         self.assertIn('.sp.master{', mini)
         self.assertIn('.tp.master{', mini)
-        # Rename lock: UI me "Master" ka naam ab "All" hai (user: Master me saare
-        # files hain — isliye uska naam All). Dropdown me alag Master item nahi.
         self.assertNotIn('Master<', mini)
         self.assertNotIn('Master\'', dash)
         media_js = media
@@ -107,7 +97,6 @@ class GroupingUnitTests(unittest.TestCase):
         originals = api._build_results_list([doc("a", "Movie 720p.mkv"),
                                              doc("b", "Movie 1080p.mkv")], "tg")
         snapshot = copy.deepcopy(originals)
-        # Previously saved automatic groups remain visible even with two files.
         group = {"_id": "17", "num": 17, "name": "Movie", "members": ["a", "b"], "auto_created": True}
         result = api.group_results(originals, {"a": group, "b": group})[0]
         self.assertEqual(result["group_type"], "quality")
@@ -160,7 +149,6 @@ class GroupingUnitTests(unittest.TestCase):
         def cards(*docs):
             return api.group_results(api._build_results_list(list(docs), "none"))
 
-        # Two distinct files are enough; a single file never makes a group.
         self.assertFalse(cards(doc("a", "Film 720p"))[0].get("group"))
         pair = cards(doc("a", "Film 720p"), doc("b", "Film 1080p"))
         self.assertEqual((len(pair), pair[0]["group_type"], pair[0]["count"]), (1, "quality", 2))
@@ -174,7 +162,6 @@ class GroupingUnitTests(unittest.TestCase):
             doc("a", "Film 720p", duration=5400), doc("b", "Film 1080p", duration=5401),
             doc("c", "Film 480p", duration=0))))
 
-        # A series needs at least two distinct episode identities.
         same_ep = cards(doc("a", "Show S01E01 720p"), doc("b", "Show S01E01 1080p"),
                         doc("c", "Show 1x01 480p"))[0]
         self.assertEqual(same_ep["group_type"], "quality")
@@ -304,9 +291,6 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.cols["archive"].find_one({"_id": "c"}))["group_id"], group["_id"])
 
     async def test_group_scan_uses_master_only_and_marks_every_copy(self):
-        # User rule: groups sirf MASTER collection ki files se bante hain.
-        # Primary me pari ek file jiska mirror NAHI hai wo group me nahi aayegi;
-        # group_id marks har copy (Primary/Cloud/Archive/Master) par lagte hain.
         master = self.db.Master
         with patch.object(api, "FILE_COLLECTIONS", {**self.cols, "master": master}), \
                 patch.object(db, "FILE_COLLECTIONS", {**self.cols, "master": master}):
@@ -318,11 +302,8 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(api.SCAN_STATE.get("error"), "")
             self.assertEqual(await self.groups.count_documents({}), 1)
             group = await self.groups.find_one({})
-            # 'x' (Film 480p) ka master mirror nahi — scan ne use chhua bhi nahi.
             self.assertEqual(set(group["members"]), {"a", "b"})
             self.assertIsNone((await self.cols["primary"].find_one({"_id": "x"})).get("group_id"))
-            # group_id marks har copy par — jahan file hai wahan (yahan 'a'
-            # primary+master me, 'b' cloud+master me).
             all_cols = {**self.cols, "master": master}
             for col_name in ("primary", "master"):
                 row = await all_cols[col_name].find_one({"_id": "a"})
@@ -332,8 +313,6 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(row and row.get("group_id"), group["_id"], col_name)
 
     async def test_source_modes_return_single_files_with_group_button_gid(self):
-        # Rule: Primary/Cloud/Archive views me group=1 ignore — sirf single files,
-        # aur Show Group button ke liye authoritative gid raw rows par aa jata hai.
         await self.insert_files(doc("a", "Film 720p.mkv"),
                                 doc("b", "Film 1080p.mkv", "cloud"))
         await self.groups.insert_one({
@@ -351,8 +330,6 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["results"][0]["gid"], "7")
 
     async def test_all_view_is_deduped_master_catalog(self):
-        # User rule: "Master" ka naam "All" — kyunki Master me SAARI files hain.
-        # All view = Master catalog: ek file chahe 2-3 copies me ho, ek hi baar.
         master = self.db.Master
         with patch.object(api, "FILE_COLLECTIONS", {**self.cols, "master": master}), \
                 patch.object(db, "FILE_COLLECTIONS", {**self.cols, "master": master}), \
@@ -368,7 +345,6 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 data = await response.json()
                 self.assertEqual(response.status, 200, data)
                 self.assertEqual([r["file_id"] for r in data["results"]], ["a"])
-                # Recent (bina query) bhi catalog se — ek hi row.
                 recent = await self.client.get("/api/search", params={"mode": "none"})
                 rows = await recent.json()
                 self.assertEqual([r["file_id"] for r in rows["results"]], ["a"])
@@ -377,7 +353,6 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await self.insert_files(doc("a", "Film 720p.mkv"),
                                 doc("a", "Film 720p.mkv", "cloud", group_auto_excluded=True),
                                 doc("b", "Film 1080p.mkv"), doc("c", "Film 480p.mkv"))
-        # The page may contain the other, stale copy without its exclusion flag.
         cards = await api._finalize(api._build_results_list([
             doc("a", "Film 720p.mkv"), doc("b", "Film 1080p.mkv"), doc("c", "Film 480p.mkv")], "none"), True, siblings=False)
         group = next(c for c in cards if c.get("group"))
@@ -432,7 +407,6 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([v["episode_label"] for v in card["variants"]], ["Episode 1", "Episode 2"])
         self.assertEqual(card["chips"], [])
 
-        # A marked episode of the same series may join despite its different runtime.
         new_doc = doc("c", "Same Name Episode 3.mkv", "archive", duration=1800)
         await self.insert_files(new_doc)
         card = (await api._finalize(api._build_results_list([new_doc], "none"), True, siblings=False))[0]
@@ -535,7 +509,6 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(d.get("group_auto_excluded") and "group_id" not in d for d in stored))
         rows = api._build_results_list(stored, "none")
         self.assertTrue(all(not x.get("group") for x in await api._finalize(rows, True, siblings=False)))
-        # A search that read the files before ungrouping must not recreate the group.
         stale_rows = api._build_results_list(docs, "none")
         self.assertTrue(all(not x.get("group") for x in await api._finalize(stale_rows, True, siblings=False)))
         await api._scan_all_groups()
@@ -741,8 +714,6 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await release.wait()
             return await real_lookup(ids)
 
-        # Simulate a separate worker modifying the destination after its first
-        # validation but before this worker writes to it.
         with patch.object(api, "get_files_by_ids", paused_lookup):
             task = asyncio.create_task(self.post("/api/group/save", {"group_id": "10", "items": [{"id": "b"}],
                                                                      "expected_target": signature}))
@@ -823,9 +794,6 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.groups.find_one({'_id':'7'}))['members'], ['a','b'])
 
     async def test_source_filter_matches_real_copies_when_master_mirrors(self):
-        # Regression: Master mirror ke neeche har row 'master' tag hoti thi, to
-        # Source filter (Primary/Cloud/Archive) kuch nahi dikhata tha. Ab filter
-        # asli copies se match hota hai.
         master = self.db.Master
         with patch.object(api, "FILE_COLLECTIONS", {**self.cols, "master": master}), \
                 patch.object(db, "FILE_COLLECTIONS", {**self.cols, "master": master}):
@@ -845,7 +813,6 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(data["results"], "Source=%s par results khaali hain" % col)
                     self.assertEqual(data["results"][0]["gid"], "7", col)
 
-                # archive me group ka koi member nahi — sirf standalone 'c' dikhe.
                 response = await self.client.get("/api/search", params={
                     "q": "Film", "group": "1", "gf": "all", "mode": "none", "col": "archive"})
                 data = await response.json()
@@ -853,7 +820,6 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([(r["file_id"], bool(r.get("group"))) for r in data["results"]],
                                  [("c", False)], data)
 
-                # Group card ke chips bhi asli copies se bharne chahiye.
                 response = await self.client.get("/api/search", params={
                     "q": "Film", "group": "1", "gf": "all", "mode": "none", "col": "all"})
                 data = await response.json()
@@ -885,9 +851,9 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
               patch.object(bot_module, "ensure_indexes", AsyncMock()),
               patch.object(bot_module.db, "_ensure_indexes", AsyncMock()),
               patch.object(bot_module.db, "get_banned", AsyncMock(return_value=([], []))),
+              patch.object(bot_module.db, "get_stream_secret", AsyncMock(return_value="unit-secret")),
               patch.object(bot_module.web, "AppRunner", return_value=runner),
               patch.object(bot_module.web, "TCPSite", return_value=site),
-              patch.object(bot_module, "check_premium_expired", background),
               patch.object(bot_module, "auto_delete_worker", background),
               patch.object(bot_module, "ADMINS", []), patch.object(bot_module, "LOG_CHANNEL", None),
               patch.object(bot_module, "STARTUP_GROUP_SCAN", True),
@@ -912,8 +878,6 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await instance.stop()
 
     async def test_startup_scan_reservation_shutdown_and_restart(self):
-        # Startup and the manual button must share a reservation even before
-        # the background coroutine gets its first event-loop turn.
         await self.insert_files(doc("a", "Film 720p"), doc("b", "Film 1080p", "cloud"))
         task = api.start_group_scan()
         self.assertIsNotNone(task)
@@ -929,7 +893,6 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.groups.count_documents({}), 2)
         self.assertEqual(set((await self.groups.find_one({"_id": original["_id"]}))["members"]), {"a", "b", "c"})
         self.assertEqual(api.SCAN_STATE["phase"], "complete")
-        # Shutdown before the worker has even begun must free the reservation.
         api.start_group_scan()
         await api.stop_group_scan()
         await asyncio.sleep(0)
@@ -1009,7 +972,6 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await col.find_one({}))["group_id"], group["_id"])
 
     async def test_scan_does_not_group_one_id_under_conflicting_names(self):
-        # The library resolves duplicate IDs in primary/cloud/archive order.
         await self.insert_files(doc("same", "Film 720p.mkv"),
                                 doc("same", "Different 720p.mkv", "cloud"),
                                 doc("film", "Film 1080p.mkv"), doc("film2", "Film 480p.mkv", "archive"),
@@ -1031,7 +993,6 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             async def __aenter__(lock):
                 if not lock.changed:
                     lock.changed = True
-                    # Simulate an admin's completed move/removal after the scan read its snapshot.
                     await self.groups.insert_one({"_id": "99", "members": ["a"], "auto_keys": [], "excluded": []})
                     await self.cols["primary"].update_one({"_id": "a"}, {"$set": {"group_id": "99"}})
                     await self.cols["cloud"].update_one({"_id": "b"}, {"$set": {"group_auto_excluded": True}})
@@ -1070,7 +1031,6 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_delayed_auto_join_checks_the_current_filename(self):
         await self.insert_files(doc("a", "Film 720p.mkv", group_id="7"), doc("b", "Different 1080p.mkv"))
         await self.groups.insert_one({"_id": "7", "members": ["a"], "auto_keys": ["film"], "excluded": []})
-        # The candidate was renamed after the search read its earlier name.
         await api._persist_joins([("7", "b", "Film 1080p.mkv")])
         self.assertEqual((await self.groups.find_one({"_id": "7"}))["members"], ["a"])
         self.assertNotIn("group_id", await self.cols["primary"].find_one({"_id": "b"}))
@@ -1081,7 +1041,6 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
                                       "auto_keys": ["film"], "excluded": []})
         stale = api._build_results_list([doc("b", "Film 1080p.mkv")], "none")
         cards = await api._finalize(stale, True, siblings=False)
-        # The stale search result must not pull in an unrelated saved group.
         self.assertFalse(any(c.get("gid") == "7" for c in cards))
         self.assertTrue(any(c.get("file_id") == "b" and not c.get("gid") for c in cards))
         self.assertEqual((await self.groups.find_one({"_id": "7"}))["members"], ["a"])
@@ -1098,7 +1057,6 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 200, data)
             self.assertEqual([r["gid"] for r in data["results"]], [expected])
             self.assertEqual(data["results"][0]["group_type"], kind)
-        # The old file docs have no group_id marks, but the raw/miniapp view still gets IDs.
         response = await self.client.get('/api/search', params={"mode": "none"})
         data = await response.json()
         self.assertEqual({r["file_id"]: r["gid"] for r in data["results"]},
@@ -1240,7 +1198,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("mark write failed", api.SCAN_STATE["error"])
         self.assertEqual(api.SCAN_STATE["phase"], "error")
         group = await self.groups.find_one({})
-        self.assertIsNotNone(group)  # the group insert may already have succeeded
+        self.assertIsNotNone(group)
         await api._scan_all_groups()
         self.assertEqual(api.SCAN_STATE["error"], "")
         self.assertEqual(await self.groups.count_documents({}), 1)
@@ -1325,7 +1283,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual({row["_id"] for row in await db.find_phrase_files("the one")}, {"one"})
             self.assertEqual(primary.query["$text"]["$search"], '"one"')
             await db.find_phrase_files("the")
-            self.assertNotIn("$text", primary.query)  # Mongo's English index omits stop words.
+            self.assertNotIn("$text", primary.query)
             archive.fail = True
             with self.assertRaises(RuntimeError):
                 await db.find_phrase_files("film 2024")
@@ -1380,7 +1338,6 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         rows, _ = await db._search(col, "Example", regex, 2, 2, bypass_count=True)
         self.assertEqual(rows, [])
         self.assertEqual(col.regex_calls, 0)
-        # A genuinely empty text search still uses the regex stream on every page.
         col = Collection([], regex_rows)
         rows, _ = await db._search(col, "Example", regex, 2, 2, bypass_count=True)
         self.assertEqual([row["_id"] for row in rows], ["2", "3"])
@@ -1388,7 +1345,6 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_single_collection_grouped_only_applies_to_regex_fallback(self):
         await self.db.Primary.insert_many([doc("a", "Example Alpha", group_id="7"), doc("b", "Example Beta")])
-        # Make the text stream empty, so the regex fallback is exercised.
         original = self.cols["primary"].find
         class EmptyTextCursor:
             def sort(self, *_args): return self
@@ -1453,7 +1409,6 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
                                 for spec in col.sort_specs))
 
     async def test_group_and_file_query_plans_are_reused_within_one_page(self):
-        # Several batches of the same group's members precede a standalone file.
         members = [f'z{i:02}' for i in range(8)]
         await self.insert_files(*(doc(fid, 'Library grouped', group_id='7') for fid in members),
                                 doc('a', 'Library single'))

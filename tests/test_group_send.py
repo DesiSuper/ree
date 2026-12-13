@@ -1,4 +1,3 @@
-"""Quality/series group shortcuts on file cards."""
 import os
 import unittest
 from types import SimpleNamespace
@@ -8,7 +7,6 @@ for key, value in {
     'API_ID': '1', 'API_HASH': 'test', 'BOT_TOKEN': '1:test', 'ADMINS': '1',
     'LOG_CHANNEL': '-1001', 'BIN_CHANNEL': '-1002',
     'DATABASE_URL': 'mongodb://localhost:27017', 'URL': 'https://example.com',
-    'UPI_ID': 'test@upi', 'UPI_NAME': 'Test Merchant', 'RECEIPT_SEND_USERNAME': '@admin',
 }.items():
     os.environ.setdefault(key, value)
 
@@ -45,7 +43,7 @@ class GroupSendTests(unittest.IsolatedAsyncioTestCase):
             data='grp#7', from_user=SimpleNamespace(id=5),
             message=SimpleNamespace(chat=SimpleNamespace(id=5)), answer=AsyncMock(),
         )
-        with patch.object(commands, 'IS_PREMIUM', False), \
+        with \
                 patch.object(commands, 'PM_FILE_DELETE_TIME', 0), \
                 patch.object(commands, 'get_groups_by_ids', AsyncMock(return_value=[group(['a', 'b', 'c'])])), \
                 patch.object(commands, 'get_files_by_ids', AsyncMock(return_value=files('a', 'b', 'c'))), \
@@ -65,7 +63,7 @@ class GroupSendTests(unittest.IsolatedAsyncioTestCase):
             data='grp#7', from_user=SimpleNamespace(id=5),
             message=SimpleNamespace(chat=SimpleNamespace(id=5)), answer=AsyncMock(),
         )
-        with patch.object(commands, 'IS_PREMIUM', False), \
+        with \
                 patch.object(commands, 'PM_FILE_DELETE_TIME', 0), \
                 patch.object(commands, 'get_groups_by_ids',
                              AsyncMock(return_value=[group(['b', 'a'], 'series', ['a', 'b'])])), \
@@ -94,7 +92,6 @@ class GroupSendTests(unittest.IsolatedAsyncioTestCase):
         file = {'_id': 'a', 'file_name': 'Film 720p.mkv', 'file_size': 10,
                 'file_ref': 'ref-a', 'group_id': '7'}
         with patch.object(commands, 'db', SimpleNamespace(is_user_exist=AsyncMock(return_value=True))), \
-                patch.object(commands, 'IS_PREMIUM', False), \
                 patch.object(commands, 'REACTIONS', []), \
                 patch.object(commands, 'PM_FILE_DELETE_TIME', 0), \
                 patch.object(commands, 'get_file_details', AsyncMock(return_value=file)), \
@@ -106,8 +103,6 @@ class GroupSendTests(unittest.IsolatedAsyncioTestCase):
         markup = client.send_cached_media.await_args.kwargs['reply_markup']
         self.assertEqual(markup.inline_keyboard[0][0].callback_data, 'grp#7')
         self.assertEqual(markup.inline_keyboard[0][0].text, '♻️Send All 2 Quality')
-        # Stacked buttons need distinct colours too: Send All blue,
-        # Watch/Download green, Close red.
         self.assertEqual(markup.inline_keyboard[0][0].style, enums.ButtonStyle.PRIMARY)
         self.assertEqual(markup.inline_keyboard[1][0].style, enums.ButtonStyle.SUCCESS)
         self.assertEqual(markup.inline_keyboard[2][0].style, enums.ButtonStyle.DANGER)
@@ -143,7 +138,6 @@ class GroupSendTests(unittest.IsolatedAsyncioTestCase):
         file = {'_id': 'a', 'file_name': 'Film 720p.mkv', 'file_size': 10,
                 'file_ref': 'ref-a', 'group_id': '7'}
         with patch.object(commands, 'db', SimpleNamespace(is_user_exist=AsyncMock(return_value=True))), \
-                patch.object(commands, 'IS_PREMIUM', False), \
                 patch.object(commands, 'REACTIONS', []), \
                 patch.object(commands, 'PM_FILE_DELETE_TIME', 0), \
                 patch.object(commands, 'get_file_details', AsyncMock(return_value=file)), \
@@ -161,7 +155,7 @@ class GroupSendTests(unittest.IsolatedAsyncioTestCase):
         await commands.send_group_files(client, query)
         query.answer.assert_awaited_once()
         self.assertIn('turned off', query.answer.await_args.args[0])
-        self.assertEqual(client.send_cached_media.await_count, 1)  # only the /start card
+        self.assertEqual(client.send_cached_media.await_count, 1)
 
     async def test_watch_card_does_not_reintroduce_group_button(self):
         client = SimpleNamespace(

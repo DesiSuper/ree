@@ -1,4 +1,3 @@
-// Run with a fresh group_ui_fixture.py (one saved quality group and one series).
 const {chromium}=require('playwright-core');
 const assert=require('node:assert/strict');
 (async()=>{

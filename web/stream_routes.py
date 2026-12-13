@@ -12,19 +12,11 @@ from stream_security import verify
 routes = web.RouteTableDef()
 logger = logging.getLogger(__name__)
 
-# ─────────────────────────────────────────────
-# 🏠 ROOT ROUTE
-# ─────────────────────────────────────────────
 @routes.get("/", allow_head=True)
 async def root_route_handler(request):
     role, _ = await get_auth(request)
-    if role:                                   # लॉगिन है → लैंडिंग पेज की जगह सीधे dashboard
+    if role:
         raise web.HTTPFound('/dashboard')
-    # ✅ BUG FIX: pehle `getattr(temp, 'U_NAME', 'AutoFilterBot')` tha, par temp.U_NAME
-    # class me already `None` declared hai — isliye getattr ka default KABHI apply nahi
-    # hota tha aur bot_username `None` aata tha. Uske baad `.replace(..., None)`
-    # TypeError deta tha, yaani homepage `/` pura 500 crash karta tha jab tak bot client
-    # start na ho jaaye. Ab `or` se sahi fallback milta hai.
     bot_username = temp.U_NAME or 'AutoFilterBot'
 
     html_content = """<!DOCTYPE html>
@@ -114,9 +106,6 @@ document.getElementById('searchInput').addEventListener('keydown',e=>{
     return web.Response(text=html_content, content_type='text/html')
 
 
-# ─────────────────────────────────────────────
-# 📺 STREAM / WATCH ROUTE
-# ─────────────────────────────────────────────
 @routes.get("/watch/{message_id}")
 async def watch_handler(request):
     try:
@@ -136,23 +125,13 @@ async def watch_handler(request):
         return web.Response(status=500, text="Internal Server Error")
 
 
-# ─────────────────────────────────────────────
-# 📐 HTTP RANGE PARSER (extracted + hardened)
-# ✅ BUG FIX: पहले यह parsing media_download() के अंदर inline थी और `r_head` try-block
-# के अंदर assign होकर बाहर इस्तेमाल होता था — अगर `int()` कहीं बीच में फेंकता तो
-# `r_head` unbound रह सकता था। साथ ही unsatisfiable range (start > file_size) पर
-# 416 की जगह आगे बढ़कर negative Content-Length बन सकता था। अब सब एक pure function
-# में है, इसलिए इसे test भी किया जा सकता है।
-# return: (first_byte, last_byte, length, is_partial) या None (416 भेजना है)
-# ─────────────────────────────────────────────
 def parse_range(header, file_size):
-    """Range header को validated (start, end, length, partial) में बदलता है।"""
     partial = bool(header)
     try:
         if header:
             spec = header.replace("bytes=", "").split(",")[0].strip()
             a, b = spec.split("-", 1)
-            if a == "":                       # suffix range: bytes=-N => aakhri N bytes
+            if a == "":
                 first, last = max(file_size - int(b), 0), file_size - 1
             else:
                 first = int(a)
@@ -162,25 +141,19 @@ def parse_range(header, file_size):
     except Exception:
         first, last, partial = 0, file_size - 1, False
 
-    last = min(last, file_size - 1)          # upper bound clamp
-    if first < 0 or last < first:            # unsatisfiable
+    last = min(last, file_size - 1)
+    if first < 0 or last < first:
         return None
     return first, last, last - first + 1, partial
 
 
-# ─────────────────────────────────────────────
-# 📥 DOWNLOAD & STREAMING CORE
-# ─────────────────────────────────────────────
-# Ek saath max kitne open stream connections (RAM bachane ke liye; har connection par
-# PREFETCH MB tak buffer rehta hai). Ye sirf connections gino hai — asli speed-control
-# custom_dl.py me STREAM_FETCH_CONCURRENCY se hota hai.
 MAX_CONNS = max(1, int(os.environ.get("STREAM_MAX_CONNS", "30")))
 MAX_CONNS_PER_IP = max(1, int(os.environ.get("STREAM_MAX_CONNS_PER_IP", "8")))
 _ACTIVE_STREAMS = 0
 _ACTIVE_BY_IP = {}
 _ACTIVE_STREAM_MIDS = {}
 _RECENT_STREAM_MIDS = {}
-STREAM_IDLE_GRACE = 600  # keep BIN_CHANNEL copy for 10 min after last stream/download activity
+STREAM_IDLE_GRACE = 600
 _client_ip = get_client_ip
 
 
@@ -206,13 +179,6 @@ def is_message_streaming(message_id: int) -> bool:
     return False
 
 
-
-# ─────────────────────────────────────────────
-# 🧹 RAM TRIM — स्ट्रीम बंद होने के बाद freed memory को OS को लौटाओ
-# Python/glibc free की हुई मेमोरी अपने पास रोक लेता है, इसलिए Koyeb का Memory ग्राफ
-# वीडियो बंद होने पर भी ऊँचा दिखता है। सब स्ट्रीम खत्म होने के कुछ सेकंड बाद gc +
-# malloc_trim चलाते हैं (सिर्फ़ Linux/glibc पर; वरना चुपचाप skip)।
-# ─────────────────────────────────────────────
 _trim_task = None
 
 def _trim_now():
@@ -246,17 +212,14 @@ async def download_handler(request):
     if not verify(mid, request.query.get("e"), request.query.get("s")):
         return web.Response(status=403, text="Link expired or invalid", content_type='text/plain')
 
-    # ⚠️ yahan generic `except Exception` jaan-boojhkar nahi hai: body bhejna shuru hone ke baad
-    # alag 500 response bhejna possible nahi hota. Setup ke errors media_download khud sambhalta hai.
     return await media_download(request, mid)
 
 
 async def media_download(request, message_id: int):
     global _ACTIVE_STREAMS
 
-    # ── 1) SETUP (body shuru hone se pehle) — errors par normal 4xx/5xx response ──
     try:
-        info = await get_media_info(message_id)      # cache: har Range par Telegram call nahi
+        info = await get_media_info(message_id)
         if not info:
             return web.Response(status=404, text="Media Not Supported or Not Found")
 
@@ -271,12 +234,9 @@ async def media_download(request, message_id: int):
 
         declared_type = (info.mime_type or "").split(";", 1)[0].strip().lower()
         guessed_type = mimetypes.guess_type(file_name)[0]
-        # Telegram documents often report octet-stream even when they have a
-        # playable extension. Preserve specific types; infer only generic ones.
         mime_type = (guessed_type or ("video/mp4" if info.is_video else "application/octet-stream")) \
             if declared_type in ("", "application/octet-stream", "binary/octet-stream") else declared_type
 
-        # ── Range Header Parse + Clamp/Validate (देखें parse_range) ──
         parsed = parse_range(request.headers.get('Range'), file_size)
         if parsed is None:
             return web.Response(
@@ -294,8 +254,6 @@ async def media_download(request, message_id: int):
         parts     = math.ceil((req_len + first_cut) / ncs)
 
         enc_fn = quote(file_name)
-        # Only media types may be served inline; other files keep download-only
-        # disposition even when a signed URL contains the inline flag.
         disposition = "inline" if request.query.get("inline") == "1" and mime_type.startswith(("video/", "audio/")) else "attachment"
         headers = {
             "Content-Type":        mime_type,
@@ -315,7 +273,6 @@ async def media_download(request, message_id: int):
 
     resp = web.StreamResponse(status=status, headers=headers)
 
-    # HEAD: sirf headers, Telegram se data mangwane ki zaroorat nahi
     if request.method == "HEAD":
         _touch_stream(message_id)
         await resp.prepare(request)
@@ -327,7 +284,6 @@ async def media_download(request, message_id: int):
         return web.Response(status=503, text="Server busy, please retry in a few seconds",
                             headers={"Retry-After": "5"})
 
-    # ── 2) STREAMING (backpressure ke saath; prefetch custom_dl.yield_file me hota hai) ──
     mid_int = int(message_id)
     _ACTIVE_STREAMS += 1
     _ACTIVE_BY_IP[client_ip] = _ACTIVE_BY_IP.get(client_ip, 0) + 1
@@ -347,10 +303,10 @@ async def media_download(request, message_id: int):
             raise RuntimeError(f"Incomplete stream for {message_id}: sent {sent_bytes} of {req_len} bytes")
         await resp.write_eof()
     except ConnectionError:
-        pass            # viewer ne tab band kar diya / seek kiya — normal hai
+        pass
     except Exception as e:
         logger.error(f"Stream Error (mid-body): {e!r}")
-        raise           # connection todo, taaki player ko adhoora data 'poora' na lage
+        raise
     finally:
         _ACTIVE_STREAMS -= 1
         rem_mid = _ACTIVE_STREAM_MIDS.get(mid_int, 1) - 1
@@ -366,7 +322,7 @@ async def media_download(request, message_id: int):
             _ACTIVE_BY_IP.pop(client_ip, None)
         if agen is not None:
             try:
-                await agen.aclose()      # pending prefetch tasks cancel
+                await agen.aclose()
             except Exception:
                 pass
         if _ACTIVE_STREAMS == 0:

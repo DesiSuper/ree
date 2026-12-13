@@ -1,44 +1,48 @@
-"""Signed (HMAC) stream links.
-
-/watch/<id> aur /download/<id> ab sirf wahi link kholte hain jisme valid
-`e` (expiry) aur `s` (signature) ho. Login ya premium check KHOLNE wale par
-nahi hota -> premium user ka /link wala public link koi bhi khol sakta hai,
-par message-id guess karke files nahi nikaal sakta.
-
-Secret: env STREAM_SECRET (recommended). Nahi hai to BOT_TOKEN se derive hota hai.
-NOTE: secret badalne par saare purane links turant band ho jaate hain.
-"""
 import base64
 import hashlib
 import hmac
 import logging
+import os
 import time
-from os import environ
-
-from info import BOT_TOKEN
 
 _logger = logging.getLogger(__name__)
-_RAW_STREAM_SECRET = (environ.get("STREAM_SECRET") or "").strip()
-if not _RAW_STREAM_SECRET:
-    _logger.warning("⚠️ STREAM_SECRET is not set; deriving stream signing key from BOT_TOKEN (rotating BOT_TOKEN will invalidate existing links)")
 
-_SECRET = hashlib.sha256(
-    b"stream-link:" + (_RAW_STREAM_SECRET or BOT_TOKEN).encode()
-).digest()
+USER_LINK_TTL = 24 * 3600
+STREAM_TTL = 6 * 3600
+MAX_ADMIN_TTL = 365 * 24 * 3600
 
-# ── Link validity (seconds) ──────────────────────────────────────────
-USER_LINK_TTL = 24 * 3600         # premium user ke /link ki validity (1 din)
-STREAM_TTL = 6 * 3600             # search/dashboard "Stream" button ke links
-MAX_ADMIN_TTL = 365 * 24 * 3600   # admin ke custom /link ki max limit
+_FALLBACK_KEY = hashlib.sha256(b"stream-link:ephemeral:" + os.urandom(32)).digest()
+_KEY = _FALLBACK_KEY
+_fallback_warned = False
+
+
+async def init_secret(database=None):
+    global _KEY
+    if _KEY is not _FALLBACK_KEY:
+        return
+    if database is None:
+        from database.users_chats_db import db as database
+    raw = await database.get_stream_secret()
+    _KEY = hashlib.sha256(b"stream-link:" + raw.encode()).digest()
+    _logger.info("✅ Stream signing secret loaded from DB")
+
+
+def _key():
+    global _fallback_warned
+    if _KEY is _FALLBACK_KEY and not _fallback_warned:
+        _fallback_warned = True
+        _logger.warning(
+            "⚠️ stream signing key abhi ephemeral hai (init_secret call nahi hua) "
+            "— restart par links tootenge")
+    return _KEY
 
 
 def _sig(mid: int, exp: int) -> str:
-    mac = hmac.new(_SECRET, f"{int(mid)}:{int(exp)}".encode(), hashlib.sha256).digest()
+    mac = hmac.new(_key(), f"{int(mid)}:{int(exp)}".encode(), hashlib.sha256).digest()
     return base64.urlsafe_b64encode(mac[:16]).decode().rstrip("=")
 
 
 def sign_params(mid: int, ttl=STREAM_TTL) -> str:
-    """Query string 'e=..&s=..' banata hai. ttl=None => kabhi expire nahi (e=0)."""
     exp = 0 if ttl is None else int(time.time()) + int(ttl)
     return f"e={exp}&s={_sig(mid, exp)}"
 

@@ -1,4 +1,3 @@
-"""Editor, cache, and inline-player regressions using mocked MongoDB/Telegram."""
 import asyncio
 import html
 import io
@@ -12,7 +11,6 @@ for key, value in {
     "API_ID": "1", "API_HASH": "test", "BOT_TOKEN": "1:test", "ADMINS": "1",
     "LOG_CHANNEL": "-1001", "BIN_CHANNEL": "-1002",
     "DATABASE_URL": "mongodb://localhost:27017", "URL": "https://example.com",
-    "UPI_ID": "test@upi", "UPI_NAME": "Test Merchant", "RECEIPT_SEND_USERNAME": "@admin",
 }.items():
     os.environ.setdefault(key, value)
 
@@ -54,8 +52,6 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
             patch.object(actor, "actors", self.actors), patch.object(post, "posts_col", self.posts),
             patch.object(actor, "get_auth", AsyncMock(return_value=("admin", 1))),
             patch.object(post, "get_auth", AsyncMock(return_value=("admin", 1))),
-            patch.object(actor, "require_active_plan", AsyncMock(return_value=True)),
-            patch.object(post, "require_active_plan", AsyncMock(return_value=True)),
             patch.object(api.temp, "BOT", self.bot),
             patch.object(api.db, "add_to_delete_queue", AsyncMock()),
             patch.object(api.db, "track_video_play", AsyncMock()),
@@ -130,9 +126,6 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(revisions[0], revisions[1])
 
     async def test_upload_thumb_syncs_every_collection_copy_and_any_group_cover(self):
-        # File ki ek hi poster sab jagah SAME: upload ek copy par ho, apply SARI
-        # copies (yahan Master samet) par ho — aur group cover revision bhi
-        # tab bhi bump ho jab thumb_col upload wali collection na ho.
         store_cols = dict(self.cols)
         master = self.mongo["editor_test"]["Master"]
         store_cols["master"] = master
@@ -170,7 +163,6 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(db, 'FILE_COLLECTIONS', store_cols), \
                 patch.object(db, 'COLLECTIONS', {**store_cols, 'actors': self.actors}), \
                 patch.object(db, 'recycle_bin', recycle):
-            # scope=master → hide: Master gayab, sources safe, group se bhi gayab.
             r = await self.client.post('/api/delete', json={'file_id': 'f1', 'scope': 'master'})
             self.assertEqual(r.status, 200)
             self.assertTrue((await r.json())['success'])
@@ -183,7 +175,6 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
             group = await self.groups.find_one({'_id': '5'})
             self.assertTrue(group is None or 'f1' not in (group.get('members') or []))
 
-            # scope=all → cascade: sab copies Recycle Bin me, Master mirror drop.
             r = await self.client.post('/api/delete', json={'file_id': 'f2', 'scope': 'all'})
             self.assertEqual(r.status, 200)
             self.assertTrue((await r.json())['success'])
@@ -191,7 +182,6 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(await col.find_one({'_id': 'f2'}), key)
             self.assertEqual(await recycle.count_documents({'file_id': 'f2'}), 3)
 
-            # scope=primary → sirf wahi copy gayi; cloud + master salamat.
             r = await self.client.post('/api/delete', json={'file_id': 'f3', 'scope': 'primary'})
             self.assertEqual(r.status, 200)
             self.assertTrue((await r.json())['success'])
@@ -200,7 +190,6 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(await master.find_one({'_id': 'f3'}))
             self.assertIsNone(await master.find_one({'_id': 'f3', 'master_hidden': True}))
 
-            # file_copies endpoint dialog ko sahi jagah batata hai.
             r = await self.client.get('/api/file_copies?file_id=f3')
             self.assertEqual(sorted((await r.json())['copies']), ['archive', 'cloud', 'master'])
 
@@ -326,7 +315,6 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
     async def test_duration_backfill_does_not_overwrite_a_concurrent_value(self):
         col = self.cols['primary']
         await col.insert_one({'_id': 'duration-race', 'duration': 999})
-        # The earlier read saw no duration, but a newer writer has since saved one.
         with patch.object(api, 'msg_media', return_value=SimpleNamespace(duration=120)):
             await api._backfill_duration(col, 'duration-race', {'_id': 'duration-race'}, object())
         self.assertEqual((await col.find_one({'_id': 'duration-race'}))['duration'], 999)
@@ -405,7 +393,6 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([await r.read() for r in responses], [b'group-cover'] * 5)
         self.bot.download_media.assert_awaited_once()
         self.assertNotIn('g:15:r1', api.thumb_locks)
-        # An uploaded new revision must not use the old bytes.
         self.bot.download_media.side_effect = None
         self.bot.download_media.return_value = io.BytesIO(b'new-cover')
         response = await self.client.get('/api/group/thumb?gid=15&v=r2')
@@ -519,7 +506,6 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('>Instagram</a>', body)
         self.assertIn('>website</a>', body)
 
-        # Legacy clients that do not submit link fields must not clear them.
         response = await self.client.post('/api/actor/update_profile', data={
             'actor_id': str(aid), 'name': 'Still here', 'bio': 'Biography'}, headers={'Accept': 'application/json'})
         self.assertEqual(response.status, 200)
@@ -546,13 +532,12 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('>Shop &lt;official&gt;</a>', body)
         self.assertIn('href="https://shop.example/a?x=1&amp;y=2"', body)
         self.assertIn('rel="noopener noreferrer"', body)
-        self.assertNotIn('>website</a>', body)  # Removed in the editor.
+        self.assertNotIn('>website</a>', body)
         actor.get_auth.return_value = ('user', 9)
         public_body = await (await self.client.get(f'/actor/{aid}')).text()
         self.assertIn('>Shop &lt;official&gt;</a>', public_body)
         self.assertNotIn('id="actorEditModal"', public_body)
         actor.get_auth.return_value = ('admin', 1)
-        # An old client updating Instagram must not discard custom links.
         response = await self.client.post('/api/actor/update_profile', data={
             'actor_id': str(aid), 'name': 'Updated', 'bio': 'Biography', 'insta': 'https://instagram.com/new'},
             headers={'Accept': 'application/json'})
@@ -562,7 +547,6 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn({'label': 'Instagram', 'url': 'https://instagram.com/new'}, updated)
         self.assertIn({'label': 'Shop <official>', 'url': 'https://shop.example/a?x=1&y=2'}, updated)
 
-        # Empty link list really clears legacy links rather than restoring them.
         response = await self.client.post('/api/actor/update_profile', data={
             'actor_id': str(aid), 'name': 'Updated', 'bio': 'Biography', 'links_present': '1'},
             headers={'Accept': 'application/json'})

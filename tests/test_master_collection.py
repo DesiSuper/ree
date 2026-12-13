@@ -1,15 +1,3 @@
-"""Master collection: deduped mirror, index-time auto-fill, group/search source.
-
-User rules under test:
-- indexing into Primary/Cloud/Archive works exactly as before;
-- every indexed file ALSO lands in Master at index time;
-- Master never holds a second copy of a file (first copy wins);
-- groups build from Master; default bot search comes from Master;
-- deleting the last source copy removes the stale Master mirror;
-- deleting from Master removes the file everywhere (recycle per source copy);
-- restoring a file re-creates its Master mirror;
-- per-file changes (thumbnail, caption, meta) apply to ALL collection copies.
-"""
 import os
 import unittest
 from types import SimpleNamespace
@@ -19,7 +7,6 @@ for key, value in {
     "API_ID": "1", "API_HASH": "test", "BOT_TOKEN": "1:test", "ADMINS": "1",
     "LOG_CHANNEL": "-1001", "BIN_CHANNEL": "-1002",
     "DATABASE_URL": "mongodb://localhost:27017", "URL": "https://example.com",
-    "UPI_ID": "test@upi", "UPI_NAME": "Test Merchant", "RECEIPT_SEND_USERNAME": "@admin",
 }.items():
     os.environ.setdefault(key, value)
 
@@ -66,7 +53,6 @@ class MasterCollectionTests(unittest.IsolatedAsyncioTestCase):
         await self.cols[collection].insert_one(doc)
         return doc
 
-    # ── index-time mirroring + dedup ──────────────────────────────────────
     async def test_batch_save_mirrors_into_master_without_duplicates(self):
         with patch.object(db_layer, "unpack_new_file_id", side_effect=lambda f: f"u_{f}"), \
              patch.object(db_layer, "media_true_type", return_value="video"), \
@@ -75,13 +61,10 @@ class MasterCollectionTests(unittest.IsolatedAsyncioTestCase):
                 [self._media("f1", "Alpha.mkv"), self._media("f1", "Alpha.mkv")],
                 collection_type="primary")
 
-        # Source behaviour is unchanged: one saved, one in-batch duplicate.
         self.assertEqual((saved, dup, errs), (1, 1, 0))
-        # Master got the file exactly once.
         self.assertEqual(await self.cols["master"].count_documents({}), 1)
         self.assertEqual((await self.cols["master"].find_one({"_id": "u_f1"}))["file_name"], "Alpha mkv")
 
-        # The same file indexed into Cloud stays out of Master (first copy wins).
         with patch.object(db_layer, "unpack_new_file_id", side_effect=lambda f: f"u_{f}"), \
              patch.object(db_layer, "media_true_type", return_value="video"), \
              patch.object(db_layer, "should_probe_media", return_value=False):
@@ -98,40 +81,34 @@ class MasterCollectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((saved, dup, errs), (1, 0, 0))
         self.assertEqual(await self.cols["master"].count_documents({}), 1)
 
-    # ── one-time backfill ─────────────────────────────────────────────────
     async def test_sync_master_backfills_and_dedupes_cross_copies(self):
         await self._seed("primary", "a", "One.mkv")
-        await self._seed("cloud", "a", "One.mkv")   # same file, second copy
+        await self._seed("cloud", "a", "One.mkv")
         await self._seed("archive", "b", "Two.mkv")
 
         self.assertTrue(await db_layer.master_needs_backfill())
         stats = await db_layer.sync_master_collection()
         self.assertEqual(stats["scanned"], 3)
-        self.assertEqual(stats["copied"], 2)         # deduped: 'a' once + 'b'
+        self.assertEqual(stats["copied"], 2)
         self.assertEqual(stats["existing"], 1)
         self.assertEqual(await self.cols["master"].count_documents({}), 2)
 
-        # Re-running heals nothing new and never duplicates.
         stats = await db_layer.sync_master_collection()
         self.assertEqual(stats["copied"], 0)
         self.assertEqual(await self.cols["master"].count_documents({}), 2)
         self.assertFalse(await db_layer.master_needs_backfill())
 
-    # ── delete semantics ──────────────────────────────────────────────────
     async def test_source_delete_keeps_mirror_until_last_copy_is_gone(self):
         await self._seed("primary", "a")
         await self._seed("cloud", "a")
         await db_layer.sync_master_collection()
         self.assertEqual(await self.cols["master"].count_documents({}), 1)
 
-        # First copy deleted → file still lives in Cloud → mirror stays.
         self.assertTrue(await db_layer.delete_single_file("a", "primary", deleted_by=1))
         self.assertEqual(await self.cols["master"].count_documents({}), 1)
 
-        # Last copy deleted → stale mirror is pruned.
         self.assertTrue(await db_layer.delete_single_file("a", "cloud", deleted_by=1))
         self.assertEqual(await self.cols["master"].count_documents({}), 0)
-        # Source copies were recycled (restorable), the mirror was not.
         self.assertEqual(await self.recycle.count_documents({}), 2)
 
     async def test_master_delete_cascades_to_all_source_collections(self):
@@ -143,7 +120,6 @@ class MasterCollectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.cols["master"].count_documents({}), 0)
         self.assertEqual(await self.cols["primary"].count_documents({}), 0)
         self.assertEqual(await self.cols["archive"].count_documents({}), 0)
-        # Each source copy is restorable from the Recycle Bin.
         self.assertEqual(await self.recycle.count_documents({}), 2)
 
     async def test_delete_files_prunes_master_orphans(self):
@@ -155,7 +131,6 @@ class MasterCollectionTests(unittest.IsolatedAsyncioTestCase):
         deleted = await db_layer.delete_files("Alpha", "primary", deleted_by=1)
         self.assertEqual(deleted, 1)
         self.assertIsNone(await self.cols["master"].find_one({"_id": "a"}))
-        # 'b' still has a Cloud copy → its mirror survives.
         self.assertIsNotNone(await self.cols["master"].find_one({"_id": "b"}))
 
     async def test_restore_re_creates_master_mirror(self):
@@ -172,21 +147,18 @@ class MasterCollectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(await self.cols["master"].find_one({"_id": "a"}))
 
     async def test_restore_with_live_mirror_only_counts_real_source_copies(self):
-        # A stale mirror must not make restore claim "already live".
         await self._seed("master", "ghost")
         await self.recycle.insert_one({
             "source_col": "primary", "file_id": "ghost",
             "file_name": "Ghost.mkv", "deleted_at": 1,
             "original": {"_id": "ghost", "file_name": "Ghost.mkv", "file_ref": "ref-ghost"},
         })
-        from bson import ObjectId
         rid = (await self.recycle.find_one({"file_id": "ghost"}))["_id"]
         result = await db_layer.restore_recycle_file(rid)
         self.assertTrue(result["ok"])
         self.assertNotIn("already", result)
         self.assertIsNotNone(await self.cols["primary"].find_one({"_id": "ghost"}))
 
-    # ── search / group helpers honour Master ──────────────────────────────
     async def test_get_files_by_ids_prefers_master_and_falls_back_to_sources(self):
         await self._seed("master", "m1", "Master One.mkv")
         await self._seed("cloud", "s1", "Source One.mkv")
@@ -203,13 +175,11 @@ class MasterCollectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(doc["file_id"], "only-mirror")
 
     async def test_find_phrase_files_scans_master_only_when_present(self):
-        # All-stop-word phrase → pure regex path (mongomock has no $text).
         await self._seed("master", "m1", "The Of Everything.mkv")
-        await self._seed("primary", "p1", "The Of Nothing.mkv")  # not backfilled
+        await self._seed("primary", "p1", "The Of Nothing.mkv")
         found = await db_layer.find_phrase_files("the of")
         self.assertEqual([d["_id"] for d in found], ["m1"])
 
-    # ── rename propagation keeps every copy in sync ───────────────────────
     async def test_propagate_file_edit_updates_all_copies(self):
         await self._seed("primary", "a", "Old Name.mkv")
         await self._seed("cloud", "a", "Old Name.mkv")
@@ -227,7 +197,6 @@ class MasterCollectionTests(unittest.IsolatedAsyncioTestCase):
 
 
     async def test_sources_tags_track_every_indexed_collection(self):
-        # User model: "each file gets sources:[...] list; collections = tags".
         media = self._media("f1", "Film 720p.mkv")
         with patch.object(db_layer, "unpack_new_file_id", side_effect=lambda f: f"u_{f}"), \
              patch.object(db_layer, "media_true_type", return_value="video"), \
@@ -236,9 +205,7 @@ class MasterCollectionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await db_layer.save_files_batch([media], "cloud"), (1, 0, 0))
         master = await self.cols["master"].find_one({"_id": "u_f1"})
         self.assertEqual(sorted(master.get("sources") or []), ["cloud", "primary"])
-        # first-copy-wins: file fields overwrite nahi hue
-        self.assertEqual(master.get("file_name"), "Film 720p mkv")  # normalized
-        # Ek source copy delete = tag pull; last copy par mirror prune.
+        self.assertEqual(master.get("file_name"), "Film 720p mkv")
         await db_layer.delete_single_file("u_f1", "primary")
         master = await self.cols["master"].find_one({"_id": "u_f1"})
         self.assertEqual(master.get("sources"), ["cloud"])
@@ -246,8 +213,6 @@ class MasterCollectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await self.cols["master"].find_one({"_id": "u_f1"}))
 
     async def test_sync_backfills_sources_from_real_copies(self):
-        # Purane deploy ke Master rows jinme sources[] nahi — sync unhe asli
-        # copies se bhar deta hai, aur startup un par dobara sync chalata hai.
         with patch.object(db_layer, "unpack_new_file_id", side_effect=lambda f: f"u_{f}"), \
              patch.object(db_layer, "media_true_type", return_value="video"), \
              patch.object(db_layer, "should_probe_media", return_value=False):
@@ -262,7 +227,6 @@ class MasterCollectionTests(unittest.IsolatedAsyncioTestCase):
 
 
 class SearchModeCommandTests(unittest.IsolatedAsyncioTestCase):
-    """/mode — bot admin chooses the search collection (default: master)."""
 
     async def test_mode_callback_switches_and_persists_for_admins_only(self):
         from plugins import commands as cmd
@@ -284,7 +248,7 @@ class SearchModeCommandTests(unittest.IsolatedAsyncioTestCase):
                                  from_user=SimpleNamespace(id=9), answer=AsyncMock())
         await cmd.search_mode_cb(None, user_q)
         self.assertIn("Admin", user_q.answer.await_args.args[0])
-        self.assertEqual(temp.SEARCH_MODE, "primary")  # unchanged
+        self.assertEqual(temp.SEARCH_MODE, "primary")
 
     async def test_mode_command_shows_all_choices_and_defaults_to_master(self):
         from plugins import commands as cmd
@@ -297,7 +261,6 @@ class SearchModeCommandTests(unittest.IsolatedAsyncioTestCase):
         markup = message.reply.await_args.kwargs["reply_markup"]
         buttons = [b for row in markup.inline_keyboard for b in row]
         labels = " ".join(b.text for b in buttons)
-        # User rename: "Master" ka naam ab "All" (usme saari files hain).
         self.assertNotIn("Master", labels)
         self.assertIn("All", labels)
         self.assertIn("Primary", labels)
@@ -307,11 +270,6 @@ class SearchModeCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Master", text)
 
 class FileFieldSyncTests(unittest.IsolatedAsyncioTestCase):
-    """Ek file ka thumbnail/caption/meta jahan bhi copy ho — sab jagah SAME.
-
-    User rule: file ki koi bhi field (thumb, caption, meta) badlo to badlav
-    SARI collections (Primary/Cloud/Archive/Master) par apply hona chahiye.
-    """
 
     async def asyncSetUp(self):
         self.mongo = AsyncMongoMockClient()
@@ -335,7 +293,6 @@ class FileFieldSyncTests(unittest.IsolatedAsyncioTestCase):
         for key in self.cols:
             await self.cols[key].insert_one({"_id": "f1", "file_name": "A"})
 
-        # Force (admin upload jaisa): har copy par lagta hai; skip wali copy chhoot-ti hai.
         await db_layer.propagate_file_fields(
             "f1",
             set_fields={"thumb_url": "TG_ID:new", "thumb_revision": "r1",
@@ -350,7 +307,6 @@ class FileFieldSyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(doc.get("thumb_revision"), "r1", key)
             self.assertIs(doc.get("is_thumb_permanent"), True, key)
 
-        # Guard (auto-fill jaisa): permanent thumbs chhoote hain, khali slots bharte hain.
         await self.cols["archive"].update_one({"_id": "f1"}, {"$set": {"thumb_url": ""}, "$unset": {"is_thumb_permanent": ""}})
         await db_layer.propagate_file_fields(
             "f1", set_fields={"thumb_url": "TG_ID:auto"},
@@ -361,7 +317,6 @@ class FileFieldSyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.cols["archive"].find_one({"_id": "f1"}))["thumb_url"], "TG_ID:auto")
         self.assertEqual((await self.cols["primary"].find_one({"_id": "f1"}))["thumb_url"], "TG_ID:auto")
 
-        # Unset bhi propagate hota hai (quality_override clear jaisa).
         await self.cols["cloud"].update_one({"_id": "f1"}, {"$set": {"quality_override": "4K"}})
         await db_layer.propagate_file_fields("f1", unset_fields=["quality_override"])
         self.assertNotIn("quality_override", (await self.cols["cloud"].find_one({"_id": "f1"})))
@@ -403,15 +358,12 @@ class FileFieldSyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(doc.get("thumb_url"), "TG_ID:fresh", key)
             self.assertIs(doc.get("is_thumb_permanent"), True, key)
             self.assertIn("thumb_revision", doc, key)
-        # Asli thumb mile to stale NO_THUMB copy bhi sahi hoti hai.
         archive = await self.cols["archive"].find_one({"_id": "f1"})
         self.assertEqual(archive["thumb_url"], "TG_ID:fresh")
-        # Group cover revision bina thumb_col ke bhi bump hota hai.
         group = await self.groups.find_one({"_id": "g1"})
         self.assertEqual(group["thumb_revision"],
                          (await self.cols["primary"].find_one({"_id": "f1"}))["thumb_revision"])
 
-        # NO_THUMB value kabhi kisi bhare hue thumb ko mitata nahi.
         await self.cols["primary"].update_one({"_id": "f1"}, {"$unset": {"thumb_url": "", "is_thumb_permanent": ""}})
         result = await repair._update_thumb(
             self.cols["primary"], {"_id": "f1"}, {"thumb_url": "NO_THUMB"}, run)
@@ -420,11 +372,6 @@ class FileFieldSyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.cols["cloud"].find_one({"_id": "f1"}))["thumb_url"], "TG_ID:fresh")
 
 class DeleteScopeTests(unittest.IsolatedAsyncioTestCase):
-    """Delete ka scope picker: sab jagah / sirf Master (hide) / ek source copy.
-
-    User rule: delete karte samay poochho — sirf Master se, sab jagah se, ya
-    kisi ek collection se. "Sirf Master" = catalog se gayab, copies mehfooz.
-    """
 
     async def asyncSetUp(self):
         self.mongo = AsyncMongoMockClient()
@@ -460,21 +407,17 @@ class DeleteScopeTests(unittest.IsolatedAsyncioTestCase):
     async def test_hide_from_master_keeps_sources_and_blocks_remirror(self):
         await self._seed("a", "Alpha 1080p.mkv")
         self.assertTrue(await db_layer.hide_from_master("a", deleted_by=7))
-        # Master gayab; sources safe with hidden flag.
         self.assertIsNone(await self.cols["master"].find_one({"_id": "a"}))
         for key in ("primary", "cloud"):
             doc = await self.cols[key].find_one({"_id": "a"})
             self.assertIsNotNone(doc, key)
             self.assertIs(doc.get("master_hidden"), True, key)
-        # Undo record: Recycle Bin me Master entry.
         entry = await self.recycle.find_one({"source_col": "master", "file_id": "a"})
         self.assertIsNotNone(entry)
         self.assertEqual(entry["deleted_by"], 7)
-        # Sync/backfill flagged copy ko dobara mirror nahi karta...
         flagged = dict(await self.cols["primary"].find_one({"_id": "a"}))
         self.assertEqual(await db_layer._insert_missing_into_master([flagged]), 0)
         self.assertIsNone(await self.cols["master"].find_one({"_id": "a"}))
-        # ...par nayi (unflagged) copy aane par file wapas mirror hoti hai.
         fresh = {"_id": "a", "file_name": "Alpha 1080p.mkv", "file_ref": "ref-a"}
         self.assertEqual(await db_layer._insert_missing_into_master([fresh]), 1)
         self.assertIsNotNone(await self.cols["master"].find_one({"_id": "a"}))

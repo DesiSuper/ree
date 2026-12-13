@@ -1,4 +1,3 @@
-"""Admin database overview: counts, storage and cache controls."""
 import asyncio
 from aiohttp import web
 from web.web_assets import build_page, get_auth
@@ -178,13 +177,12 @@ async def stats(req):
         except Exception:
             return default
 
-    (s, users, total_plays, logged_in_today, premium_users,
+    (s, users, total_plays, logged_in_today,
      (tot_dir, act_dir, app_dir, web_dir), post_stats, group_stats) = await asyncio.gather(
         _safe(db_count_documents(), default_s),
         _safe(user_db.total_users_count(), 0),
         _safe(_get_total_plays(), 0),
         _safe(user_db.get_today_logged_in_users_count(), 0),
-        _safe(user_db.get_premium_users_count(), 0),
         get_directory_counts(), get_post_category_counts(),
         _safe(get_saved_group_counts(), None),
     )
@@ -197,7 +195,6 @@ async def stats(req):
     divisor = grand_total or 1
     p_pct, c_pct, a_pct = (int(n / divisor * 100) for n in (p_tot, c_tot, a_tot))
     m_tot = s.get('master', 0)
-    # Master = unique files (deduped union) — total copies ka kitna hissa unique hai
     m_pct = int(m_tot / divisor * 100) if grand_total else 0
 
     def group_count_markup(key, delay):
@@ -235,7 +232,7 @@ async def stats(req):
         </div>
       </article>
       <article class="stats-card detail-card"><div class="card-top"><div class="card-title"><span class="section-icon">{_icon('people')}</span><h3>System subscribers</h3></div><span class="card-badge">USERS</span></div>
-        <div class="detail-number">{users:,}</div><div class="detail-description">Total user records</div><div class="breakdown">{_breakdown('Logged in today', logged_in_today)}{_breakdown('Premium users', premium_users)}</div>
+        <div class="detail-number">{users:,}</div><div class="detail-description">Total user records</div><div class="breakdown">{_breakdown('Logged in today', logged_in_today)}</div>
       </article>
       <article class="stats-card detail-card"><div class="card-top"><div class="card-title"><span class="section-icon">{_icon('directory')}</span><h3>Directory profiles</h3></div><span class="card-badge">DIRECTORY</span></div>
         <div class="detail-number">{tot_dir:,}</div><div class="detail-description">Profiles across all categories</div><div class="breakdown">{_breakdown('Actors', act_dir)}{_breakdown('Apps', app_dir)}{_breakdown('Websites', web_dir, True)}</div>

@@ -1,14 +1,3 @@
-"""Kurigram-native one-shot input waiting for bot flows.
-
-Payments and indexing ask the user for one follow-up message. Kurigram's
-dispatcher makes that straightforward: register a temporary ``MessageHandler``
-in group ``-1``, resolve a future with the next matching message, and raise
-``StopPropagation`` so the same text is not also handled as a search or another
-command. The handler is always removed afterwards.
-
-No third-party classes are patched.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -22,7 +11,7 @@ logger = logging.getLogger(__name__)
 
 
 class InputTimeout(asyncio.TimeoutError):
-    """Raised when the user does not send the requested message in time."""
+    pass
 
 
 async def wait_for_user_message(
@@ -32,11 +21,6 @@ async def wait_for_user_message(
     user_id: int | None = None,
     timeout: float | None = None,
 ):
-    """Wait for the next incoming message from ``user_id`` in ``chat_id``.
-
-    Raises :class:`InputTimeout` on timeout. The temporary handler captures the
-    message before normal handlers can process it.
-    """
     loop = asyncio.get_running_loop()
     future = loop.create_future()
 

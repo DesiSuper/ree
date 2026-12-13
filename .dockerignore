@@ -1,0 +1,29 @@
+# Build context ko chhota rakho — COPY . . sirf runtime cheezein laaye.
+# (Is file ke bina COPY . . .git, .venv, __pycache__ sab image mein ghus jaate.)
+
+# VCS / CI
+.git
+.github
+
+# Virtualenvs (dev workspace se build ho to 300MB+ bachta hai)
+.venv
+venv/
+
+# Bytecode / caches
+__pycache__/
+*.py[cod]
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+
+# Secrets / local env (app sirf environment variables padhti hai)
+.env
+
+# Runtime artifacts — bot ye /app mein khud banata hai
+restart.txt
+users.txt
+chats.txt
+*.log
+
+# Dev-only (image mein zaroorat nahi)
+tests/

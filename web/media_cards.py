@@ -1,7 +1,5 @@
-"""Shared browser-side file card renderer and view-mode preference."""
-
 MEDIA_CARD_JS = r'''
-// One preference for media and catalogue views; adapters keep existing API values.
+
 var MediaView = {
     get: function(fallback) {
         var value;
@@ -29,7 +27,7 @@ var MediaView = {
 function mediaEscape(value) {
     return String(value == null ? '' : value).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
-// Layout and badges are shared; caller supplies its own playback/admin actions.
+
 function renderMediaFile(f, mode, opts) {
     opts = opts || {};
     var mini = !!opts.mini, text = mode === 'none';

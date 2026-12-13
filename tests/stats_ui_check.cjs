@@ -1,4 +1,3 @@
-// Run against a fresh group_ui_fixture.py (mock MongoDB and Telegram).
 const {chromium} = require('playwright-core');
 const assert = require('node:assert/strict');
 (async () => {
@@ -46,7 +45,7 @@ const assert = require('node:assert/strict');
       await page.locator('.theme-btn').click();
       assert.equal((await page.locator('#saved-series-count').innerText()).trim(), '1');
     }
-    // A failed request is explicit and retry can recover without reloading the page.
+
     storageFails = true;
     await page.reload();
     await page.locator('#db-used-val').getByText('Unavailable').waitFor();
@@ -66,7 +65,6 @@ const assert = require('node:assert/strict');
     assert.equal(flushCalls, 2);
     assert.equal(await page.locator('.stats-refresh').getAttribute('href'), '/stats');
 
-    // The actual admin endpoint scans newly indexed files and updates saved groups.
     await page.request.post(base + '/fixture/seed_scan');
     let groups = await (await page.request.get(base + '/api/group/list?q=Rescan%20Test%20Film')).json();
     assert.equal(groups.groups.length, 0);
@@ -74,7 +72,7 @@ const assert = require('node:assert/strict');
     await page.waitForFunction(() => !document.getElementById('group-rescan').disabled);
     acceptScan = false; await page.locator('#group-rescan').click();
     groups = await (await page.request.get(base + '/api/group/list?q=Rescan%20Test%20Film')).json();
-    assert.equal(groups.groups.length, 0);  // cancelling confirmation did nothing
+    assert.equal(groups.groups.length, 0);
     acceptScan = true; await page.locator('#group-rescan').click();
     await page.locator('#group-scan-status').getByText('Scan complete', {exact:false}).waitFor({timeout:12000});
     groups = await (await page.request.get(base + '/api/group/list?q=Rescan%20Test%20Film')).json();
@@ -84,7 +82,6 @@ const assert = require('node:assert/strict');
     await page.reload();
     assert.equal((await page.locator('#saved-group-total').innerText()).trim(), '3');
 
-    // A running startup scan is observed on page load, and its failure is shown.
     let scan = {running:true, phase:'<img src=x onerror=window.evil=1>', scanned:3, total:10};
     let starts = 0, startMode = 'already';
     await page.route('**/api/group/scan_status', r => scan === null ? r.fulfill({status:503,json:{error:'offline'}}) : r.fulfill({json:scan}));

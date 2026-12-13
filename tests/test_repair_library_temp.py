@@ -1,4 +1,3 @@
-"""Regression checks for the optional, removable library-repair plugin."""
 import asyncio
 import importlib.util
 import io
@@ -11,14 +10,12 @@ for key, value in {
     'API_ID': '1', 'API_HASH': 'test', 'BOT_TOKEN': '1:test', 'ADMINS': '1',
     'LOG_CHANNEL': '-1001', 'BIN_CHANNEL': '-1002',
     'DATABASE_URL': 'mongodb://localhost:27017', 'URL': 'https://example.com',
-    'UPI_ID': 'test@upi', 'UPI_NAME': 'Test Merchant', 'RECEIPT_SEND_USERNAME': '@admin',
 }.items():
     os.environ.setdefault(key, value)
 
 from pyrogram.errors import BadRequest, FloodWait
 from mongomock_motor import AsyncMongoMockClient
 
-# Removing the optional plugin must not make the rest of the test suite fail.
 HAS_PLUGIN = importlib.util.find_spec('plugins.temp.repair_library_TEMP') is not None
 if HAS_PLUGIN:
     from plugins.temp import repair_library_TEMP as repair
@@ -73,7 +70,6 @@ class CombinedRepairTests(unittest.IsolatedAsyncioTestCase):
         await self.add('only_meta', thumb_url='TG_ID:existing')
         await self.add('web', thumb_url='https://example.com/image.jpg', thumb_source='web')
         await self.add('done', thumb_url='NO_THUMB', meta={'v': 2})
-        # document+video MIME is intentionally migrated even when v=2
         await self.col.update_one({'_id': 'only_thumb'}, {'$set': {'file_type': 'video'}})
         await self.col.update_one({'_id': 'done'}, {'$set': {'file_type': 'video'}})
         await repair.run_repair(self.client, self.run)
@@ -82,7 +78,7 @@ class CombinedRepairTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.run.meta, 3)
         self.assertEqual(self.run.probed, 3)
         self.assertEqual(self.run.thumbs, 2)
-        self.assertEqual(self.client.send_cached_media.await_count, 4)  # overlap fetched only once
+        self.assertEqual(self.client.send_cached_media.await_count, 4)
         both = await self.col.find_one({'_id': 'both'})
         self.assertEqual((both['meta']['w'], both['meta']['h'], both['duration']), (1920, 1080, 95))
         self.assertEqual(both['file_type'], 'video')

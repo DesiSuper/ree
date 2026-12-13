@@ -1,4 +1,3 @@
-// A failed speculative request must be retried when the user actually navigates.
 const {chromium}=require('playwright-core');
 const assert=require('node:assert/strict');
 (async()=>{

@@ -1,10 +1,3 @@
-"""Admin-only Recycle Bin for deleted media files.
-
-Deleted file documents are moved to a separate ``RecycleBin`` collection, so
-the normal search paths (bot PM/group, the web catalogue and the mini app)
-cannot return them. Only an authenticated admin can list, restore or purge
-these records here.
-"""
 from aiohttp import web
 
 from database.ia_filterdb import (
@@ -272,8 +265,6 @@ _JS = """<script>
 </script>"""
 
 def _page_body():
-    # Recycle items are identified visually; start in Poster mode like the old
-    # recycle cards, while still honoring a saved Text preference below.
     default_mode = "poster"
     mode_label = "🖼️ Poster"
     mode_selected = " selected"
@@ -367,11 +358,6 @@ async def api_recycle_list(req):
 
 @recycle_routes.post('/api/recycle/stream')
 async def api_recycle_stream(req):
-    """Prepare an inline player URL for a deleted file, admin-only.
-
-    The original Telegram file reference is read server-side; it is never sent
-    to the browser. Restoring is not required just to preview a video.
-    """
     role, _ = await get_auth(req)
     if role != 'admin':
         return web.json_response({'error': 'Core Admin Authorization Required!'},
@@ -391,12 +377,9 @@ async def api_recycle_stream(req):
         return web.json_response({'error': 'This record has no Telegram media reference to play.'},
                                  status=400, dumps=fast_json)
     try:
-        # Lazy import avoids a module cycle: admin routes are registered before
-        # search routes in web/__init__.py.
         from web.search_api import _tunnel_stream
         url = await _tunnel_stream(file_ref, 'inline')
     except Exception as e:
-        # Telegram may reject an old file reference or the media may be gone.
         from web.search_api import logger as search_logger
         search_logger.warning("Recycle preview failed for %s: %s", data.get('id'), e)
         if "still connecting" in str(e):
@@ -422,7 +405,6 @@ async def api_recycle_restore(req):
     if not result.get('ok'):
         return web.json_response({'error': result.get('error') or 'Could not restore.'},
                                  status=404, dumps=fast_json)
-    # The active collections changed; drop catalogue/page caches immediately.
     try:
         from web.search_api import _invalidate_search_caches
         _invalidate_search_caches()
@@ -453,7 +435,6 @@ async def api_recycle_purge(req):
 
 @recycle_routes.get('/api/recycle/count')
 async def api_recycle_count(req):
-    """Small admin-only count helper for the sidebar/stats integrations."""
     role, _ = await get_auth(req)
     if role != 'admin':
         return web.json_response({'error': 'Core Admin Authorization Required!'},

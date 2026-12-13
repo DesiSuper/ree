@@ -1,4 +1,3 @@
-// Run against a freshly started tests/group_ui_fixture.py.
 const {chromium}=require('playwright-core');
 const assert=require('node:assert/strict');
 (async()=>{
@@ -50,7 +49,7 @@ const assert=require('node:assert/strict');
  assert.ok((await textGroup.locator('.grp-textinfo .group-id-chip').textContent()).includes('#11'));
  if(!await textGroup.evaluate(e=>e.classList.contains('open')))await textGroup.locator('.grp-title-button').click();
  assert.equal(await textGroup.locator('.grp-variants .file-card .group-id-chip').count(),0);
- // The administrative full scan remains available outside the filter.
+
  await page.setViewportSize({width:320,height:720});
  await page.locator('#selFab').click();
  const scan=page.getByRole('button',{name:'Scan all and build groups'});assert.equal(await scan.isVisible(),true);

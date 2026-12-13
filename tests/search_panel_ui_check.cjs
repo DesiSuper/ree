@@ -1,4 +1,3 @@
-// Run against a freshly started group_ui_fixture.py.
 const {chromium}=require('playwright-core');
 const assert=require('node:assert/strict');
 (async()=>{
@@ -41,7 +40,7 @@ const assert=require('node:assert/strict');
    }
  }
  await page.setViewportSize({width:1100,height:800});
- // Filters are real keyboard-operable buttons, with state and focus restored.
+
  await page.locator('#cddColBtn').focus();await page.keyboard.press('Enter');
  assert.equal(await page.locator('#cddColBtn').getAttribute('aria-expanded'),'true');
  await page.keyboard.press('Tab');assert.equal(await page.locator('#cddColMenu [data-val=all]').evaluate(e=>document.activeElement===e),true);
@@ -73,7 +72,7 @@ const assert=require('node:assert/strict');
  await page.goto(base+'/actors');
  const actor=await page.locator('.search-box').evaluate(el=>{const s=getComputedStyle(el);return [s.backgroundColor,s.borderColor,s.borderWidth,s.borderRadius,s.boxShadow];});
  assert.deepEqual(actor,light);
- // Main and both directories use the same actual filter and dropdown styles.
+
  const styles=async locator=>locator.evaluate(el=>{
    const s=getComputedStyle(el);return ['backgroundColor','color','borderColor','borderWidth','borderRadius','padding','fontSize','fontWeight','fontFamily','boxShadow'].map(k=>s[k]);
  });

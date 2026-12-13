@@ -1,4 +1,3 @@
-"""Shared post and profile catalogue card markup for initial and search results."""
 import html
 from urllib.parse import quote
 from web.post_editor import post_image_src

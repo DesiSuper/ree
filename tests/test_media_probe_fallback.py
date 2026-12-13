@@ -1,4 +1,3 @@
-"""MP4 byte-probe routing and tail-fallback regression coverage."""
 import unittest
 from unittest.mock import patch
 import media_probe

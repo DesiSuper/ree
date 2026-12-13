@@ -1,4 +1,3 @@
-"""Catalogue pagination, filtering and access regressions (mock MongoDB)."""
 import os
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -7,7 +6,6 @@ for key, value in {
     'API_ID': '1', 'API_HASH': 'test', 'BOT_TOKEN': '1:test', 'ADMINS': '1',
     'LOG_CHANNEL': '-1001', 'BIN_CHANNEL': '-1002',
     'DATABASE_URL': 'mongodb://localhost:27017', 'URL': 'https://example.com',
-    'UPI_ID': 'test@upi', 'UPI_NAME': 'Test Merchant', 'RECEIPT_SEND_USERNAME': '@admin',
 }.items():
     os.environ.setdefault(key, value)
 
@@ -36,8 +34,7 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
                         patch.object(post_routes, 'posts_col', self.posts),
                         patch.object(actor_routes, 'get_auth', AsyncMock(return_value=('user', 5))),
                         patch.object(post_routes, 'get_auth', AsyncMock(return_value=('user', 5))),
-                        patch.object(actor_routes, 'require_active_plan', AsyncMock(return_value=True)),
-                        patch.object(post_routes, 'require_active_plan', AsyncMock(return_value=True))]
+                        ]
         for p in self.patches: p.start()
         app = web.Application()
         app.add_routes(actor_routes.actor_routes)
@@ -76,20 +73,15 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_access_and_database_failures(self):
         for mod, path in [(actor_routes, '/api/directory/search'), (post_routes, '/api/posts/search')]:
-            with patch.object(mod, 'require_active_plan', AsyncMock(return_value=False)):
-                self.assertEqual((await self.client.get(path)).status, 403)
             with patch.object(mod, 'get_auth', AsyncMock(return_value=(None, None))):
                 self.assertEqual((await self.client.get(path)).status, 403)
             with patch.object(mod, 'catalog_page', AsyncMock(side_effect=RuntimeError('offline'))):
                 self.assertEqual((await self.client.get(path)).status, 503)
 
     async def test_actor_files_access_and_invalid_id(self):
-        # Route name and parameters follow the profile page's AJAX call.
         path = '/api/actor/search?id=bad'
         response = await self.client.get(path)
         self.assertEqual(response.status, 400)
-        with patch.object(actor_routes, 'require_active_plan', AsyncMock(return_value=False)):
-            self.assertEqual((await self.client.get(path)).status, 403)
 
 
 class GroupFilterTests(unittest.TestCase):
@@ -139,7 +131,6 @@ class ActorSearchSyncTests(unittest.IsolatedAsyncioTestCase):
         self.patches = [
             patch.object(actor_routes, 'actors', self.actors),
             patch.object(actor_routes, 'get_auth', AsyncMock(return_value=('admin', 1))),
-            patch.object(actor_routes, 'require_active_plan', AsyncMock(return_value=True)),
             patch.object(api, 'groups', self.groups),
             patch.object(api, 'group_seq', self.seq),
             patch.object(api, 'group_search_cursors', self.db.GroupSearchCursors),
@@ -205,7 +196,7 @@ class ActorSearchSyncTests(unittest.IsolatedAsyncioTestCase):
         html = await resp.text()
         for needle in (
             'actor-search-panel',
-            'id="actMovieClear"', 'id="actorResInfo"', 'id="actorResCount"',
+            'id="actMovieClear"',
             'id="cddGfWrapActor"', 'id="cddGfBtnActor"', 'id="cddGfLabelActor"', 'id="cddGfMenuActor"',
             'data-val="all"', 'data-val="group"', 'data-val="single"',
             'id="cddColWrapActor"', 'id="cddModeWrapActor"',
@@ -223,7 +214,6 @@ class ActorSearchSyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(needle, html)
         self.assertNotIn('@media(max-width:600px){.actor-page{padding:20px 14px 50px}.actor-header-wrap{flex-direction:column;align-items:stretch;gap:18px;padding:17px;margin-bottom:20px}.avatar-box-master{width:100%;max-width:260px', html)
 
-        # Gallery badge renders count when gallery items exist
         await self.actors.update_one({'_id': ObjectId(self.actor_id)}, {'$set': {'gallery': ['TG_ID:g1', 'TG_ID:g2']}})
         resp2 = await self.client.get(f'/actor/{self.actor_id}')
         self.assertIn('<span class="actor-tab-badge">2</span>', await resp2.text())
@@ -231,7 +221,6 @@ class ActorSearchSyncTests(unittest.IsolatedAsyncioTestCase):
     async def test_actor_search_group_filters_and_collections(self):
         await self._seed_media()
 
-        # gf=all: saved group #9 + auto-group (a1,a2,a3) + standalone files (s1, s2)
         r = await self.client.get('/api/actor/search', params={
             'id': self.actor_id, 'gf': 'all', 'col': 'all', 'mode': 'tg', 'group': '1',
         })
@@ -244,7 +233,6 @@ class ActorSearchSyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({x['file_id'] for x in singles}, {'s1', 's2'})
         self.assertTrue(any(x.get('tg_thumb') for x in singles))
 
-        # gf=group: only groups, no standalone files
         r = await self.client.get('/api/actor/search', params={
             'id': self.actor_id, 'gf': 'group', 'col': 'all', 'mode': 'none', 'group': '1',
         })
@@ -254,7 +242,6 @@ class ActorSearchSyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(data['results']), 2)
         self.assertTrue(all(not v.get('tg_thumb') for g in data['results'] for v in g['variants']))
 
-        # gf=group + col=primary: only saved group #9 has a member in primary
         r = await self.client.get('/api/actor/search', params={
             'id': self.actor_id, 'gf': 'group', 'col': 'primary', 'mode': 'none', 'group': '1',
         })
@@ -262,8 +249,6 @@ class ActorSearchSyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status, 200, data)
         self.assertEqual([g['gid'] for g in data['results']], ['9'])
 
-        # gf=single (UnGroup): returns individual matching files ungrouped across collections
-        # (g2 does not mention Maya/Lin in its own file_name/caption, only in its group name)
         r = await self.client.get('/api/actor/search', params={
             'id': self.actor_id, 'gf': 'single', 'col': 'all', 'mode': 'none', 'group': '0',
         })
@@ -272,7 +257,6 @@ class ActorSearchSyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(not x.get('group') for x in data['results']))
         self.assertEqual({x['file_id'] for x in data['results']}, {'g1', 's1', 'a1', 'a2', 'a3', 's2'})
 
-        # gf=single + col=archive: only archive files
         r = await self.client.get('/api/actor/search', params={
             'id': self.actor_id, 'gf': 'single', 'col': 'archive', 'mode': 'none', 'group': '0',
         })
@@ -283,7 +267,6 @@ class ActorSearchSyncTests(unittest.IsolatedAsyncioTestCase):
     async def test_actor_search_pagination_for_grouped_and_single(self):
         await self._seed_media()
         with patch.object(actor_routes, 'MAX_WEB_RESULTS', 1):
-            # Grouped pagination via opaque cursors
             collected, offset, first_cursor = [], '0', None
             for _ in range(8):
                 r = await self.client.get('/api/actor/search', params={
@@ -302,14 +285,12 @@ class ActorSearchSyncTests(unittest.IsolatedAsyncioTestCase):
                 self.fail('actor grouped cursor did not terminate')
             self.assertEqual(len(collected), 2)
             self.assertTrue(first_cursor)
-            # Cursor bound to actor/col/gf rejects mismatched filter
             bad = await self.client.get('/api/actor/search', params={
                 'id': self.actor_id, 'gf': 'all', 'col': 'all', 'mode': 'none',
                 'group': '1', 'offset': first_cursor,
             })
             self.assertEqual(bad.status, 400)
 
-            # Single (UnGroup) numeric pagination
             single_ids, off = [], '0'
             for _ in range(10):
                 r = await self.client.get('/api/actor/search', params={
@@ -327,3 +308,75 @@ class ActorSearchSyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(set(single_ids), {'g1', 's1', 'a1', 'a2', 'a3', 's2'})
             self.assertEqual(len(single_ids), 6)
 
+
+class AllMeansMasterTests(unittest.IsolatedAsyncioTestCase):
+
+    async def asyncSetUp(self):
+        self.mongo = AsyncMongoMockClient()
+        self.dbase = self.mongo['all_means_master_test']
+        self.primary = self.dbase.Primary
+        self.cloud = self.dbase.Cloud
+        self.archive = self.dbase.Archive
+        self.master = self.dbase.Master
+
+        def doc(fid, name):
+            return {'_id': fid, 'file_ref': fid, 'file_name': name, 'caption': '',
+                    'file_size': 100, 'file_type': 'video', 'duration': 60}
+
+        await self.primary.insert_one(doc('p1', 'Zebra One.mkv'))
+        await self.cloud.insert_one(doc('c1', 'Yak Two.mkv'))
+        await self.master.insert_one(doc('m1', 'Zebra One.mkv'))
+        cols = {'primary': self.primary, 'cloud': self.cloud,
+                'archive': self.archive, 'master': self.master}
+
+        def _regex_only_filter(raw_query, regex, lang=None):
+            if not regex:
+                return None, False
+            flt = ({'$or': [{'file_name': regex}, {'caption': regex}]}
+                   if db.USE_CAPTION_FILTER else {'file_name': regex})
+            return flt, False
+
+        self.patches = [
+            patch.object(db, 'primary', self.primary),
+            patch.object(db, 'cloud', self.cloud),
+            patch.object(db, 'archive', self.archive),
+            patch.object(db, 'master', self.master),
+            patch.object(db, 'COLLECTIONS', {**cols, 'actors': self.dbase.Actors}),
+            patch.object(db, 'FILE_COLLECTIONS', dict(cols)),
+            patch.object(db, 'build_query_filter', _regex_only_filter),
+            patch.object(db, 'group_tag_gids', AsyncMock(return_value=[])),
+        ]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    async def test_all_results_and_spell_come_from_master_only(self):
+        docs, _, _, _ = await db.get_search_results('Zebra', 10, 0, collection_type='all', bypass_count=True)
+        self.assertEqual({d['_id'] for d in docs}, {'m1'})
+
+        docs, _ = await db.get_recent_files(10, collection_type='all')
+        self.assertEqual({d['_id'] for d in docs}, {'m1'})
+
+        docs, _ = await db.get_actor_search_results('Zebra', [], 10, 0, collection_type='all')
+        self.assertEqual({d['_id'] for d in docs}, {'m1'})
+
+        names = await db.get_db_spell_suggestions('zebra on', 5, collection_type='all')
+        self.assertIn('Zebra One.mkv', names)
+        names2 = await db.get_db_spell_suggestions('yak two', 5, collection_type='all')
+        self.assertNotIn('Yak Two.mkv', names2)
+
+    async def test_cached_counts_stop_recount_on_page_change(self):
+        counts_out = {}
+        _, _, total, _ = await db.get_search_results('Zebra', 10, 0, collection_type='all', counts_out=counts_out)
+        self.assertEqual(total, 1)
+        self.assertIn('master', counts_out)
+
+        _, _, total2, _ = await db.get_search_results(
+            'Zebra', 10, 0, collection_type='all',
+            cached_counts={'master': 42}, counts_out={})
+        self.assertEqual(total2, 42)
+
+        _, _, total3, _ = await db.get_search_results(
+            'Zebra', 10, 0, collection_type='primary',
+            cached_counts={'primary': 7}, counts_out={})
+        self.assertEqual(total3, 7)

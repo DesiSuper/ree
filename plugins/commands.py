@@ -8,9 +8,6 @@ from pyrogram.types import LinkPreviewOptions, WebAppInfo
 from keyboards import ui_button, ui_keyboard
 
 from Script import script
-# ✅ DRY: directory + post-category counts अब ia_filterdb के shared helpers से आते हैं
-# (पहले यहाँ actors.count_documents × 4 और posts aggregation खुद लिखी थी, और वही
-# ब्लॉक web/stats_routes.py में भी कॉपी था)।
 from database.ia_filterdb import (
     db_count_documents, get_file_details, delete_files,
     get_directory_counts, get_post_category_counts,
@@ -20,12 +17,12 @@ from database.ia_filterdb import (
 from database.users_chats_db import db
 
 from info import (
-    IS_PREMIUM, URL, BIN_CHANNEL, ADMINS,
+    URL, BIN_CHANNEL, ADMINS,
     LOG_CHANNEL, IS_STREAM, REACTIONS, PM_FILE_DELETE_TIME,
     PROTECT_CONTENT
 )
 from utils import (
-    is_premium, get_settings, get_size, temp,
+    get_settings, get_size, temp,
     get_readable_time, get_wish, get_seconds, react_to_message
 )
 from stream_security import sign_params, USER_LINK_TTL, STREAM_TTL, MAX_ADMIN_TTL
@@ -34,9 +31,6 @@ from web.utils.media_info import prime_media_info
 
 logger = logging.getLogger(__name__)
 
-# ─────────────────────────────────────────────
-# ✅ MINI APP URL - HTTPS Auto-Fix Sync
-# ─────────────────────────────────────────────
 def _to_https_url(raw_url: str) -> str:
     url = raw_url.strip() if raw_url else ""
     if not url:
@@ -72,12 +66,10 @@ def _watch_button(label: str, msg_id: int, query_str: str, chat=None):
 
 MINI_APP_URL = _build_mini_app_url(URL)
 
-# One bulk send per user+group at a time: repeated taps must not flood Telegram.
 _GROUP_SEND_ACTIVE = set()
 
 
 def _clear_web_search_cache():
-    """Drop web catalogue/page caches after a bot-side delete or restore."""
     try:
         from web.search_api import _invalidate_search_caches
         _invalidate_search_caches()
@@ -86,21 +78,18 @@ def _clear_web_search_cache():
 
 
 async def load_send_all_setting():
-    """Load the admin's global Send All switch after the DB is ready."""
     temp.SEND_ALL_ENABLED = await db.get_send_all_enabled()
     logger.info("📦 Send All group buttons: %s", "ON" if temp.SEND_ALL_ENABLED else "OFF")
 
 
 async def load_search_mode():
-    """Load the global search-source mode (default: master)."""
     temp.SEARCH_MODE = await db.get_search_mode()
-    if temp.SEARCH_MODE == "all":  # purana mode: ab "All" ka matlab hi Master catalog hai
+    if temp.SEARCH_MODE == "all":
         temp.SEARCH_MODE = "master"
     logger.info("🔎 Search mode: %s", temp.SEARCH_MODE.upper())
 
 
 def _group_member_order(group):
-    """Members in episode order for series groups, saved order otherwise."""
     members = list(dict.fromkeys(str(x) for x in (group.get("members") or [])))
     if (group.get("group_type") or "quality") != "series":
         return members
@@ -116,11 +105,6 @@ def _group_action_label(group):
 
 
 def _group_button(group):
-    """One blue action row for a multi-file quality/series group.
-
-    Watch/Download is green, so Send All stays blue to keep the stacked
-    buttons visually distinct (a row-level colour check cannot see other rows).
-    """
     if not group or len(group.get("members") or []) < 2:
         return None
     return [ui_button(
@@ -137,16 +121,7 @@ def _file_caption(template, file):
     )
 
 
-# ─────────────────────────────────────────────
-# 📊 STATS PAYLOAD BUILDER
-# ✅ DRY: यह पूरा "counts लाओ → STATUS_TXT format करो" ब्लॉक दो बार लिखा था —
-# /stats command में और ui_cb के "stats" branch में — और directory/post counts तो
-# web/stats_routes.py में तीसरी बार। तीनों जगह अलग-अलग होने की वजह से script.py
-# का placeholder बदलते ही कोई न कोई जगह IndexError देती थी। अब एक ही builder है।
-# ⚡ FAST: पहले 7+ DB calls sequentially चलते थे, अब independent वाले parallel हैं।
-# ─────────────────────────────────────────────
 async def build_stats_texts():
-    """(admin_status_text, user_status_text) लौटाता है। हर counter fail-safe है।"""
     try:
         files = await db_count_documents()
         f = files if isinstance(files, dict) else {}
@@ -154,7 +129,6 @@ async def build_stats_texts():
         f = {}
         logger.error(f"File Stats Error: {e}")
 
-    # directory + posts + users/chats/premium — सब एक-दूसरे से independent हैं
     (dir_total, dir_actors, dir_apps, dir_web), post_stats = await asyncio.gather(
         get_directory_counts(),
         get_post_category_counts(),
@@ -162,17 +136,16 @@ async def build_stats_texts():
     post_total, post_movies, post_webseries, post_appvid, post_porn = post_stats
 
     try:
-        users, chats, premium = await asyncio.gather(
-            db.total_users_count(), db.total_chat_count(), db.get_premium_users_count()
+        users, chats = await asyncio.gather(
+            db.total_users_count(), db.total_chat_count()
         )
     except Exception:
-        users = chats = premium = 0
+        users = chats = 0
 
     uptime = get_readable_time(time_now() - temp.START_TIME)
 
-    # STATUS_TXT → 23 placeholders
     admin_text = script.STATUS_TXT.format(
-        users, chats, premium,
+        users, chats,
         f.get('total', 0),
         f.get('primary', 0), f.get('primary_thumb', 0),
         f.get('cloud', 0), f.get('cloud_thumb', 0),
@@ -183,7 +156,6 @@ async def build_stats_texts():
         f.get('total_thumb', 0), uptime
     )
 
-    # USER_STATUS_TXT → 11 placeholders
     user_text = script.USER_STATUS_TXT.format(
         f.get('total', 0), f.get('primary', 0), f.get('cloud', 0), f.get('archive', 0),
         f.get('master', 0),
@@ -192,9 +164,6 @@ async def build_stats_texts():
     return admin_text, user_text
 
 
-# ─────────────────────────────────────────────
-# 🚀 /start COMMAND HANDLER
-# ─────────────────────────────────────────────
 @Client.on_message(filters.command("start") & filters.incoming)
 async def start(client, message):
     await react_to_message(message, REACTIONS, big=True)
@@ -217,14 +186,6 @@ async def start(client, message):
             message.from_user.mention, message.from_user.id
         ))
 
-    if IS_PREMIUM and message.from_user.id not in ADMINS and not await is_premium(message.from_user.id, client):
-        return await message.reply(
-            script.PLAN_TXT.format(10, "@admin"),
-            link_preview_options=LinkPreviewOptions(is_disabled=True),
-            reply_markup=ui_keyboard([[
-                ui_button("💎 Buy Premium Plan", callback_data="activate_plan")
-            ]])
-        )
 
     if len(message.command) > 1 and message.command[1] != "premium":
         try:
@@ -263,14 +224,14 @@ async def start(client, message):
                     del_msg = await msg.reply(
                         f"⚠️ This message will delete in {get_readable_time(PM_FILE_DELETE_TIME)}."
                     )
-                    
+
                     await db.add_to_delete_queue(message.chat.id, msg.id, PM_FILE_DELETE_TIME)
                     await db.add_to_delete_queue(message.chat.id, del_msg.id, PM_FILE_DELETE_TIME)
-                    
+
                     temp.PM_FILES[msg.id] = {'file_msg': msg.id, 'note_msg': del_msg.id}
-                
+
                 return
-                
+
         except Exception as e:
             logger.error(f"Start File Extraction Error: {e}")
             return
@@ -281,9 +242,6 @@ async def start(client, message):
         [ui_button("+ Add to Group +", url=f"https://t.me/{temp.U_NAME}?startgroup=start")],
         [ui_button("👨‍🚒 Help Menu", callback_data="help"), ui_button("📊 Global Stats", callback_data="stats")]
     ]
-    if message.from_user.id not in ADMINS:
-        btn.append([ui_button("💎 Premium Duration", callback_data="myplan")])
-
     await message.reply(
         script.START_TXT.format(message.from_user.mention, get_wish()),
         link_preview_options=LinkPreviewOptions(is_disabled=True),
@@ -291,9 +249,6 @@ async def start(client, message):
     )
 
 
-# ─────────────────────────────────────────────
-# ⚙️ SEND ALL FEATURE SWITCH (BOT ADMIN)
-# ─────────────────────────────────────────────
 @Client.on_message(filters.command(["sendall", "send_all"]) & filters.user(ADMINS))
 async def send_all_toggle(client, message):
     arg = message.command[1].lower() if len(message.command) > 1 else ""
@@ -320,12 +275,6 @@ async def send_all_toggle(client, message):
     )
 
 
-# ─────────────────────────────────────────────
-# 🔍 SEARCH MODE SWITCH — /mode (BOT ADMIN)
-# डिफ़ॉल्ट मोड MASTER (deduped union): हर फाइल एक ही बार, तेज़ सर्च, कोई
-# duplicate result नहीं। एडमिन चाहे तो किसी एक collection (या all) पर
-# सर्च मोड स्विच कर सकता है — यह मोड पूरे बॉट (PM + groups) पर लागू होता है।
-# ─────────────────────────────────────────────
 SEARCH_MODE_LABELS = {
     "master": "🌟 All",
     "primary": "🟢 Primary",
@@ -338,10 +287,10 @@ def _search_mode_text(current):
     return (
         "🔍 <b>Search Mode</b>\n\n"
         f"Current: <b>{SEARCH_MODE_LABELS.get(current, current.upper())}</b>\n\n"
-        "• <b>🌟 All</b> — default; Primary + Cloud + Archive का deduped union "
-        "(हर फाइल एक ही बार — fastest, no duplicates)\n"
-        "• <b>Primary / Cloud / Archive</b> — सिर्फ़ उसी collection में सर्च\n"
-        "यह मोड पूरे बॉट (PM + groups) पर लागू होता है।"
+        "• <b>🌟 All</b> — default; deduped union of Primary + Cloud + Archive "
+        "(every file exactly once — fastest, no duplicates)\n"
+        "• <b>Primary / Cloud / Archive</b> — search only in that collection\n"
+        "This mode applies to the whole bot (PM + groups)."
     )
 
 
@@ -394,15 +343,10 @@ async def search_mode_cb(client, query):
         logger.debug("Could not refresh search-mode panel", exc_info=True)
 
 
-# ─────────────────────────────────────────────
-# 🌟 MASTER SYNC — /sync_master (BOT ADMIN)
-# पुरानी files जो Master में अभी नहीं हैं, वहाँ mirror करता है (एक बार का
-# backfill + हमेशा के लिए gap-healer). Index-time mirror अपने आप चलता रहता है।
-# ─────────────────────────────────────────────
 @Client.on_message(filters.command("sync_master") & filters.user(ADMINS))
 async def sync_master_cmd(client, message):
     if is_master_sync_running():
-        return await message.reply("⏳ All catalog sync पहले से चल रहा है — खत्म होने दें।")
+        return await message.reply("⏳ All catalog sync is already running — let it finish.")
     msg = await message.reply(
         "🔄 <b>All catalog sync started...</b>\n"
         "Primary / Cloud / Archive → All catalog (sirf missing copies)."
@@ -434,20 +378,14 @@ async def sync_master_cmd(client, message):
     asyncio.create_task(_run())
 
 
-# ─────────────────────────────────────────────
-# 📦 SEND A WHOLE QUALITY / SERIES GROUP
-# ─────────────────────────────────────────────
 @Client.on_callback_query(filters.regex(r"^grp#"))
 async def send_group_files(client, query):
-    """Send every member of the file's group to the user who tapped the button."""
     if not query.message or not query.from_user:
         return await query.answer("❌ Invalid request.", show_alert=True)
 
     uid = query.from_user.id
     if not temp.SEND_ALL_ENABLED:
         return await query.answer("❌ Send All buttons are turned off by the admin.", show_alert=True)
-    if IS_PREMIUM and uid not in ADMINS and not await is_premium(uid, client):
-        return await query.answer("❌ Premium Expired!", show_alert=True)
 
     gid = query.data.split("#", 1)[1].strip() if "#" in query.data else ""
     if not gid:
@@ -540,31 +478,22 @@ async def send_group_files(client, query):
         _GROUP_SEND_ACTIVE.discard(send_key)
 
 
-# ─────────────────────────────────────────────
-# 📊 /stats COMMAND HANDLER (Admin Only) - 100% SECURE FAIL-SAFE
-# ─────────────────────────────────────────────
 @Client.on_message(filters.command("stats") & filters.user(ADMINS))
 async def stats(_, message):
     msg = await message.reply("🔄 Fetching Advanced Database Metrics...")
-    
+
     try:
-        # ✅ DRY: पूरा counts+format काम अब build_stats_texts() में है (ui_cb के
-        # "stats" branch के साथ shared), इसलिए script.py का placeholder count बदलने
-        # पर दोनों जगह एक साथ सही रहेंगी।
         stats_text, _ = await build_stats_texts()
 
         buttons = [
             [ui_button("❌ CLOSE PANEL", callback_data=f"close_{message.from_user.id}")]
         ]
         await msg.edit(stats_text, reply_markup=ui_keyboard(buttons))
-        
+
     except Exception as ex:
         await msg.edit(f"❌ **System Error during Stats generation:**\n\n<code>{ex}</code>\n\n_Please check your script.py placeholders._")
 
 
-# ─────────────────────────────────────────────
-# 🗑 FILE DELETION LOGICS
-# ─────────────────────────────────────────────
 @Client.on_message(filters.command("delete") & filters.user(ADMINS))
 async def delete_file_cmd(client, message):
     if len(message.command) < 3:
@@ -617,18 +546,8 @@ async def delete_all_cmd(client, message):
     )
 
 
-# ─────────────────────────────────────────────
-# 🔗 LINK GENERATOR (Stream Routing Tunnel)
-# ─────────────────────────────────────────────
 @Client.on_message(filters.command("link"))
 async def link_generator(client, message):
-    if IS_PREMIUM and message.from_user.id not in ADMINS and not await is_premium(message.from_user.id, client):
-        return await message.reply(
-            "🔒 **Premium Feature**\n\nOnly Admins and active Premium Members can generate direct links.",
-            reply_markup=ui_keyboard([[
-                ui_button("💎 Buy Premium Plan", callback_data="activate_plan")
-            ]]),
-        )
 
     media = (
         getattr(message.reply_to_message, 'document', None) or
@@ -638,7 +557,6 @@ async def link_generator(client, message):
     if not media:
         return await message.reply("❌ **No streamable media found in the replied message.**")
 
-    # ⏳ Link validity: premium user = fixed 1 din | admin = /link 12h, /link 3d, /link 0 (kabhi nahi)
     ttl = USER_LINK_TTL
     if message.from_user.id in ADMINS and len(message.command) > 1:
         arg = message.command[1].lower()
@@ -674,23 +592,17 @@ async def link_generator(client, message):
             )
         ]
         if ttl is not None:
-            # link expire hote hi BIN_CHANNEL se file bhi delete (persistent queue, restart-proof)
             coros.append(db.add_to_delete_queue(BIN_CHANNEL, copied.id, ttl))
         await asyncio.gather(*coros)
     except Exception as e:
         await msg.edit_text(f"❌ **Error generating links:** `{e}`")
 
 
-# ─────────────────────────────────────────────
-# 🎨 CENTRAL BUTTONS INLINE UI CALLBACKS - SECURE
-# ─────────────────────────────────────────────
 @Client.on_callback_query(filters.regex(r"^(help|user_cmds|admin_cmds|stats|back_start)$"))
 async def ui_cb(client, query):
     data = query.data
     buttons_markup = None
 
-    # Answer first: Telegram keeps the button's loading spinner until a
-    # callback query is acknowledged. Help/Stats must not wait for DB work.
     if data == "admin_cmds" and query.from_user.id not in ADMINS:
         return await query.answer("❌ You are not an Admin!", show_alert=True)
     await query.answer()
@@ -702,8 +614,6 @@ async def ui_cb(client, query):
             [ui_button("+ Add to Group +", url=f"https://t.me/{temp.U_NAME}?startgroup=start")],
             [ui_button("👨‍🚒 Help Menu", callback_data="help"), ui_button("📊 Global Stats", callback_data="stats")]
         ]
-        if query.from_user.id not in ADMINS:
-            btn.append([ui_button("💎 Premium Duration", callback_data="myplan")])
         buttons_markup = ui_keyboard(btn)
 
     elif data == "help":
@@ -726,8 +636,6 @@ async def ui_cb(client, query):
 
     elif data == "stats":
         try:
-            # ✅ DRY: /stats command और यह callback पहले एक ही 40-लाइन का counts+format
-            # ब्लॉक दो बार चलाते थे। अब दोनों build_stats_texts() शेयर करते हैं।
             admin_text, user_text = await build_stats_texts()
             text = admin_text if query.from_user.id in ADMINS else user_text
             buttons_markup = ui_keyboard(
@@ -753,9 +661,6 @@ async def ui_cb(client, query):
                 pass
 
 
-# ─────────────────────────────────────────────
-# 📤 EXTRA OPERATIONAL CALLBAK LOGICS
-# ─────────────────────────────────────────────
 @Client.on_callback_query(filters.regex(r"^confirm_del#"))
 async def confirm_del(client, query):
     if query.from_user.id not in ADMINS:
@@ -805,10 +710,9 @@ async def stream_cb(client, query):
             ],
             [ui_button("❌ Close Panel", callback_data=f"close_{query.from_user.id}")]
         ]
-        # Watch/Download replaces the file card: Send All must disappear here.
         tasks = [
             query.message.edit_reply_markup(ui_keyboard(btn)),
-            db.add_to_delete_queue(BIN_CHANNEL, msg.id, STREAM_TTL),   # link expiry == file delete time
+            db.add_to_delete_queue(BIN_CHANNEL, msg.id, STREAM_TTL),
         ]
         q_msg = getattr(query, "message", None)
         q_chat = getattr(q_msg, "chat", None)
@@ -830,10 +734,3 @@ async def stream_cb(client, query):
             await query.answer(f"Error: {e}", show_alert=True)
         else:
             logger.warning(f"Stream callback failed for {file_id}: {e}")
-
-
-# ❌ DUPLICATE HANDLER REMOVED: यहाँ एक `close_cb` था जो plugins/filter.py के
-# close_callback के साथ `^close_` regex पर रजिस्टर होता था — यानी हर Close tap पर
-# दोनों चलते थे (दो बार delete + दो बार queue cleanup, दूसरी बार हमेशा exception)।
-# अब एक ही merged handler plugins/filter.py में है, जो PM_FILES, auto-delete timer
-# और search-result cache तीनों की सफाई करता है।

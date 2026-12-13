@@ -1,4 +1,3 @@
-// Optional browser regression: run against tests/group_ui_fixture.py.
 const { chromium: pw } = require('playwright-core');
 const assert = require('node:assert/strict');
 (async()=>{
@@ -20,8 +19,7 @@ const assert = require('node:assert/strict');
  }
  async function waitTarget(name){await page.locator('#mergePreview .target-name').filter({hasText:name}).waitFor({timeout:10000});}
  await page.goto(base+'/dashboard',{waitUntil:'domcontentloaded'});await page.locator('.grp-card').first().waitFor();
- // Groups open from their names, not an extra action beneath them. Only quality
- // groups show a common duration; VIDEO/type chips are absent from file cards.
+
  const quality=page.locator('.grp-card').filter({hasText:'Aurora Rising'}).first();
  const series=page.locator('.grp-card').filter({hasText:'The Long Way Home'}).first();
  assert.equal(await page.locator('.grp-action').count(),0);
@@ -62,7 +60,7 @@ const assert = require('node:assert/strict');
  assert.equal(await quality.locator('.grp-title-button').evaluate(e=>document.activeElement===e),true);
  await series.locator('.grp-title-button').click();assert.equal(await series.locator('.grp-variants .file-card').count(),2);
  const nested=series.locator('.grp-variants .file-card').first();
- // Moving over one file must not zoom every poster in its expanded group.
+
  await nested.hover();await page.waitForTimeout(650);
  const ownPoster=await nested.locator('.fc-poster').evaluate(e=>getComputedStyle(e).transform);
  const otherPoster=await series.locator('.grp-variants .file-card').nth(1).locator('.fc-poster').evaluate(e=>getComputedStyle(e).transform);
@@ -79,8 +77,7 @@ const assert = require('node:assert/strict');
  assert.equal(await nested.locator('.file-poster-trigger').getAttribute('aria-expanded'),'true');
  assert.equal(await series.evaluate(e=>e.classList.contains('open')),true);
  await series.locator('.grp-openhead').click();
- // A non-admin still plays by file name and opens by group name, without
- // receiving any edit controls on the thumbnail.
+
  await page.evaluate(()=>{
    isAdminView=false;window.__originalPlayer=window.openInlinePlayer;window.__played=0;window.openInlinePlayer=()=>window.__played++;
    const fixture=document.createElement('div');fixture.id='non-admin-cards';fixture.className='res-grid mode-tg';
@@ -157,7 +154,7 @@ const assert = require('node:assert/strict');
  assert.equal(await page.locator('#mergeSubmit').isDisabled(),true);
  await page.locator('#mergeId').fill('999');await page.locator('#mergeStatus').filter({hasText:'was not found'}).waitFor();
  assert.equal(await page.locator('#mergePreview').isHidden(),true);
- // Simulate a non-abortable old response: the later ID must remain authoritative.
+
  await page.evaluate(()=>{const orig=window.fetch;window.__slow11=true;window.__slowStarted=false;window.fetch=function(input,init){
    if(window.__slow11&&typeof input==='string'&&input.includes('/api/group/preview?id=11')){
      window.__slowStarted=true;const options={...init};delete options.signal;
@@ -168,14 +165,14 @@ const assert = require('node:assert/strict');
  await page.locator('#mergeId').fill('12');await waitTarget('The Long Way Home');
  await page.waitForTimeout(1100);assert.equal((await page.locator('#mergePreview .target-name').textContent()).trim(),'The Long Way Home');
  assert.equal(await page.locator('#mergeConfirm').isChecked(),false);
- // Closing during a slow lookup must not let that result contaminate the next dialog.
+
  await page.evaluate(()=>window.__slowStarted=false);await page.locator('#mergeId').fill('11');await page.waitForFunction(()=>window.__slowStarted);
  await page.keyboard.press('Escape');assert.equal(await page.locator('#mergeModal').count(),0);
  assert.equal(await trigger.evaluate(e=>document.activeElement===e),true);
  await openFile('f1');await page.locator('#mergeId').fill('12');await waitTarget('The Long Way Home');
  await page.waitForTimeout(1100);assert.equal((await page.locator('#mergePreview .target-name').textContent()).trim(),'The Long Way Home');
  await page.evaluate(()=>window.__slow11=false);
- // A failed lookup is retryable and cannot enable the action.
+
  await page.route('**/api/group/preview?*',r=>r.request().url().includes('id=11')?r.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Lookup temporarily failed'})}):r.fallback(),{times:1});
  await page.locator('#mergeId').fill('# 11');await page.locator('#mergeStatus').filter({hasText:'Lookup temporarily failed'}).waitFor();
  assert.equal(await page.locator('#mergeSubmit').isDisabled(),true);
@@ -187,7 +184,7 @@ const assert = require('node:assert/strict');
  assert.equal(await page.locator('#mergePreview .target-image-wrap small').textContent(),'Sample file');
  assert.equal(await page.locator('#mergeSubmit').isDisabled(),true);
  await page.locator('#mergeConfirm').check();assert.equal(await page.locator('#mergeSubmit').isEnabled(),true);
- // Another admin changes the target after it was reviewed. The server refuses the stale move.
+
  await update({group_id:'11',name:'Aurora Reviewed'});
  await page.locator('#mergeSubmit').click();await waitTarget('Aurora Reviewed');
  await page.locator('#mergeStatus').filter({hasText:'Destination changed'}).waitFor();
@@ -197,7 +194,6 @@ const assert = require('node:assert/strict');
  assert.equal((await json('/api/group/preview?id=11')).data.group.count,4);
  console.log('File: exact lookup, validation, retry, stale/closed request races, change detection and confirmed move OK');
 
- // A whole-group move shows the source and protects against self-merge / duplicate clicks.
  const group=page.locator('.grp-card').filter({hasText:'Aurora Reviewed'}).first();await group.waitFor();
  await group.locator('.grp-title-button').click();await group.locator('.grp-oadmin button').filter({hasText:'Merge'}).click();
  await page.locator('#mergeModal').waitFor();assert.ok((await page.locator('.merge-source').textContent()).includes('Group #11'));
@@ -215,7 +211,6 @@ const assert = require('node:assert/strict');
  let dest=(await json('/api/group/preview?id=12')).data.group;assert.equal(dest.count,6);assert.equal(dest.group_type,'series');
  console.log('Group: source warning, same-group block, busy lock and target-preserving merge OK');
 
- // The group editor's existing-group picker must also preview and require confirmation.
  await page.locator('#selFab').click();let f2=page.locator('.file-card[data-fid="f2"]').first();await f2.waitFor();await f2.click();
  await page.locator('#selBar button').filter({hasText:'Group'}).click();await page.locator('#grpModal').waitFor();
  await page.locator('#gmSearch').fill('12');assert.equal(await page.locator('#gmSave').isDisabled(),true);
@@ -236,7 +231,6 @@ const assert = require('node:assert/strict');
  dest=(await json('/api/group/preview?id=12')).data.group;assert.equal(dest.count,7);assert.equal(dest.group_type,'series');
  console.log('Group editor: exact ID result, target preview, confirmation and changed-target retry OK');
 
- // Narrow text-mode layout, long/malicious names, keyboard close and real move.
  const attack=('Long destination name '.repeat(6)+'<img src=x onerror=window.__evil=1>').slice(0,190);
  await update({group_id:'12',name:attack});
  const edit=await page.request.post(base+'/api/edit_name',{data:{file_id:'s1',collection:'primary',target_collection:'primary',new_name:'<img src=x onerror=window.__evil=2>.mp4',add_caption:'Actor'}});
@@ -257,7 +251,6 @@ const assert = require('node:assert/strict');
  assert.equal(await page.locator('#mergeSubmit').isDisabled(),true);await page.keyboard.press('Escape');
  console.log('320px text mode: no overflow, safe text, reachable controls and already-in-group block OK');
 
- // Choosing no destination still permits creating and editing a new series.
  await page.locator('#selFab').click();await page.locator('.file-card[data-fid="f3"]').first().click();
  await page.locator('.file-card[data-fid="s1"]').first().click();await page.locator('#selBar button').filter({hasText:'Group'}).click();
  await page.locator('#grpModal').waitFor();await page.locator('#gmName').fill('Fresh Series');
@@ -272,8 +265,6 @@ const assert = require('node:assert/strict');
  assert.equal(created.members[0].label,'First episode');
  console.log('Group editor: new series creation and episode labels remain functional');
 
- // Automatic groups need at least two distinct files; runtimes are required
- // for quality but may differ or be missing for marked episodes.
  assert.equal((await page.request.post(base+'/fixture/seed_auto')).status(),200);
  await page.reload();
  const autoMovie=page.locator('.grp-card').filter({hasText:'Auto Movie'}).first();await autoMovie.waitFor();
@@ -292,8 +283,6 @@ const assert = require('node:assert/strict');
  assert.equal(await page.locator('#results > .file-card').count(),0);
  console.log('Automatic cards: two-file threshold, runtimes, episode series and group filter OK');
 
- // Removing a member from a two-file group warns and closes its now-deleted
- // editor, while leaving both files intact.
  const duoGid=(await duo.locator('.grp-textinfo .group-id-chip').textContent()).match(/\d+/)[0];
  await page.evaluate(k=>editGroup(k),await duo.getAttribute('data-gk'));
  await page.locator('#grpModal').waitFor();
@@ -302,8 +291,6 @@ const assert = require('node:assert/strict');
  assert.equal((await json('/api/group/preview?id='+duoGid)).status,404);
  console.log('Removing from a two-file group dissolves it without deleting files OK');
 
- // A selective filter can produce an empty continuation page. Even its final
- // page must retain Previous, and an edit must restart a stored cursor snapshot.
  const offsets=[];
  await page.route('**/api/search?*',r=>{
    const off=new URL(r.request().url()).searchParams.get('offset');offsets.push(off);
@@ -322,7 +309,6 @@ const assert = require('node:assert/strict');
  assert.equal(await page.locator('#pgInfo').textContent(),'Page 1');assert.equal(offsets[offsets.length-1],'0');
  console.log('Pagination: empty-page Previous and fresh stored-cursor reset OK');
 
- // Actor cards follow the same click-to-reveal and name/play behavior.
  await page.goto(base+'/fixture/actor-cards');
  for(const mode of ['tg','none']){
    await page.evaluate(mode=>showActorCard(mode,true),mode);

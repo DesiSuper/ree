@@ -1,4 +1,3 @@
-// Browser regression against tests/profile_ui_fixture.py, which is test-only.
 const {chromium} = require('playwright-core');
 const assert = require('node:assert/strict');
 (async()=>{
@@ -31,7 +30,7 @@ const assert = require('node:assert/strict');
   }
   await page.setViewportSize({width:320,height:720});
   await page.evaluate(()=>document.body.classList.remove('light'));
-  // File editor remains usable at mobile widths, including image selection and saving.
+
   let savedFile=null,uploadCount=0;
   await page.route('**/api/file/editor?*',route=>route.fulfill({json:{group_id:'',quality_override:'',detected_quality:'720p'}}));
   await page.route('**/api/upload_thumb',route=>{uploadCount++;return route.fulfill({json:{success:true}})});

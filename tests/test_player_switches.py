@@ -1,4 +1,3 @@
-"""In-player quality/episode switching: API membership and player wiring."""
 import os
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -7,7 +6,6 @@ for key, value in {
     "API_ID": "1", "API_HASH": "test", "BOT_TOKEN": "1:test", "ADMINS": "1",
     "LOG_CHANNEL": "-1001", "BIN_CHANNEL": "-1002",
     "DATABASE_URL": "mongodb://localhost:27017", "URL": "https://example.com",
-    "UPI_ID": "test@upi", "UPI_NAME": "Test Merchant", "RECEIPT_SEND_USERNAME": "@admin",
 }.items():
     os.environ.setdefault(key, value)
 
@@ -158,7 +156,6 @@ class SwitchTests(unittest.IsolatedAsyncioTestCase):
         await self.add("primary", "sibling", "Mine 480p.mkv", 480)
         await self.groups.insert_one({"_id": "30", "name": "Mine", "group_type": "quality",
                                       "members": ["mine", "sibling"]})
-        # The stale mark points at a record that no longer owns this file.
         await self.groups.insert_one({"_id": "999", "name": "Other", "group_type": "quality",
                                       "members": ["other"]})
         _, data = await self.get("mine")
@@ -312,7 +309,6 @@ class SwitchTests(unittest.IsolatedAsyncioTestCase):
             tunnel.assert_awaited_once_with("f1080", "inline")
 
     async def test_stream_priming_and_instant_close(self):
-        import json
         import subprocess
         from types import SimpleNamespace
         from pyrogram import enums
@@ -438,7 +434,6 @@ assert.ok(s5.calls.includes('video.pause'));
         proc = subprocess.run(["node", "-e", node_script, PLAYER_JS], capture_output=True, text=True, timeout=15)
         self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
 
-        # Bot PM buttons open watch page as a WebAppInfo mini app; groups fall back to url=
         pm_client = SimpleNamespace(send_cached_media=AsyncMock(return_value=SimpleNamespace(id=99)))
         pm_msg = SimpleNamespace(chat=SimpleNamespace(id=5, type=enums.ChatType.PRIVATE), edit_reply_markup=AsyncMock())
         pm_query = SimpleNamespace(data="stream#a", from_user=SimpleNamespace(id=5), message=pm_msg, answer=AsyncMock())
@@ -462,7 +457,7 @@ assert.ok(s5.calls.includes('video.pause'));
             ),
             reply=AsyncMock(return_value=grp_status),
         )
-        with patch.object(commands, "IS_PREMIUM", False), \
+        with \
                 patch.object(commands, "db", SimpleNamespace(add_to_delete_queue=AsyncMock())):
             await commands.link_generator(SimpleNamespace(), grp_msg)
         grp_btn = grp_status.edit_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0]

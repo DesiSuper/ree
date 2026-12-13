@@ -1,9 +1,3 @@
-"""Callback buttons must be acknowledged before slow database work.
-
-Telegram keeps the button spinner until answerCallbackQuery arrives.  A
-pagination callback that waits for Mongo before answering therefore looks
-broken even when the query itself succeeds.
-"""
 import os
 import unittest
 from types import SimpleNamespace
@@ -13,7 +7,6 @@ for key, value in {
     'API_ID': '1', 'API_HASH': 'test', 'BOT_TOKEN': '1:test', 'ADMINS': '1',
     'LOG_CHANNEL': '-1001', 'BIN_CHANNEL': '-1002',
     'DATABASE_URL': 'mongodb://localhost:27017', 'URL': 'https://example.com',
-    'UPI_ID': 'test@upi', 'UPI_NAME': 'Test Merchant', 'RECEIPT_SEND_USERNAME': '@admin',
 }.items():
     os.environ.setdefault(key, value)
 
@@ -44,9 +37,9 @@ class CallbackAcknowledgementTests(unittest.IsolatedAsyncioTestCase):
             events.append('search')
             return [{'file_id': 'x', 'file_name': 'Film.mkv', 'file_size': 1}], '', 1, 'Primary'
 
-        with patch.object(bot_filter, 'IS_PREMIUM', False), \
+        with \
                 patch.object(bot_filter, 'get_search_results', AsyncMock(side_effect=search)), \
-                patch.object(bot_filter, 'get_settings', AsyncMock(return_value={'simple_mode': True})), \
+                patch.object(bot_filter, 'get_settings', AsyncMock(return_value={})), \
                 patch.object(bot_filter, 'get_filter_ui', return_value=('results', None)), \
                 patch.object(bot_filter, 'start_auto_delete_timer', AsyncMock()):
             await bot_filter.pagination_handler(None, query)

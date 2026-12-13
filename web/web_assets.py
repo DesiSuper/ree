@@ -512,6 +512,9 @@ function showGroupModal(fid){
             try{
                 openGroups[g.key]=1;
                 list.innerHTML=groupHtml(g);
+                // card-enter opacity:0 se shuru hota hai — reveal yahan khud karna padega.
+                if(typeof staggerCards==='function'){staggerCards(list);}
+                else{list.querySelectorAll('.card-enter').forEach(function(c){c.classList.remove('card-enter');});}
                 usedReal=true;
                 // Name click = player khule to modal hat jaaye (warna peeche chhup jata hai).
                 list.addEventListener('click',function(e){

@@ -94,6 +94,8 @@ async def load_send_all_setting():
 async def load_search_mode():
     """Load the global search-source mode (default: master)."""
     temp.SEARCH_MODE = await db.get_search_mode()
+    if temp.SEARCH_MODE == "all":  # purana mode: ab "All" ka matlab hi Master catalog hai
+        temp.SEARCH_MODE = "master"
     logger.info("🔎 Search mode: %s", temp.SEARCH_MODE.upper())
 
 
@@ -325,11 +327,10 @@ async def send_all_toggle(client, message):
 # सर्च मोड स्विच कर सकता है — यह मोड पूरे बॉट (PM + groups) पर लागू होता है।
 # ─────────────────────────────────────────────
 SEARCH_MODE_LABELS = {
-    "master": "🌟 Master",
+    "master": "🌟 All",
     "primary": "🟢 Primary",
     "cloud": "🔵 Cloud",
     "archive": "🟠 Archive",
-    "all": "🔀 All",
 }
 
 
@@ -337,10 +338,9 @@ def _search_mode_text(current):
     return (
         "🔍 <b>Search Mode</b>\n\n"
         f"Current: <b>{SEARCH_MODE_LABELS.get(current, current.upper())}</b>\n\n"
-        "• <b>🌟 Master</b> — default; Primary + Cloud + Archive का deduped union "
+        "• <b>🌟 All</b> — default; Primary + Cloud + Archive का deduped union "
         "(हर फाइल एक ही बार — fastest, no duplicates)\n"
         "• <b>Primary / Cloud / Archive</b> — सिर्फ़ उसी collection में सर्च\n"
-        "• <b>🔀 All</b> — तीनों collections merge (duplicate copies भी दिख सकती हैं)\n\n"
         "यह मोड पूरे बॉट (PM + groups) पर लागू होता है।"
     )
 
@@ -357,9 +357,6 @@ def _search_mode_markup(current):
         [
             ui_button(label("cloud"), callback_data="mode#cloud"),
             ui_button(label("archive"), callback_data="mode#archive"),
-        ],
-        [
-            ui_button(label("all"), callback_data="mode#all"),
         ],
         [
             ui_button("❌ Close", callback_data="close_data"),
@@ -405,32 +402,32 @@ async def search_mode_cb(client, query):
 @Client.on_message(filters.command("sync_master") & filters.user(ADMINS))
 async def sync_master_cmd(client, message):
     if is_master_sync_running():
-        return await message.reply("⏳ Master sync पहले से चल रहा है — खत्म होने दें।")
+        return await message.reply("⏳ All catalog sync पहले से चल रहा है — खत्म होने दें।")
     msg = await message.reply(
-        "🔄 <b>Master sync started...</b>\n"
-        "Primary / Cloud / Archive → Master (sirf missing copies)."
+        "🔄 <b>All catalog sync started...</b>\n"
+        "Primary / Cloud / Archive → All catalog (sirf missing copies)."
     )
 
     async def _run():
         try:
             stats = await sync_master_collection()
             if stats is None:
-                text = "❌ Master collection is not available on this deployment."
+                text = "❌ All catalog is not available on this deployment."
             elif stats.get("error"):
-                text = f"⚠️ Master sync {stats['error']}."
+                text = f"⚠️ All catalog sync {stats['error']}."
             else:
                 text = (
-                    "✅ <b>Master sync complete</b>\n\n"
+                    "✅ <b>All catalog sync complete</b>\n\n"
                     f"🔎 Scanned: <code>{stats['scanned']}</code>\n"
                     f"🌟 Newly mirrored: <code>{stats['copied']}</code>\n"
-                    f"♻️ Already in Master: <code>{stats['existing']}</code>\n"
+                    f"♻️ Already in All catalog: <code>{stats['existing']}</code>\n"
                     f"❗ Errors: <code>{stats['errors']}</code>"
                 )
             await msg.edit(text)
         except Exception as e:
-            logger.exception("Master sync task failed")
+            logger.exception("All catalog sync task failed")
             try:
-                await msg.edit(f"❌ Master sync failed: <code>{e}</code>")
+                await msg.edit(f"❌ All catalog sync failed: <code>{e}</code>")
             except Exception:
                 pass
 
@@ -579,14 +576,14 @@ async def delete_file_cmd(client, message):
     if storage not in ["primary", "cloud", "archive", "master", "all"]:
         return await message.reply("❌ Invalid Storage! Use: primary, cloud, archive, master, all")
 
-    msg = await message.reply("🙈 Master catalog se hata rahe hain (copies safe rahengi)..."
+    msg = await message.reply("🙈 All catalog se hata rahe hain (copies safe rahengi)..."
                               if storage == "master" else "♻️ Moving matching files to Recycle Bin...")
     count = await delete_files(" ".join(message.command[2:]), storage,
                                deleted_by=message.from_user.id)
     _clear_web_search_cache()
     if storage == "master":
         await msg.edit(
-            f"📚 `{count}` files Master catalog se hata di gayi (Primary/Cloud/Archive me safe). "
+            f"📚 `{count}` files All catalog se hata di gayi (Primary/Cloud/Archive me safe). "
             "Undo: Web → Recycle Bin → Restore."
             if count else "❌ No files found match."
         )
@@ -766,14 +763,14 @@ async def confirm_del(client, query):
     await query.answer()
 
     storage = query.data.split("#")[1]
-    await query.message.edit("🙈 Master catalog se hata rahe hain... Please stand by."
+    await query.message.edit("🙈 All catalog se hata rahe hain... Please stand by."
                              if storage == "master"
                              else "♻️ Moving collection blocks to Recycle Bin... Please stand by.")
     count = await delete_files("*", storage, deleted_by=query.from_user.id)
     _clear_web_search_cache()
     if storage == "master":
         await query.message.edit(
-            f"📚 `{count}` files Master catalog se hata di gayi (copies safe). "
+            f"📚 `{count}` files All catalog se hata di gayi (copies safe). "
             "Undo: Web → Recycle Bin → Restore."
         )
     else:

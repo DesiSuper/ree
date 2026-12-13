@@ -260,7 +260,7 @@ function groupHtml(g){
             chips+='<span class="grp-chip">'+esc(c.label)+(c.count>1?' <i>×'+c.count+'</i>':'')+'</span>';
         });
     }
-    var pill=\'<span class="source-pill master"><span class="source-dot"></span>MASTER</span>\';
+    var pill=\'<span class="source-pill master"><span class="source-dot"></span>ALL</span>\';
     var dur=!series&&g.duration?'<span class="dur-chip">'+esc(g.duration)+'</span>':'';
     var idChip=groupIdChip(g.num||g.gid,true);
     var badge='<span class="grp-badge">'+(series?(g.episode_count==null?g.count:g.episode_count):g.count)+(series?' EPISODES':' QUALITY')+'</span>';
@@ -1067,7 +1067,6 @@ SEARCH_ZONE = (
                 '<span class="cdd-arrow" aria-hidden="true">&#9660;</span>'
                 '<div class="cdd-menu" id="cddColMenu" style="display:none">'
                     '<button type="button" class="cdd-item selected" data-val="all" onclick="pickCol(\'all\',\'All\',this,event)">All</button>'
-                    '<button type="button" class="cdd-item" data-val="master" onclick="pickCol(\'master\',\'\U0001f31f Master\',this,event)">\U0001f31f Master</button>'
                     '<button type="button" class="cdd-item" data-val="primary" onclick="pickCol(\'primary\',\'\U0001f7e2 Primary\',this,event)">\U0001f7e2 Primary</button>'
                     '<button type="button" class="cdd-item" data-val="cloud" onclick="pickCol(\'cloud\',\'\U0001f535 Cloud\',this,event)">\U0001f535 Cloud</button>'
                     '<button type="button" class="cdd-item" data-val="archive" onclick="pickCol(\'archive\',\'\U0001f7e0 Archive\',this,event)">\U0001f7e0 Archive</button>'

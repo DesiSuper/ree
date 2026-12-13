@@ -61,6 +61,15 @@ class GroupingUnitTests(unittest.TestCase):
         mini = (root / 'web' / 'miniapp.html').read_text()
         self.assertIn('.sp.master{', mini)
         self.assertIn('.tp.master{', mini)
+        # Rename lock: UI me "Master" ka naam ab "All" hai (user: Master me saare
+        # files hain — isliye uska naam All). Dropdown me alag Master item nahi.
+        self.assertNotIn('Master<', mini)
+        self.assertNotIn('Master\'', dash)
+        media_js = media
+        self.assertIn("'master'?'ALL'", media_js)
+        cmds = (root / 'plugins' / 'commands.py').read_text()
+        self.assertIn('🌟 All', cmds)
+        self.assertNotIn('🌟 Master', cmds)
 
     def test_quality_key_handles_dimensions_but_keeps_episode_identity(self):
         self.assertEqual(api._group_key("Film 720p.mkv"), api._group_key("Film 1920x1080.mp4"))

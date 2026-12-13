@@ -46,7 +46,7 @@ function renderMediaFile(f, mode, opts) {
     var badges = episode + '<span class="'+sizeClass+'">'+size+'</span>' +
         (f.duration ? '<span class="'+durClass+'">'+mediaEscape(f.duration)+'</span>' : '') +
         (f.res ? '<span class="'+resClass+'">'+mediaEscape(f.res)+'</span>' : '') +
-        '<span class="'+sourceClass+' '+sc+'"><span class="'+dot+'"></span>'+sc.toUpperCase()+'</span>';
+        '<span class="'+sourceClass+' '+sc+'"><span class="'+dot+'"></span>'+(sc==='master'?'ALL':sc.toUpperCase())+'</span>';
     if (mini) {
         var visual = text ? '<div class="ti">'+badges+'</div>' :
             '<div class="pb" id="pb-'+fid+'"><img src="'+mediaEscape(f.tg_thumb || '')+'" data-col="'+sc+'" class="fp" loading="lazy" decoding="async" onload="this.classList.add(\'on\')" onerror="thumbErr(this.closest(\'.fc\').dataset.fid)"><div class="pt">'+badges+'</div></div>';

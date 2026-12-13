@@ -472,9 +472,9 @@ async function deleteFile(fid,col){
 }
 function deleteScopeModal(fid,col,copies){
     var old=document.getElementById('deleteScopeModal');if(old)old.remove();
-    var labels={primary:'Primary',cloud:'Cloud',archive:'Archive',master:'Master'};
-    var opts=[{k:'all',t:'सभी जगह से डिलीट करें',d:'हर collection की copy + Master catalog — सब Recycle Bin से restore हो सकती हैं'}];
-    if(copies.indexOf('master')>=0)opts.push({k:'master',t:'सिर्फ Master से हटाएँ',d:'Search और groups से गायब हो जाएगी; Primary/Cloud/Archive की copies सुरक्षित रहेंगी'});
+    var labels={primary:'Primary',cloud:'Cloud',archive:'Archive',master:'All'};
+    var opts=[{k:'all',t:'सभी जगह से डिलीट करें',d:'हर collection की copy + All catalog — सब Recycle Bin से restore हो सकती हैं'}];
+    if(copies.indexOf('master')>=0)opts.push({k:'master',t:'सिर्फ All से छिपाएँ',d:'Search और groups से गायब हो जाएगी; Primary/Cloud/Archive की copies सुरक्षित रहेंगी'});
     ['primary','cloud','archive'].forEach(function(c){
         if(copies.indexOf(c)>=0)opts.push({k:c,t:'सिर्फ '+labels[c]+' से',d:'सिर्फ यही copy Recycle Bin में जाएगी; बाकी जहाँ हैं वहाँ रहेंगी'});
     });
@@ -506,7 +506,7 @@ function deleteScopeModal(fid,col,copies){
             var r=await fetch('/api/delete',{method:'POST',body:JSON.stringify({file_id:fid,scope:scope}),headers:{'Content-Type':'application/json'}});
             var res=await r.json();
             if(res.success){
-                showToast(scope==='master'?'📚 Master से हटा दी गई (baaki copies safe)':'♻️ File moved to Recycle Bin');
+                showToast(scope==='master'?'📚 All से हटा दी गई (baaki copies safe)':'♻️ File moved to Recycle Bin');
                 refreshGridAfterEdit();
             }
             else showToast(res.error||'Delete failed!','error');

@@ -2310,7 +2310,7 @@ async def api_delete(req):
                     await _group_cleanup(pull_ids=[fid], strict=True)
                 except Exception as e:
                     logger.error(f"file hidden from Master but group cleanup failed: {e}")
-                    return web.json_response({"error": "File was hidden from Master, but group metadata could not be updated. Please check the group."}, status=500, dumps=fast_json)
+                    return web.json_response({"error": "File was hidden from All catalog, but group metadata could not be updated. Please check the group."}, status=500, dumps=fast_json)
         elif scope in COLLECTIONS:
             success = await delete_single_file(fid, scope, deleted_by=tg_id)
             if scope in FILE_COLLECTIONS:
@@ -2407,7 +2407,7 @@ async def api_edit_name(req):
         # on Master allowed hai — wo propagate hokar sari copies par jaata hai).
         if "master" in (col, target_col) and col != target_col:
             return web.json_response(
-                {"error": "Master is auto-managed — move between Primary, Cloud and Archive only."},
+                {"error": "All catalog is auto-managed — move between Primary, Cloud and Archive only."},
                 status=400, dumps=fast_json)
 
         doc = await COLLECTIONS[col].find_one({"_id": fid})

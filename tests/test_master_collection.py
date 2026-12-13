@@ -262,12 +262,14 @@ class SearchModeCommandTests(unittest.IsolatedAsyncioTestCase):
         markup = message.reply.await_args.kwargs["reply_markup"]
         buttons = [b for row in markup.inline_keyboard for b in row]
         labels = " ".join(b.text for b in buttons)
-        self.assertIn("Master", labels)
+        # User rename: "Master" ka naam ab "All" (usme saari files hain).
+        self.assertNotIn("Master", labels)
+        self.assertIn("All", labels)
         self.assertIn("Primary", labels)
         self.assertIn("Cloud", labels)
         self.assertIn("Archive", labels)
-        self.assertIn("All", labels)
-        self.assertIn("Master", text)
+        self.assertIn("All", text)
+        self.assertNotIn("Master", text)
 
 class FileFieldSyncTests(unittest.IsolatedAsyncioTestCase):
     """Ek file ka thumbnail/caption/meta jahan bhi copy ho — sab jagah SAME.

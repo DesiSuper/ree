@@ -341,6 +341,29 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(r.get("group") for r in data["results"]))
         self.assertEqual(data["results"][0]["gid"], "7")
 
+    async def test_all_view_is_deduped_master_catalog(self):
+        # User rule: "Master" ka naam "All" — kyunki Master me SAARI files hain.
+        # All view = Master catalog: ek file chahe 2-3 copies me ho, ek hi baar.
+        master = self.db.Master
+        with patch.object(api, "FILE_COLLECTIONS", {**self.cols, "master": master}), \
+                patch.object(db, "FILE_COLLECTIONS", {**self.cols, "master": master}), \
+                patch.object(api, "COLLECTIONS", {**self.cols, "master": master, "actors": self.db.Actors}), \
+                patch.object(db, "COLLECTIONS", {**self.cols, "master": master, "actors": self.db.Actors}):
+            await self.insert_files(doc("a", "Film 720p.mkv"),
+                                    doc("a", "Film 720p.mkv", "cloud"),
+                                    doc("a", "Film 720p.mkv", "archive"))
+            await master.insert_one(doc("a", "Film 720p.mkv"))
+            with patch.object(api, "build_query_filter", lambda raw, regex, lang=None: ({"file_name": regex}, False)), \
+                    patch.object(db, "build_query_filter", lambda raw, regex, lang=None: ({"file_name": regex}, False)):
+                response = await self.client.get("/api/search", params={"q": "Film", "mode": "none"})
+                data = await response.json()
+                self.assertEqual(response.status, 200, data)
+                self.assertEqual([r["file_id"] for r in data["results"]], ["a"])
+                # Recent (bina query) bhi catalog se — ek hi row.
+                recent = await self.client.get("/api/search", params={"mode": "none"})
+                rows = await recent.json()
+                self.assertEqual([r["file_id"] for r in rows["results"]], ["a"])
+
     async def test_auto_group_respects_exclusion_in_any_collection(self):
         await self.insert_files(doc("a", "Film 720p.mkv"),
                                 doc("a", "Film 720p.mkv", "cloud", group_auto_excluded=True),

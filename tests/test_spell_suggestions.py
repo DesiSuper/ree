@@ -26,6 +26,7 @@ class DatabaseSuggestionTests(unittest.IsolatedAsyncioTestCase):
         self.cols = [store.Primary, store.Cloud, store.Archive]
         self.patches = [patch.object(db, name, col) for name, col in zip(('primary', 'cloud', 'archive'), self.cols)]
         self.patches.append(patch.object(db, 'COLLECTIONS', dict(zip(('primary', 'cloud', 'archive'), self.cols))))
+        self.patches.append(patch.object(db, 'FILE_COLLECTIONS', dict(zip(('primary', 'cloud', 'archive'), self.cols))))
         # mongomock doesn't implement Mongo $text. Exercise the actual bot
         # search/pagination path with its regex filter while candidate lookup
         # independently tests its timeout-bounded regex fallback.
@@ -205,7 +206,9 @@ class SuggestionLoadTests(unittest.IsolatedAsyncioTestCase):
         server.autoresponds(respond)
         client = AsyncMongoClient(server.uri, serverSelectionTimeoutMS=5000)
         try:
-            with patch.object(db, 'primary', client.test.Primary), patch.object(db, 'cloud', client.test.Cloud), patch.object(db, 'archive', client.test.Archive):
+            with patch.object(db, 'primary', client.test.Primary), patch.object(db, 'cloud', client.test.Cloud), patch.object(db, 'archive', client.test.Archive), \
+                    patch.object(db, 'FILE_COLLECTIONS', {'primary': client.test.Primary, 'cloud': client.test.Cloud, 'archive': client.test.Archive}), \
+                    patch.object(db, 'COLLECTIONS', {'primary': client.test.Primary, 'cloud': client.test.Cloud, 'archive': client.test.Archive}):
                 suggestions = await db.get_db_spell_suggestions('Hootx')
             self.assertEqual(suggestions, ['Hoot 2020.mkv'])
             candidate_finds = [cmd for cmd in finds if cmd.get('maxTimeMS') == db._SPELL_MAX_TIME_MS]

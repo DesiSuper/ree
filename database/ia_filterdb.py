@@ -1013,6 +1013,10 @@ async def get_count(col, flt, bypass):
 # 🌐 PUBLIC SEARCH API (NEW UPGRADE: CROSS-COLLECTION MERGE)
 # ─────────────────────────────────────────────────────────
 async def get_search_results(query, max_results, offset=0, lang=None, collection_type="primary", bypass_count=False, cached_counts=None, counts_out=None, exclude_grouped=False, grouped_only=False):
+    if collection_type == "all" and _master_col() is not None:
+        # 🌟 All = Master catalog (user rename): deduped — ek file ek baar.
+        # Master na ho (tests/legacy) to purana 3-source merge fallback chalta hai.
+        collection_type = "master"
     if not query: return [], "", 0, collection_type
     raw_query  = str(query).strip()
     regex      = _build_regex(raw_query)
@@ -1111,7 +1115,7 @@ async def get_search_results(query, max_results, offset=0, lang=None, collection
         col = COLLECTIONS.get(collection_type, primary)
         results, total = await _search(col, raw_query, regex, offset, max_results, lang, bypass_count=bypass_count,
                                        exclude_grouped=exclude_grouped, grouped_only=grouped_only)
-        actual_src = collection_type.capitalize()
+        actual_src = "All" if collection_type == "master" else collection_type.capitalize()
         if not results: total = 0
         # ✅ FIX: single-collection टैब (primary/cloud/archive) के लिए भी counts_out भरो
         if counts_out is not None:
@@ -1176,6 +1180,9 @@ def _spell_fragments(words):
 
 
 async def get_db_spell_suggestions(query, limit=5, collection_type="all"):
+    if collection_type == "all" and _master_col() is not None:
+        # 🌟 All = Master catalog (user rename) — spell bhi deduped catalog se.
+        collection_type = "master"
     # Bound expensive fuzzy scans per bot instance. Under load, fail closed
     # rather than accumulating an unbounded queue of pending searches.
     loop = asyncio.get_running_loop()
@@ -1273,6 +1280,9 @@ async def _find_db_spell_suggestions(query, limit, collection_type):
 # — सबसे नई अपलोड की गई फाइलें, ताकि पेज खाली ना लगे)
 # ─────────────────────────────────────────────────────────
 async def get_recent_files(max_results, offset=0, collection_type="all"):
+    if collection_type == "all" and _master_col() is not None:
+        # 🌟 All = Master catalog (user rename) — deduped recent list.
+        collection_type = "master"
     proj = {**FILE_PROJECTION, "added_on": 1}
 
     if collection_type == "all":

@@ -476,6 +476,9 @@ def _row_in_collection(row, col):
     copies na ho (purani/raw rows) to raw_collection fallback.
     """
     copies = row.get("copies")
+    if col in ("all", "master"):
+        # All/Master = catalog view — Master mirror me har file hai, har row eligible.
+        return True
     if copies:
         return col in copies
     return row.get("raw_collection") == col
@@ -1605,7 +1608,7 @@ async def _grouped_cursor_page(q, col, offset, lim, mode, gf):
     context = _cursor_context(q, col, gf)
 
     async def initial_groups():
-        return await _group_hits(q) if q and col == "all" else []
+        return await _group_hits(q) if q and col in ("all", "master") else []
 
     async def raw_fetch(pos, count):
         if not q:
@@ -1673,7 +1676,12 @@ async def actor_search_page(actor_id, search_query, final_tags, col, offset, lim
 
 async def _ordered_file_page(q, col, offset, limit, plans=None):
     """Read only file collections, in Primary → Cloud → Archive order."""
-    sources = ('primary', 'cloud', 'archive') if col == 'all' else (col,)
+    if col == 'all':
+        # 🌟 All = Master catalog (user rename: Master me saari files hain) —
+        # ek file ek baar. Master na ho (tests/legacy) to purana 3-source fallback.
+        sources = ('master',) if FILE_COLLECTIONS.get('master') is not None else ('primary', 'cloud', 'archive')
+    else:
+        sources = (col,)
     result, skip = [], offset
     target = limit + 1  # Peek across source boundaries to avoid a blank final page.
     regex = _build_regex(q) if q else None

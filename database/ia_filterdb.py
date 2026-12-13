@@ -2183,6 +2183,10 @@ async def get_actor_search_results(actor_name, tags_list, max_results, offset=0,
     if not reg_flt:
         return [], ""
 
+    if collection_type == "all" and _master_col() is not None:
+        # 🌟 All = Master catalog (user rename) — sab search paths par yahi rule.
+        collection_type = "master"
+
     results = []
     cols = [primary, cloud, archive] if collection_type == "all" else [COLLECTIONS.get(collection_type, primary)]
     

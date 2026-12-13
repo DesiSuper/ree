@@ -320,3 +320,68 @@ class ActorSearchSyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(set(single_ids), {'g1', 's1', 'a1', 'a2', 'a3', 's2'})
             self.assertEqual(len(single_ids), 6)
 
+
+
+class AllMeansMasterTests(unittest.IsolatedAsyncioTestCase):
+    """'All' = Master catalog — har search/suggest path sirf Master se pade (user rule)."""
+
+    async def asyncSetUp(self):
+        self.mongo = AsyncMongoMockClient()
+        self.dbase = self.mongo['all_means_master_test']
+        self.primary = self.dbase.Primary
+        self.cloud = self.dbase.Cloud
+        self.archive = self.dbase.Archive
+        self.master = self.dbase.Master
+
+        def doc(fid, name):
+            return {'_id': fid, 'file_ref': fid, 'file_name': name, 'caption': '',
+                    'file_size': 100, 'file_type': 'video', 'duration': 60}
+
+        # Master = deduped catalog; sources me extra/aliased copies padi hain.
+        await self.primary.insert_one(doc('p1', 'Zebra One.mkv'))
+        await self.cloud.insert_one(doc('c1', 'Yak Two.mkv'))
+        await self.master.insert_one(doc('m1', 'Zebra One.mkv'))
+        cols = {'primary': self.primary, 'cloud': self.cloud,
+                'archive': self.archive, 'master': self.master}
+
+        def _regex_only_filter(raw_query, regex, lang=None):
+            # Harness: mongomock $text nahi jaanta — regex plan force karo;
+            # test ka maqsad collection-routing hai, text-vs-regex nahi.
+            if not regex:
+                return None, False
+            flt = ({'$or': [{'file_name': regex}, {'caption': regex}]}
+                   if db.USE_CAPTION_FILTER else {'file_name': regex})
+            return flt, False
+
+        self.patches = [
+            patch.object(db, 'primary', self.primary),
+            patch.object(db, 'cloud', self.cloud),
+            patch.object(db, 'archive', self.archive),
+            patch.object(db, 'master', self.master),
+            patch.object(db, 'COLLECTIONS', {**cols, 'actors': self.dbase.Actors}),
+            patch.object(db, 'FILE_COLLECTIONS', dict(cols)),
+            patch.object(db, 'build_query_filter', _regex_only_filter),
+            patch.object(db, 'group_tag_gids', AsyncMock(return_value=[])),
+        ]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    async def test_all_results_and_spell_come_from_master_only(self):
+        # get_search_results('all') — sirf master (primary/cloud ke copies nahi)
+        docs, _, _, _ = await db.get_search_results('Zebra', 10, 0, collection_type='all', bypass_count=True)
+        self.assertEqual({d['_id'] for d in docs}, {'m1'})
+
+        # get_recent_files('all') — sirf master
+        docs, _ = await db.get_recent_files(10, collection_type='all')
+        self.assertEqual({d['_id'] for d in docs}, {'m1'})
+
+        # get_actor_search_results('all') — sirf master
+        docs, _ = await db.get_actor_search_results('Zebra', [], 10, 0, collection_type='all')
+        self.assertEqual({d['_id'] for d in docs}, {'m1'})
+
+        # Spell suggestions ('all') — candidates bhi master catalog se hi
+        names = await db.get_db_spell_suggestions('zebra on', 5, collection_type='all')
+        self.assertIn('Zebra One.mkv', names)
+        names2 = await db.get_db_spell_suggestions('yak two', 5, collection_type='all')
+        self.assertNotIn('Yak Two.mkv', names2)

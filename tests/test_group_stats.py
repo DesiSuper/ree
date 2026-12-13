@@ -7,7 +7,6 @@ for key, value in {
     'API_ID': '1', 'API_HASH': 'test', 'BOT_TOKEN': '1:test', 'ADMINS': '1',
     'LOG_CHANNEL': '-1001', 'BIN_CHANNEL': '-1002',
     'DATABASE_URL': 'mongodb://localhost:27017', 'URL': 'https://example.com',
-    'UPI_ID': 'test@upi', 'UPI_NAME': 'Test Merchant', 'RECEIPT_SEND_USERNAME': '@admin',
 }.items():
     os.environ.setdefault(key, value)
 
@@ -33,7 +32,6 @@ class GroupStatsTests(unittest.IsolatedAsyncioTestCase):
             patch.object(stats, 'get_post_category_counts', AsyncMock(return_value=(0, 0, 0, 0, 0))),
             patch.object(stats.user_db, 'total_users_count', AsyncMock(return_value=0)),
             patch.object(stats.user_db, 'get_today_logged_in_users_count', AsyncMock(return_value=0)),
-            patch.object(stats.user_db, 'get_premium_users_count', AsyncMock(return_value=0)),
         ]
         for p in patches:
             p.start()
@@ -78,11 +76,10 @@ class GroupStatsTests(unittest.IsolatedAsyncioTestCase):
              patch.object(stats, 'get_directory_counts', AsyncMock(return_value=(10, 6, 3, 1))), \
              patch.object(stats, 'get_post_category_counts', AsyncMock(return_value=(9, 3, 2, 1, 1))), \
              patch.object(stats.user_db, 'total_users_count', AsyncMock(return_value=33)), \
-             patch.object(stats.user_db, 'get_today_logged_in_users_count', AsyncMock(return_value=7)), \
-             patch.object(stats.user_db, 'get_premium_users_count', AsyncMock(return_value=8)):
+             patch.object(stats.user_db, 'get_today_logged_in_users_count', AsyncMock(return_value=7)):
             body = await (await self.client.get('/stats')).text()
         for text in ('Database overview', '50% of files', '30% of files', '20% of files',
-                     'Thumbnail records', 'Video stream plays', '73', 'Logged in today', 'Premium users',
+                     'Thumbnail records', 'Video stream plays', '73', 'Logged in today',
                      'Directory profiles', 'Content posts', 'Other / Uncategorized', 'Clear RAM cache',
                      'Automatic grouping', 'Rescan auto groups', 'group-scan-status'):
             self.assertIn(text, body)

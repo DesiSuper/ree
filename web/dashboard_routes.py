@@ -1,6 +1,6 @@
 import time
 from aiohttp import web
-from web.web_assets import build_page, get_auth, form_wrapper, require_active_plan, DEFAULT_MEDIA_MODE, DIRECTORY_FILTER_CSS
+from web.web_assets import build_page, get_auth, form_wrapper, DEFAULT_MEDIA_MODE, DIRECTORY_FILTER_CSS
 from utils import temp
 from database.users_chats_db import web_db
 
@@ -1177,8 +1177,7 @@ async def dash(req):
     role, tg_id = await get_auth(req)
     if not role:
         return web.HTTPFound('/login')
-    if not await require_active_plan(role, tg_id):
-        return web.HTTPFound('/premium_expired')
+
 
     return build_page("Home - Fast Finder", DASHBOARD_BODY, "", "dash", role)
 
@@ -1197,34 +1196,6 @@ async def logout(req):
     return res
 
 
-@dashboard_routes.get('/premium_expired')
-async def premium_expired(req):
-    role, tg_id = await get_auth(req)
-    if not role:
-        return web.HTTPFound('/login')
-    content = (
-        '<div style="text-align:center;">'
-        '<div style="font-size:50px;margin-bottom:15px;">&#9203;</div>'
-        '<p style="color:var(--muted);margin-bottom:30px;">Your access to Fast Finder Web has expired. '
-        'Please renew your plan via our Telegram Bot.</p>'
-        '<div class="scard red" style="text-align:left;margin-bottom:25px;padding:15px;">'
-        '<div class="scard-label">How to Renew?</div>'
-        '<div class="scard-sub" style="color:var(--text)">1. Go to Telegram Bot</div>'
-        '<div class="scard-sub" style="color:var(--text)">2. Use command <b>/plan</b></div>'
-        '<div class="scard-sub" style="color:var(--text)">3. Pay & Activate instantly</div>'
-        '</div>'
-        f'<a href="https://t.me/{temp.U_NAME or "AutoFilterBot"}" class="submit-btn" style="text-decoration:none;display:block;">Open Telegram Bot</a>'
-        '<a href="/logout" style="display:block;margin-top:20px;color:var(--muted);text-decoration:none;">Sign Out</a>'
-        '</div>'
-    )
-    return build_page("Premium Expired", form_wrapper("Premium Expired", content), "login-bg")
-
-
-# ✅ OPTIMIZATION 2: Koyeb Health Check Route
-# ✅ DEDUPE: /health पहले यहाँ और bot.py — दोनों में रजिस्टर था। web/__init__.py
-# पहले चलने की वजह से यही वाला match होता था, bot.py वाला कभी execute नहीं होता था
-# (dead code)। अब route एक ही है, और bot.py वाले handler का useful हिस्सा (uptime)
-# यहाँ merge कर दिया गया है।
 @dashboard_routes.get('/health')
 async def koyeb_health_check(req):
     return web.json_response({

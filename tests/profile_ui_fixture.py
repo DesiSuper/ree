@@ -40,7 +40,6 @@ class FakeBot:
 
 
 actor.get_auth = admin
-actor.require_active_plan = active
 temp.BOT = FakeBot()
 
 

@@ -61,10 +61,8 @@ stats.get_post_category_counts = AsyncMock(return_value=(0, 0, 0, 0, 0))
 stats.user_db = SimpleNamespace(
     total_users_count=AsyncMock(return_value=0),
     get_today_logged_in_users_count=AsyncMock(return_value=0),
-    get_premium_users_count=AsyncMock(return_value=0),
     settings=SimpleNamespace(find_one=AsyncMock(return_value=None)),
 )
-actor.require_active_plan = post.require_active_plan = active
 api.get_user_role = admin_role
 api._siblings = no_siblings
 

@@ -7,7 +7,6 @@ for key, value in {
     "API_ID": "1", "API_HASH": "test", "BOT_TOKEN": "1:test", "ADMINS": "1",
     "LOG_CHANNEL": "-1001", "BIN_CHANNEL": "-1002",
     "DATABASE_URL": "mongodb://localhost:27017", "URL": "https://example.com",
-    "UPI_ID": "test@upi", "UPI_NAME": "Test Merchant", "RECEIPT_SEND_USERNAME": "@admin",
 }.items():
     os.environ.setdefault(key, value)
 
@@ -462,7 +461,7 @@ assert.ok(s5.calls.includes('video.pause'));
             ),
             reply=AsyncMock(return_value=grp_status),
         )
-        with patch.object(commands, "IS_PREMIUM", False), \
+        with \
                 patch.object(commands, "db", SimpleNamespace(add_to_delete_queue=AsyncMock())):
             await commands.link_generator(SimpleNamespace(), grp_msg)
         grp_btn = grp_status.edit_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0]

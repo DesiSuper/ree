@@ -1005,21 +1005,10 @@ async def get_auth(req):
     if session and session['expiry'] > time.time():
         tg_id = int(session['tg_id'])
         if tg_id in ADMINS: return 'admin', tg_id
-        if tg_id in temp.BANNED_USERS: return None, None
-        return 'user', tg_id
+        # 🌟 Admin-only app: सिर्फ़ bot admin का session valid है (user: premium hatao,
+        # वही अकाउंट बना पाए/लॉगिन हो पाए जो bot admin हो)। Non-admin session = no access.
+        return None, None
     return None, None
-
-# ✅ FIX: यह एक ही जगह से premium/plan चेक करने वाला shared helper है।
-# पहले सिर्फ dashboard_routes.py अपने अंदर यह चेक करता था, actors/posts पेज नहीं करते थे
-# जिससे expired user login करके /actors और /posts freely खोल सकता था (sync issue)।
-# अब सभी route files (dashboard, actors, posts) इसी एक function को call करेंगे,
-# ताकि logic कहीं भी duplicate न हो और तीनों जगह एक जैसा behave करे।
-async def require_active_plan(role, tg_id):
-    """Admin हमेशा allowed. 'user' role के लिए plan.premium चेक होता है।"""
-    if role != 'user':
-        return True
-    mp = await user_db.get_plan(tg_id)
-    return bool(mp.get("premium"))
 
 # ✅ DRY: पहले admin/user के लिए दो अलग 1-लाइनर nav_links f-strings थीं जिनमें
 # चार लिंक हुबहू दोहराए गए थे (सिर्फ़ "Database Stats" admin-only था) — एक लिंक का label/

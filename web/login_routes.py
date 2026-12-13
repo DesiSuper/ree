@@ -5,6 +5,7 @@ from collections import deque
 from aiohttp import web
 from web.web_assets import build_page, form_wrapper, get_auth, get_client_ip
 from utils import temp
+from info import ADMINS
 from database.users_chats_db import web_db, get_local_now, OTPRateLimited  # <-- समय सिंक के लिए इम्पोर्ट किया
 
 logger = logging.getLogger(__name__)
@@ -67,6 +68,9 @@ async def api_login_user(req):
         return web.HTTPFound('/login?err=Too many login attempts. Please try again later.')
     user = await web_db.verify_login(d.get('email'), d.get('password'))
     if user:
+        # 🌟 Admin-only (user: premium hatao) — सिर्फ़ bot admin लॉगिन कर सकता है।
+        if int(user['tg_id']) not in ADMINS:
+            return web.HTTPFound('/login?err=Sirf bot admin hi login kar sakta hai.')
         if int(user['tg_id']) in temp.BANNED_USERS:
             return web.HTTPFound('/login?err=This account is suspended.')
         _AUTH_BUCKETS.pop(f"login:{ip}:{email}", None)
@@ -107,6 +111,9 @@ async def api_register_step1(req):
             raise ValueError
     except (TypeError, ValueError):
         return web.HTTPFound('/register?err=Invalid Telegram ID')
+    # 🌟 Admin-only: सिर्फ़ bot admin अकाउंट बना सकता है।
+    if tg_id not in ADMINS:
+        return web.HTTPFound('/register?err=Sirf bot admin hi account bana sakta hai.')
     ip = _client_ip(req)
     if _is_throttled(f"reg_ip:{ip}", 10, 600) or _is_throttled(f"reg_tg:{tg_id}", 5, 600):
         return web.HTTPFound('/register?err=Too many registration attempts. Please try again later.')
@@ -159,6 +166,9 @@ async def api_register_step2(req):
             raise ValueError
     except (TypeError, ValueError):
         return web.HTTPFound('/register?err=Invalid Request')
+    # 🌟 Admin-only: सिर्फ़ bot admin अकाउंट बना सकता है।
+    if tg_id not in ADMINS:
+        return web.HTTPFound('/register?err=Sirf bot admin hi account bana sakta hai.')
     otp = str(d.get('otp') or '').strip()
     if tg_id not in getattr(temp, 'REG_PENDING', {}): return web.HTTPFound('/register?err=Session expired. Try again.')
     pending = temp.REG_PENDING[tg_id]
@@ -194,6 +204,9 @@ async def api_forgot_password(req):
             raise ValueError
     except (TypeError, ValueError):
         return web.HTTPFound('/forgot_password?err=Invalid Telegram ID')
+    # 🌟 Admin-only: password reset भी सिर्फ़ bot admin के लिए।
+    if tg_id not in ADMINS:
+        return web.HTTPFound('/forgot_password?err=Sirf bot admin hi account use kar sakta hai.')
     ip = _client_ip(req)
     if _is_throttled(f"fp_ip:{ip}", 10, 600) or _is_throttled(f"fp_tg:{tg_id}", 3, 600):
         return web.HTTPFound('/forgot_password?err=Too many OTP requests. Please try again later.')

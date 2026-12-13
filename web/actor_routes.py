@@ -6,7 +6,7 @@ from utils import temp
 from info import MAX_WEB_RESULTS, MEDIA_STORAGE_CHANNEL
 from database.ia_filterdb import actors, delete_actor_profile, delete_gallery_image_by_index
 # ✅ DRY: fast_json + DIRECTORY_CSS अब web_assets से आते हैं (पहले दोनों यहाँ copy थे)
-from web.web_assets import build_page, get_auth, require_active_plan, fast_json, DIRECTORY_CSS, DIRECTORY_FILTER_CSS, DEFAULT_CATALOG_MODE, DEFAULT_MEDIA_MODE, render_category_picker
+from web.web_assets import build_page, get_auth, fast_json, DIRECTORY_CSS, DIRECTORY_FILTER_CSS, DEFAULT_CATALOG_MODE, DEFAULT_MEDIA_MODE, render_category_picker
 from web.search_api import actor_search_page, _invalidate_search_caches, _GroupCursorLimitError, _GroupCursorStorageError
 from web.dashboard_routes import SEARCH_PANEL_CSS, GROUP_CARD_CSS, GROUP_ENGINE_JS
 from web.catalog_cards import render_catalog_card
@@ -33,7 +33,6 @@ function renderActorMediaCard(f,mode,isAdmin){
 async def actors_directory_page(req):
     role, tg_id = await get_auth(req)
     if not role: return web.HTTPFound('/login')
-    if not await require_active_plan(role, tg_id): return web.HTTPFound('/premium_expired')
     
     all_actors, has_next_init = await catalog_page(actors, {})
     
@@ -205,7 +204,7 @@ async def actors_directory_page(req):
 @actor_routes.get('/api/directory/search')
 async def api_directory_search(req):
     role, tg_id = await get_auth(req)
-    if not role or not await require_active_plan(role, tg_id):
+    if not role:
         return web.json_response({"error": "Access denied."}, status=403, dumps=fast_json)
 
     q = req.query.get("q", "").strip()
@@ -585,7 +584,6 @@ ACTOR_PROFILE_CSS = '''<style>
 async def actor_profile_display(req):
     role, tg_id = await get_auth(req)
     if not role: return web.HTTPFound('/login')
-    if not await require_active_plan(role, tg_id): return web.HTTPFound('/premium_expired')
     try:
         actor_id = req.match_info['id']
         actor = await actors.find_one({"_id": ObjectId(actor_id)})
@@ -950,7 +948,7 @@ var actMovieLiveTimer;'''
 @actor_routes.get('/api/actor/search')
 async def api_actor_search_handler(req):
     role, tg_id = await get_auth(req)
-    if not role or not await require_active_plan(role, tg_id):
+    if not role:
         return web.json_response({"error": "Unauthorized"}, status=403, dumps=fast_json)
     if role == "admin" and req.query.get("fresh") == "1":
         _invalidate_search_caches()

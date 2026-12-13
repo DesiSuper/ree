@@ -24,29 +24,6 @@ def get_local_now():
     return datetime.now(tz)
 
 # =========================================
-# 💎 PREMIUM PLAN STATE — SINGLE SOURCE OF TRUTH
-# यही dict plan deactivate/reset होने पर लिखा जाता है। पहले यह पूरा 11-key वाला
-# ब्लॉक 5 अलग-अलग फाइलों में हुबहू कॉपी था (utils.is_premium, premium.check_
-# premium_expired, premium.manage_premium, premium.pay_action और यहाँ df_prm) —
-# एक भी reminder flag add/rename करना हो तो 5 जगह edit करना पड़ता था और एक जगह
-# छूट जाने पर plan "आधा reset" हो जाता था। अब हर जगह इसी को copy किया जाता है।
-# ⚠️ हमेशा dict(...) copy पास करें, कभी यह object सीधे mutate न करें।
-# =========================================
-DEFAULT_PLAN_STATUS = {
-    "expire": None,
-    "trial": False,
-    "plan": "",
-    "premium": False,
-    "reminded_12h": False,
-    "reminded_6h": False,
-    "reminded_3h": False,
-    "reminded_1h": False,
-    "reminded_30m": False,
-    "reminded_10m": False,
-    "last_reminder_id": 0,
-}
-
-# =========================================
 # 🌐 WEB AUTHENTICATION DATABASE (RAM Protected)
 # =========================================
 # New passwords use per-user salts and a deliberately expensive KDF. Legacy
@@ -241,13 +218,13 @@ class Database:
         self.db = self.client[DATABASE_NAME]
         
         # Collections
-        self.users, self.groups, self.premium = self.db.Users, self.db.Groups, self.db.Premiums
+        self.users, self.groups = self.db.Users, self.db.Groups
         self.settings = self.db.Settings
         self.delete_queue = self.db.AutoDeleteQueue 
 
     async def _ensure_indexes(self):
         # बोट कलेक्शंस के लिए इंडेक्स सिंक
-        for col in [self.users, self.groups, self.premium, self.settings]:
+        for col in [self.users, self.groups, self.settings]:
             try: 
                 await col.create_index("id", unique=True)
             except Exception as e: 
@@ -280,9 +257,6 @@ class Database:
 
     # ⚙️ Default Global Settings Config
     df_set = {"file_secure": PROTECT_CONTENT, "spell_check": SPELL_CHECK, "auto_delete": AUTO_DELETE, "caption": FILE_CAPTION, "search_enabled": True, "blacklist": [], "dlink": {}, "notes": {}}
-
-    # ✅ DRY: ऊपर वाले DEFAULT_PLAN_STATUS को ही base माना गया है (कॉपी नहीं, वही object)
-    df_prm = DEFAULT_PLAN_STATUS
 
     df_ban = {"is_banned": False, "ban_reason": ""}
     df_chat = {"is_disabled": False, "reason": ""}
@@ -360,46 +334,6 @@ class Database:
             {"$set": {"value": mode}},
             upsert=True,
         )
-
-    # ───────────────── PREMIUM INTEGRITY SYSTEM ─────────────────
-    async def get_plan(self, uid): 
-        return {**self.df_prm, **((await self.premium.find_one({"id": int(uid)}, {"status": 1})) or {}).get("status", {})}
-        
-    async def update_plan(self, uid, data): 
-        await self.premium.update_one({"id": int(uid)}, {"$set": {"status": data}}, upsert=True)
-        
-    async def decide_payment(self, uid, chat_id, message_id, action, admin_id, status=None):
-        """Atomically record one decision per receipt alongside any plan activation.
-
-        The existing unique Premiums.id index makes concurrent first-time account
-        creation safe. The decision and status update are one MongoDB document write,
-        so a duplicate callback cannot activate or reject the receipt twice.
-        """
-        uid = int(uid)
-        key = f"{int(chat_id)}_{int(message_id)}"
-        field = f"payment_decisions.{key}"
-        # Fail closed if the unique index is missing or cannot be built; without
-        # it simultaneous first-time approvals could create duplicate user docs.
-        await self.premium.create_index("id", unique=True)
-        try:
-            await self.premium.update_one(
-                {"id": uid}, {"$setOnInsert": {"status": dict(self.df_prm)}}, upsert=True
-            )
-        except DuplicateKeyError:
-            # Another handler created this user's Premiums record concurrently.
-            pass
-        decision = {"action": action, "admin_id": int(admin_id), "at": datetime.now(timezone.utc)}
-        changes = {field: decision}
-        if status is not None:
-            changes["status"] = status
-        result = await self.premium.update_one(
-            {"id": uid, field: {"$exists": False}}, {"$set": changes}
-        )
-        return bool(result.matched_count)
-
-    async def get_premium_users(self): 
-        # प्रीमियम लिस्ट एक्सपोर्ट करते समय केवल काम के फील्ड्स प्रोजेक्ट करें (Zero RAM Overhead)
-        return self.premium.find({}, {"id": 1, "status": 1})
 
     # ───────────────── SECURITY STATS BREAKDOWN ─────────────────
     async def get_banned(self):
@@ -523,14 +457,6 @@ class Database:
             return len(ram_users)
         except Exception as e:
             logger.error(f"Error counting logged in users: {e}")
-            return 0
-
-    async def get_premium_users_count(self):
-        """डेटाबेस में कुल एक्टिव प्रीमियम यूज़र्स की सटीक संख्या देता है"""
-        try:
-            return await self.premium.count_documents({"status.premium": True})
-        except Exception as e:
-            logger.error(f"Error counting premium users: {e}")
             return 0
 
 # =========================================

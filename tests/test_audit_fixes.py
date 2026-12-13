@@ -10,7 +10,6 @@ for key, value in {
     'API_ID': '1', 'API_HASH': 'test', 'BOT_TOKEN': '1:test', 'ADMINS': '1',
     'LOG_CHANNEL': '-1001', 'BIN_CHANNEL': '-1002',
     'DATABASE_URL': 'mongodb://localhost:27017', 'URL': 'https://example.com',
-    'UPI_ID': 'test@upi', 'UPI_NAME': 'Test Merchant', 'RECEIPT_SEND_USERNAME': '@admin',
 }.items():
     os.environ.setdefault(key, value)
 
@@ -52,19 +51,15 @@ class WebEscapingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_profile_escapes_messages_and_database_values(self):
         email = 'user\" onfocus=alert(12) x=\"@example.com'
-        plan = '<svg/onload=alert(13)>'
         fake_web_db = SimpleNamespace(col=SimpleNamespace(find_one=AsyncMock(return_value={'email': email})))
-        fake_user_db = SimpleNamespace(get_plan=AsyncMock(return_value={'premium': True, 'expire': plan}))
         with patch.object(profile_routes, 'get_auth', AsyncMock(return_value=('user', 2))), \
-                patch.object(profile_routes, 'web_db', fake_web_db), patch.object(profile_routes, 'user_db', fake_user_db):
+                patch.object(profile_routes, 'web_db', fake_web_db):
             response = await self.client.get('/profile', params={'err': '<svg/onload=alert(14)>'})
             body = await response.text()
         self.assertEqual(response.status, 200)
         self.assertNotIn(email, body)
-        self.assertNotIn(plan, body)
         self.assertNotIn('<svg/onload=alert(14)>', body)
         self.assertIn('user&quot; onfocus=alert(12) x=&quot;@example.com', body)
-        self.assertIn('&lt;svg/onload=alert(13)&gt;', body)
 
 
 class OTPConcurrencyTests(unittest.IsolatedAsyncioTestCase):
@@ -484,7 +479,7 @@ class RegistrationSafetyTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_failed_delivery_removes_pending_password(self):
         fake_db = SimpleNamespace(col=SimpleNamespace(find_one=AsyncMock(return_value=None)))
-        with patch.object(login_routes, 'web_db', fake_db), patch.object(temp, 'BOT', SimpleNamespace(send_message=AsyncMock(side_effect=RuntimeError('offline')))):
+        with patch.object(login_routes, 'ADMINS', [123]), patch.object(login_routes, 'web_db', fake_db), patch.object(temp, 'BOT', SimpleNamespace(send_message=AsyncMock(side_effect=RuntimeError('offline')))):
             response = await self.client.post('/api/register_step1', data={'tg_id': '123', 'email': 'a@example.com', 'password': 'password'}, allow_redirects=False)
         self.assertIn('Failed+to+send+OTP', response.headers['Location'])
         self.assertNotIn(123, temp.REG_PENDING)
@@ -497,7 +492,7 @@ class RegistrationSafetyTests(unittest.IsolatedAsyncioTestCase):
             await proceed.wait()
             return True, 'success'
         fake_db = SimpleNamespace(col=SimpleNamespace(find_one=AsyncMock(return_value=None)), create_user=AsyncMock(side_effect=create))
-        with patch.object(login_routes, 'web_db', fake_db), patch.object(temp, 'BOT', SimpleNamespace(send_message=AsyncMock())):
+        with patch.object(login_routes, 'ADMINS', [123]), patch.object(login_routes, 'web_db', fake_db), patch.object(temp, 'BOT', SimpleNamespace(send_message=AsyncMock())):
             await self.client.post('/api/register_step1', data={'tg_id': '123', 'email': 'a@example.com', 'password': 'password'}, allow_redirects=False)
             self.assertNotIn(99, temp.REG_PENDING)
             otp = temp.REG_PENDING[123]['otp']
@@ -556,27 +551,18 @@ class ScanBugFixTests(unittest.IsolatedAsyncioTestCase):
         q.answer.assert_awaited_once()
         self.assertTrue(q.answer.await_args.kwargs.get('show_alert'))
 
-    async def test_profile_password_length_and_premium_expired_fallback(self):
-        from web import profile_routes, dashboard_routes
+    async def test_profile_password_length(self):
+        from web import profile_routes
         app = web.Application()
         app.add_routes(profile_routes.profile_routes)
-        app.add_routes(dashboard_routes.dashboard_routes)
         client = TestClient(TestServer(app))
         await client.start_server()
-        saved_uname = temp.U_NAME
         try:
             with patch.object(profile_routes, 'get_auth', AsyncMock(return_value=('user', 42))), \
                     patch.object(profile_routes, 'web_db', SimpleNamespace(col=SimpleNamespace(find_one=AsyncMock(return_value=None)))):
                 resp = await client.post('/api/update_profile', data={'new_email': 'u@example.com', 'new_pass': '123'}, allow_redirects=False)
             self.assertIn('at+least+6+characters', resp.headers['Location'])
-
-            temp.U_NAME = None
-            with patch.object(dashboard_routes, 'get_auth', AsyncMock(return_value=('user', 42))):
-                page = await client.get('/premium_expired')
-                html_text = await page.text()
-            self.assertNotIn('https://t.me/None', html_text)
         finally:
-            temp.U_NAME = saved_uname
             await client.close()
 
 
@@ -659,12 +645,12 @@ class SecurityHardeningTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status, 500)
             self.assertNotIn("secret stack info", body["error"])
 
-            with patch.object(login_routes, "web_db", SimpleNamespace(generate_otp=AsyncMock(return_value=None))):
+            with patch.object(login_routes, "ADMINS", [12345, 12346, 12347]), patch.object(login_routes, "web_db", SimpleNamespace(generate_otp=AsyncMock(return_value=None))):
                 fp_unreg = await client.post("/api/forgot_password", data={"tg_id": "12345"}, allow_redirects=False)
-            with patch.object(login_routes, "web_db", SimpleNamespace(generate_otp=AsyncMock(return_value="123456"))), \
+            with patch.object(login_routes, "ADMINS", [12345, 12346, 12347]), patch.object(login_routes, "web_db", SimpleNamespace(generate_otp=AsyncMock(return_value="123456"))), \
                     patch.object(login_routes.temp, "BOT", SimpleNamespace(send_message=AsyncMock(side_effect=RuntimeError("blocked")))):
                 fp_dm_fail = await client.post("/api/forgot_password", data={"tg_id": "12346"}, allow_redirects=False)
-            with patch.object(login_routes, "web_db", SimpleNamespace(generate_otp=AsyncMock(side_effect=OTPRateLimited("limit")))):
+            with patch.object(login_routes, "ADMINS", [12345, 12346, 12347]), patch.object(login_routes, "web_db", SimpleNamespace(generate_otp=AsyncMock(side_effect=OTPRateLimited("limit")))):
                 fp_rate = await client.post("/api/forgot_password", data={"tg_id": "12347"}, allow_redirects=False)
             self.assertEqual(fp_unreg.headers["Location"], fp_dm_fail.headers["Location"])
             self.assertEqual(fp_unreg.headers["Location"], fp_rate.headers["Location"])

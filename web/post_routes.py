@@ -12,7 +12,7 @@ from info import MEDIA_STORAGE_CHANNEL
 # पर रखने का कोई फायदा नहीं था।
 from database.ia_filterdb import posts as posts_col
 # ✅ DRY: fast_json + DIRECTORY_CSS अब web_assets से आते हैं (पहले दोनों यहाँ copy थे)
-from web.web_assets import build_page, get_auth, require_active_plan, fast_json, DIRECTORY_CSS, DEFAULT_CATALOG_MODE
+from web.web_assets import build_page, get_auth, fast_json, DIRECTORY_CSS, DEFAULT_CATALOG_MODE
 from web.post_editor import build_post_editor, post_image_src
 from web.catalog_cards import render_catalog_card
 from web.catalog_search import CATALOG_PAGE_SIZE, catalog_page
@@ -242,7 +242,6 @@ async def get_post_photo(req):
 async def posts_directory_page(req):
     role, tg_id = await get_auth(req)
     if not role: return web.HTTPFound('/login')
-    if not await require_active_plan(role, tg_id): return web.HTTPFound('/premium_expired')
     
     all_posts, has_next_init = await catalog_page(posts_col, {})
     
@@ -403,7 +402,7 @@ async def posts_directory_page(req):
 @post_routes.get('/api/posts/search')
 async def api_posts_search(req):
     role, tg_id = await get_auth(req)
-    if not role or not await require_active_plan(role, tg_id):
+    if not role:
         return web.json_response({"error": "Access denied."}, status=403, dumps=fast_json)
     q = req.query.get("q", "").strip()
     category = req.query.get("category", "All").strip()
@@ -436,7 +435,6 @@ async def api_posts_search(req):
 async def single_post_display(req):
     role, tg_id = await get_auth(req)
     if not role: return web.HTTPFound('/login')
-    if not await require_active_plan(role, tg_id): return web.HTTPFound('/premium_expired')
     
     try:
         post = await posts_col.find_one({"_id": ObjectId(req.match_info['id'])})

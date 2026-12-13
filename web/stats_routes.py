@@ -178,13 +178,12 @@ async def stats(req):
         except Exception:
             return default
 
-    (s, users, total_plays, logged_in_today, premium_users,
+    (s, users, total_plays, logged_in_today,
      (tot_dir, act_dir, app_dir, web_dir), post_stats, group_stats) = await asyncio.gather(
         _safe(db_count_documents(), default_s),
         _safe(user_db.total_users_count(), 0),
         _safe(_get_total_plays(), 0),
         _safe(user_db.get_today_logged_in_users_count(), 0),
-        _safe(user_db.get_premium_users_count(), 0),
         get_directory_counts(), get_post_category_counts(),
         _safe(get_saved_group_counts(), None),
     )
@@ -235,7 +234,7 @@ async def stats(req):
         </div>
       </article>
       <article class="stats-card detail-card"><div class="card-top"><div class="card-title"><span class="section-icon">{_icon('people')}</span><h3>System subscribers</h3></div><span class="card-badge">USERS</span></div>
-        <div class="detail-number">{users:,}</div><div class="detail-description">Total user records</div><div class="breakdown">{_breakdown('Logged in today', logged_in_today)}{_breakdown('Premium users', premium_users)}</div>
+        <div class="detail-number">{users:,}</div><div class="detail-description">Total user records</div><div class="breakdown">{_breakdown('Logged in today', logged_in_today)}</div>
       </article>
       <article class="stats-card detail-card"><div class="card-top"><div class="card-title"><span class="section-icon">{_icon('directory')}</span><h3>Directory profiles</h3></div><span class="card-badge">DIRECTORY</span></div>
         <div class="detail-number">{tot_dir:,}</div><div class="detail-description">Profiles across all categories</div><div class="breakdown">{_breakdown('Actors', act_dir)}{_breakdown('Apps', app_dir)}{_breakdown('Websites', web_dir, True)}</div>

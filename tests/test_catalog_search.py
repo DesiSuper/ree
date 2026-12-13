@@ -7,7 +7,6 @@ for key, value in {
     'API_ID': '1', 'API_HASH': 'test', 'BOT_TOKEN': '1:test', 'ADMINS': '1',
     'LOG_CHANNEL': '-1001', 'BIN_CHANNEL': '-1002',
     'DATABASE_URL': 'mongodb://localhost:27017', 'URL': 'https://example.com',
-    'UPI_ID': 'test@upi', 'UPI_NAME': 'Test Merchant', 'RECEIPT_SEND_USERNAME': '@admin',
 }.items():
     os.environ.setdefault(key, value)
 
@@ -36,8 +35,7 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
                         patch.object(post_routes, 'posts_col', self.posts),
                         patch.object(actor_routes, 'get_auth', AsyncMock(return_value=('user', 5))),
                         patch.object(post_routes, 'get_auth', AsyncMock(return_value=('user', 5))),
-                        patch.object(actor_routes, 'require_active_plan', AsyncMock(return_value=True)),
-                        patch.object(post_routes, 'require_active_plan', AsyncMock(return_value=True))]
+                        ]
         for p in self.patches: p.start()
         app = web.Application()
         app.add_routes(actor_routes.actor_routes)
@@ -76,8 +74,6 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_access_and_database_failures(self):
         for mod, path in [(actor_routes, '/api/directory/search'), (post_routes, '/api/posts/search')]:
-            with patch.object(mod, 'require_active_plan', AsyncMock(return_value=False)):
-                self.assertEqual((await self.client.get(path)).status, 403)
             with patch.object(mod, 'get_auth', AsyncMock(return_value=(None, None))):
                 self.assertEqual((await self.client.get(path)).status, 403)
             with patch.object(mod, 'catalog_page', AsyncMock(side_effect=RuntimeError('offline'))):
@@ -88,8 +84,6 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         path = '/api/actor/search?id=bad'
         response = await self.client.get(path)
         self.assertEqual(response.status, 400)
-        with patch.object(actor_routes, 'require_active_plan', AsyncMock(return_value=False)):
-            self.assertEqual((await self.client.get(path)).status, 403)
 
 
 class GroupFilterTests(unittest.TestCase):
@@ -139,7 +133,6 @@ class ActorSearchSyncTests(unittest.IsolatedAsyncioTestCase):
         self.patches = [
             patch.object(actor_routes, 'actors', self.actors),
             patch.object(actor_routes, 'get_auth', AsyncMock(return_value=('admin', 1))),
-            patch.object(actor_routes, 'require_active_plan', AsyncMock(return_value=True)),
             patch.object(api, 'groups', self.groups),
             patch.object(api, 'group_seq', self.seq),
             patch.object(api, 'group_search_cursors', self.db.GroupSearchCursors),

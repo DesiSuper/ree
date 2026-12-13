@@ -62,20 +62,8 @@ async def profile_page(req):
 
     user = await web_db.col.find_one({"tg_id": tg_id}, {"email": 1})
     email = user.get('email', '') if user else ''
-    mp = await user_db.get_plan(tg_id)
-
-    # ✅ BUG FIX (था पहले): role=='user' का मतलब सिर्फ़ 'valid session' है, premium
-    # active होना नहीं (get_auth() premium चेक नहीं करता) — इसलिए status text
-    # अब असली mp.get('premium') बूलियन के आधार पर तय होता है, hardcoded नहीं।
-    # ✅ BUG FIX (था पहले): mp.get('expire', 'Unknown') कभी 'Unknown' नहीं देता था
-    # क्योंकि 'expire' key हमेशा मौजूद रहती है (df_prm डिफॉल्ट में None के साथ) —
-    # non-premium user को literal "None" शब्द दिखता था। अब `or` से सही fallback है।
-    if role == 'admin':
-        st_txt, exp_txt, st_clr = "👑 Admin (Lifetime Access)", "Never (Lifetime)", "#e50914"
-    elif mp.get('premium'):
-        st_txt, exp_txt, st_clr = "💎 Premium User", (mp.get('expire') or 'Unknown'), "#3399ff"
-    else:
-        st_txt, exp_txt, st_clr = "🆓 Free Account (No Active Plan)", "Use /plan in Bot PM to activate", "#808080"
+    # 🌟 Admin-only app (premium hata diya gaya) — सभी logged-in users bot admin हैं।
+    st_txt, exp_txt, st_clr = "👑 Admin (Lifetime Access)", "Never (Lifetime)", "#e50914"
     err_h = f'<div class="err-box">{html.escape(req.query.get("err", ""))}</div>' if req.query.get('err') else ''
     msg_h = f'<div class="success-box">{html.escape(req.query.get("msg", ""))}</div>' if req.query.get('msg') else ''
     email = html.escape(str(email or ''), quote=True)

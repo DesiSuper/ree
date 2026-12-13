@@ -22,9 +22,9 @@ from aiohttp import web
 from pymongo import ReturnDocument, UpdateMany
 
 # कस्टमाइज्ड कोर यूटिल्स और कन्फर्म कंट्रोल्स इम्पोर्ट्स
-from utils import temp, get_size, is_premium, get_duration_str
+from utils import temp, get_size, get_duration_str
 from stream_security import sign_params, STREAM_TTL, verify
-from info import BIN_CHANNEL, ADMINS, BOT_TOKEN, MAX_WEB_RESULTS, MAX_THUMB_CACHE, IS_PREMIUM, MEDIA_STORAGE_CHANNEL
+from info import BIN_CHANNEL, ADMINS, BOT_TOKEN, MAX_WEB_RESULTS, MAX_THUMB_CACHE, MEDIA_STORAGE_CHANNEL
 # यहाँ db_stats के लिए 'db as filter_db' ऐड किया गया है
 from database.ia_filterdb import COLLECTIONS, FILE_COLLECTIONS, groups, group_seq, group_search_cursors, get_files_by_ids, find_phrase_files, search_groups, get_groups_by_ids, get_search_results, get_recent_files, db as filter_db, delete_single_file, build_media_meta, doc_resolution_text, msg_media, FILE_PROJECTION, FILE_PROJECTION_SCORED, GROUP_PROJECTION, _build_regex, _strict_text_query, build_query_filter, build_actor_search_filter, actors, group_tag_gids, group_tag_or_clause, is_group_id_query, invalidate_group_tag_cache, unpack_new_file_id, propagate_file_edit, propagate_file_fields, hide_from_master
 from web.utils.custom_dl import TGCustomYield
@@ -420,21 +420,9 @@ def verify_telegram_init_data(init_data: str) -> dict | None:
         return None
 
 
-# ✅ SYNC FIX: यह छोटा helper दोनों branches (init_data + cookie) में एक जैसा
-# admin/premium/IS_PREMIUM-fallback logic apply करता है, ताकि दोनों branch में
-# rule अलग-अलग न हो जाए (पहले cookie-branch में IS_PREMIUM fallback मिसिंग था)।
+# 🌟 Admin-only (user: premium hatao): सिर्फ़ bot admin को role मिलता है।
 async def _resolve_role_for_tg(tg_id):
-    if tg_id in ADMINS: return "admin"
-    if tg_id in temp.BANNED_USERS: return None
-    # ℹ️ सुधार: पहले यहाँ लिखा था कि bot arg required है और is_premium(tg_id) क्रैश
-    # करेगा — यह गलत था। utils.py में is_premium(user_id, bot=None) है, bot optional
-    # है, इसलिए 1-arg कॉल पहले भी सुरक्षित था। premium.py में एक अलग (dead/unused)
-    # is_premium(uid, bot) कॉपी है जो कहीं import ही नहीं होती। यहाँ temp.BOT भेजना
-    # सिर्फ इसलिए रखा है ताकि plan expire होने पर user को notify भी मिल जाए
-    # (filter.py/commands.py जैसा), यह जरूरी bugfix नहीं बल्कि एक छोटा सुधार है।
-    if await is_premium(tg_id, temp.BOT): return "user"
-    if not IS_PREMIUM: return "user"
-    return None
+    return "admin" if tg_id in ADMINS else None
 
 
 async def get_user_role(req):
@@ -453,12 +441,8 @@ async def get_user_role(req):
     # यहाँ दोबारा वही कोड नहीं लिखा गया। सिर्फ premium resolution अलग से जोड़ी गई है
     # क्योंकि API endpoints को JSON 403 चाहिए, redirect नहीं।
     role, tg_id = await web_get_auth(req)
-    if not role:
-        return None, None
-    if role == "admin":
-        return "admin", tg_id
-    resolved = await _resolve_role_for_tg(tg_id)
-    return (resolved, tg_id) if resolved else (None, None)
+    # 🌟 Admin-only: get_auth सिर्फ़ admin को लौटाता है; बाकी सबको None.
+    return (role, tg_id) if role else (None, None)
 
 
 # ─────────────────────────────────────────────────────────

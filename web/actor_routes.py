@@ -1,4 +1,4 @@
-import io, time, html, re, uuid
+import asyncio, io, time, html, re, uuid
 from urllib.parse import urlencode, urlsplit
 from aiohttp import web
 from bson.objectid import ObjectId
@@ -979,9 +979,20 @@ async def api_actor_search_handler(req):
     if not search_query:
         return web.json_response({"results": [], "next_offset": "", "is_admin": role == "admin"}, dumps=fast_json)
 
+    async def _safe_totals():
+        try:
+            return await actor_search_totals(actor_id, search_query, final_tags, col, gf, want_group)
+        except Exception as exc:
+            logger.warning(f"actor totals failed: {exc}")
+            return None
+
     try:
-        results_list, next_offset = await actor_search_page(
-            actor_id, search_query, final_tags, col, off, MAX_WEB_RESULTS, mode, gf, want_group
+        # Page aur totals saath me — label ke counts search ko slow na karein.
+        (results_list, next_offset), totals = await asyncio.gather(
+            actor_search_page(
+                actor_id, search_query, final_tags, col, off, MAX_WEB_RESULTS, mode, gf, want_group
+            ),
+            _safe_totals(),
         )
     except ValueError:
         return web.json_response({"error": "Invalid or expired pagination cursor. Start the search again."}, status=400, dumps=fast_json)
@@ -994,12 +1005,8 @@ async def api_actor_search_handler(req):
 
     # Label ke real totals (kitne groups + kitne bina-group files) — poore filter ke.
     payload = {"results": results_list, "next_offset": next_offset, "is_admin": role == "admin"}
-    try:
-        gcount, fcount = await actor_search_totals(actor_id, search_query, final_tags, col, gf, want_group)
-        payload["gcount"] = gcount
-        payload["fcount"] = fcount
-    except Exception as exc:
-        logger.warning(f"actor totals failed: {exc}")
+    if totals is not None:
+        payload["gcount"], payload["fcount"] = totals
     return web.json_response(payload, dumps=fast_json)
 
 # ─────────────────────────────────────────────────────────

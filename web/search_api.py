@@ -1671,17 +1671,34 @@ async def actor_search_page(actor_id, search_query, final_tags, col, offset, lim
 
 _ACTOR_TOTALS_CACHE = {}
 _ACTOR_TOTALS_TTL = 60
-_ACTOR_TOTALS_WALK_PAGES = 40
+_ACTOR_TOTALS_ROW_CAP = 20000
+
+
+def _totals_card_ok(card, col, gf):
+    """`eligible()` ka hi darpan — counts listing ke filters se bilkul match karein."""
+    if col != "all":
+        if card.get("group"):
+            if not any(_row_in_collection(v, col) for v in card.get("variants", [])):
+                return False
+        elif not _row_in_collection(card, col):
+            return False
+    if gf == "group":
+        return bool(card.get("group"))
+    if gf in ("quality", "series"):
+        return bool(card.get("group")) and card.get("group_type") == gf
+    return True
 
 
 async def actor_search_totals(actor_id, search_query, final_tags, col, gf, want_group=True):
     """Current filter ke listing totals — (groups, single_files), page se independent.
 
-    Label hamesha "kitne groups + kitne bina-group files" poore result stream ka
-    sach dikhaye (page ka count nahi). Counting ke rules bilkul wahi hain jo paging
-    engine lagata hai (saved + auto cards, eligibility, gf filter, copy dedup) —
-    isliye engine ko hi thakakar cards gine hain, 60s cache me rakha hai
-    (admin edit par `_invalidate_search_caches` clear karta hai).
+    Label "kitne groups + kitne bina-group files" poore result stream ka sach
+    dikhaye (page count nahi). FAST count — cards bilkul wahi builders se bante
+    hain jo listing use karti hai (`_group_cards` / `group_results` / `_row_in_collection`),
+    lekin sirf kuch count queries + ek row scan: koi cursor-walk, koi writes, koi
+    per-page engine runs. 60s cache; admin edit par `_invalidate_search_caches`
+    clear karta hai. Rare edges (deleted members jinki group doc abhi purani hai)
+    listing ke agle refresh par khud theek ho jate hain.
     """
     col = col if col in ('all', 'primary', 'cloud', 'archive') else 'all'
     gf = {'ungroup': 'single', 'single': 'single', 'group': 'group',
@@ -1705,34 +1722,96 @@ async def actor_search_totals(actor_id, search_query, final_tags, col, gf, want_
                 total += await collection.count_documents(reg_flt)
         totals = (0, total)
     else:
-        # Merged view: saved + auto group cards vs single cards — engine-walk.
-        # Cursor namespace alag (user paging ke cursors se takraye na).
-        context = _cursor_context(f"actor-total:{actor_id}:{'|'.join(t.lower() for t in all_terms)}", col, gf)
-
-        async def initial_groups():
-            try:
-                return await groups.find(
-                    {'$or': [{'name': regex}, {'files.name': regex},
-                             {'caption': regex}, {'actors': regex}]},
-                    GROUP_PROJECTION,
-                ).sort([('updated_at', -1), ('_id', -1)]).limit(600).to_list(length=600)
-            except Exception as exc:
-                logger.warning(f"actor totals group lookup failed: {exc}")
-                return []
-
-        async def raw_fetch(pos, count):
-            return await actor_ordered_file_page(reg_flt, col, pos, count)
-
         g = f = 0
-        offset = '0'
-        for _ in range(_ACTOR_TOTALS_WALK_PAGES):
-            cards, offset = await _cursor_search_page(
-                context, col, offset, 600, DEFAULT_MEDIA_MODE, gf, initial_groups, raw_fetch
-            )
-            g += sum(1 for card in cards if card.get('group'))
-            f += sum(1 for card in cards if not card.get('group'))
-            if not offset:
-                break
+        counted_fids = set()
+        phase1_ids = set()
+
+        # ── Phase 1: saved groups jo group-regex se match hue (actor-tag expansion) ──
+        try:
+            gs = await groups.find(
+                {'$or': [{'name': regex}, {'files.name': regex},
+                         {'caption': regex}, {'actors': regex}]},
+                GROUP_PROJECTION,
+            ).sort([('updated_at', -1), ('_id', -1)]).limit(600).to_list(length=600)
+        except Exception as exc:
+            logger.warning(f"actor totals group lookup failed: {exc}")
+            gs = []
+        for card in await _group_cards(gs, 'none') if gs else []:
+            if not _totals_card_ok(card, col, gf):
+                continue  # ineligible cards seen me nahi jate — phase-2 unhe gin sakta hai
+            if card.get('group'):
+                g += 1
+                phase1_ids.add(str(card.get('gid') or ''))
+            else:
+                f += 1
+            for v in card.get('variants') or [card]:
+                if v.get('file_id'):
+                    counted_fids.add(v.get('file_id'))
+
+        # ── Phase 2: matched files (reg_flt) — saved marks + auto groups + singles ──
+        sources = ('master',) if col == 'all' and FILE_COLLECTIONS.get('master') is not None else \
+                  (('primary', 'cloud', 'archive') if col == 'all' else (col,))
+        docs = []
+        for source in sources:
+            collection = FILE_COLLECTIONS.get(source)
+            if collection is None:
+                continue
+            batch = await collection.find(reg_flt, FILE_PROJECTION).to_list(length=_ACTOR_TOTALS_ROW_CAP)
+            for doc in batch:
+                doc['source_col'] = source
+            docs.extend(batch)
+        rows, seen_rows = [], set()
+        for row in _build_results_list(docs, 'none'):
+            fid = row.get('file_id')
+            if fid and fid in seen_rows:
+                continue  # copies ek hi Telegram file — group_results jaisa dedup
+            if fid:
+                seen_rows.add(fid)
+            rows.append(row)
+
+        manual = {}
+        fids = [row.get('file_id') for row in rows if row.get('file_id')]
+        for start in range(0, len(fids), 4000):
+            try:
+                async for grp in groups.find({'members': {'$in': fids[start:start + 4000]}}, GROUP_PROJECTION):
+                    for m in grp.get('members') or []:
+                        manual.setdefault(m, grp)
+            except Exception as exc:
+                logger.warning(f"actor totals member lookup failed: {exc}")
+
+        pending_groups, leftover = {}, []
+        for row in rows:
+            fid = row.get('file_id')
+            if fid and fid in counted_fids:
+                continue
+            mg = manual.get(fid)
+            if mg is not None and str(mg['_id']) in phase1_ids:
+                continue  # is group ka card phase-1 me aa chuka
+            if mg is not None:
+                pending_groups.setdefault(str(mg['_id']), mg)
+            else:
+                leftover.append(row)
+        # Saved groups (≥2 members expansion sahit) ke cards — `_group_cards` wahi
+        # builder hai jo listing use karti hai (singleton → file card, <2 rule sahit).
+        for mg in pending_groups.values():
+            for card in await _group_cards([mg], 'none'):
+                if not _totals_card_ok(card, col, gf):
+                    continue
+                if card.get('group'):
+                    g += 1
+                else:
+                    f += 1
+                for v in card.get('variants') or [card]:
+                    if v.get('file_id'):
+                        counted_fids.add(v.get('file_id'))
+        leftover = [row for row in leftover if row.get('file_id') not in counted_fids]
+        for card in group_results(leftover, {}):
+            if not _totals_card_ok(card, col, gf):
+                continue
+            if card.get('group'):
+                g += 1
+            else:
+                f += 1
         totals = (g, f)
 
     if len(_ACTOR_TOTALS_CACHE) > 200:

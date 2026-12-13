@@ -1,4 +1,3 @@
-"""Kurigram-native input waiter, dependency pins and crypto backend."""
 import asyncio
 import os
 import unittest
@@ -136,7 +135,6 @@ class InputWaiterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.handlers, [])
 
     def test_does_not_patch_client(self):
-        # Input waiting is a helper, not a monkey-patched Client method.
         self.assertNotIn("listen", vars(Client))
 
 

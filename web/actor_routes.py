@@ -5,7 +5,6 @@ from bson.objectid import ObjectId
 from utils import temp
 from info import MAX_WEB_RESULTS, MEDIA_STORAGE_CHANNEL
 from database.ia_filterdb import actors, delete_actor_profile, delete_gallery_image_by_index
-# ✅ DRY: fast_json + DIRECTORY_CSS now come from web_assets (both used to be copied here)
 from web.web_assets import build_page, get_auth, fast_json, DIRECTORY_CSS, DIRECTORY_FILTER_CSS, DEFAULT_CATALOG_MODE, DEFAULT_MEDIA_MODE, render_category_picker
 from web.search_api import actor_search_page, _invalidate_search_caches, _GroupCursorLimitError, _GroupCursorStorageError
 from web.dashboard_routes import SEARCH_PANEL_CSS, GROUP_CARD_CSS, GROUP_ENGINE_JS
@@ -26,18 +25,15 @@ function renderActorMediaCard(f,mode,isAdmin){
 }
 </script><style>.poster-top{flex-wrap:wrap;align-content:flex-start}</style>'''
 
-# ─────────────────────────────────────────────────────────
-# 🌐 MAIN HOMEPAGE: UNIVERSAL DIRECTORY WITH SEARCH & FILTERS
-# ─────────────────────────────────────────────────────────
 @actor_routes.get('/actors')
 async def actors_directory_page(req):
     role, tg_id = await get_auth(req)
     if not role: return web.HTTPFound('/login')
-    
+
     all_actors, has_next_init = await catalog_page(actors, {})
-    
+
     admin_btn = '''<button onclick="window.location.href='/admin/create_actor'" style="background:var(--accent); color:#fff; border:none; padding:10px 15px; border-radius:8px; font-weight:800; cursor:pointer; font-size:13px; flex:1; min-width:130px; box-shadow:0 4px 15px rgba(229,9,20,0.3); transition:0.2s;">➕ Create Profile</button>''' if role == 'admin' else ""
-    
+
     search_ui = f'''
     {DIRECTORY_CSS}
 
@@ -72,7 +68,7 @@ async def actors_directory_page(req):
 
     dir_grid_style = ' style="display:flex; flex-direction:column; gap:10px;"' if DEFAULT_CATALOG_MODE == "text" else ""
     initial_grid = f'<div id="dir_grid_container" class="dir-grid"{dir_grid_style}>{act_items}</div>' if all_actors else '<div id="dir_grid_container" style="color:var(--muted); text-align:center; padding:60px 20px;">📇 No profiles found.</div>'
-    
+
     has_nxt_str = "true" if has_next_init else "false"
 
     js_logic = f'''
@@ -198,9 +194,6 @@ async def actors_directory_page(req):
     page_body = f'''<div class="main" style="padding-top:20px; max-width:1100px; margin:0 auto; padding-left:20px; padding-right:20px;">{search_ui}{initial_grid}{js_logic}</div>'''
     return build_page("Directory Catalog - Fast Finder", page_body, "", "actors", role)
 
-# ─────────────────────────────────────────────────────────
-# 🔍 API: DIRECTORY UNIVERSAL SEARCH (WITH PAGINATION)
-# ─────────────────────────────────────────────────────────
 @actor_routes.get('/api/directory/search')
 async def api_directory_search(req):
     role, tg_id = await get_auth(req)
@@ -211,39 +204,33 @@ async def api_directory_search(req):
     cat = req.query.get("cat", "all")
     mode = req.query.get("mode", DEFAULT_CATALOG_MODE)
     offset = req.query.get("offset", 0)
-    
+
     query = {}
     if cat != "all": query["category"] = cat
-    if q: 
+    if q:
         safe_q = re.escape(q)
         query["name"] = {"$regex": safe_q, "$options": "i"}
-        
+
     try:
         docs, has_next = await catalog_page(actors, query, offset)
     except Exception:
         return web.json_response({"error": "Profile search temporarily unavailable."}, status=503, dumps=fast_json)
-    
+
     if not docs:
         return web.json_response({"html": '<div style="grid-column:1/-1; color:var(--muted); text-align:center; padding:60px 20px;">📇 No profiles matching your filters found.</div>', "has_next": False}, dumps=fast_json)
-        
+
     html_out = ''.join(render_catalog_card(a, 'actor', mode) for a in docs)
 
     return web.json_response({"html": html_out, "has_next": has_next}, dumps=fast_json)
 
 
-# ─────────────────────────────────────────────────────────
-# 🧩 SHARED PROFILE FORM (both Create + Edit are built from this)
-#    To add a new field, add it only here — it will appear in both forms automatically.
-# ─────────────────────────────────────────────────────────
 def _clean_link(v):
-    """Accept web links only, including scheme-less domains; never truncate URLs."""
     if not isinstance(v, str):
         return ""
     v = v.strip()
     if not v or len(v) > 8192 or "\\" in v or re.search(r"[\s\x00-\x1f\x7f]", v):
         return ""
     if not re.match(r"^https?://", v, re.I):
-        # Permit example.com:8080 but reject javascript:, data:, ftp:, etc.
         if re.match(r"^[a-z][a-z0-9+.\-]*:", v, re.I) and not re.match(r"^[^/:]+:\d+(?:[/?#]|$)", v):
             return ""
         v = "https://" + v
@@ -251,7 +238,7 @@ def _clean_link(v):
         parsed = urlsplit(v)
         if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
             return ""
-        _ = parsed.port  # Reject malformed ports.
+        _ = parsed.port
     except ValueError:
         return ""
     return v
@@ -261,7 +248,6 @@ _LEGACY_LINK_LABELS = {"instagram": "Instagram", "youtube": "YouTube", "twitter"
 
 
 def _profile_links(actor):
-    """Read the new ordered links, or legacy social links without discarding them."""
     saved = actor.get("profile_links")
     if isinstance(saved, list):
         candidates = saved
@@ -281,7 +267,6 @@ def _profile_links(actor):
 
 
 def _parse_profile_links(labels, urls):
-    """Validate all rows before writing; preserve ordering and duplicate URLs."""
     if len(labels) != len(urls):
         raise ValueError("Each link must have a matching name and URL.")
     links = []
@@ -365,7 +350,6 @@ def _actor_result(req, destination, error=None, status=400):
 
 
 def actor_form_fields(name="", category="actor", bio="", tags="", links=None):
-    """Shared, escaped fields keep create and edit forms in sync."""
     links = links or []
     esc = lambda value: html.escape(str(value or ""), quote=True)
     link_rows = ''.join(
@@ -396,9 +380,6 @@ def actor_form_fields(name="", category="actor", bio="", tags="", links=None):
     )
 
 
-# ─────────────────────────────────────────────────────────
-# 🛠️ ADMIN ROUTE: CREATE PROFILE PAGE
-# ─────────────────────────────────────────────────────────
 @actor_routes.get('/admin/create_actor')
 async def create_actor_page(req):
     role, _ = await get_auth(req)
@@ -445,7 +426,7 @@ async def api_create_actor(req):
             elif part.name == 'link_label': labels.append((await part.read()).decode())
             elif part.name == 'link_url': urls.append((await part.read()).decode())
             elif part.name == 'photo': image_bytes = await part.read()
-            
+
         if not name or not bio or not image_bytes:
             return _actor_result(req, '/admin/create_actor', 'Name, biography and profile photo are required.')
         try:
@@ -458,7 +439,7 @@ async def api_create_actor(req):
             msg = await temp.BOT.send_photo(chat_id=MEDIA_STORAGE_CHANNEL, photo=img_buffer)
         if not msg or not msg.photo:
             return _actor_result(req, '/admin/create_actor', 'Profile photo upload failed. Please retry.', 500)
-        
+
         tg_photo_id = msg.photo.sizes[-1].file_id if hasattr(msg.photo, "sizes") and msg.photo.sizes else msg.photo.file_id
         now_ts = int(time.time())
         profile = {"name": name, "bio": bio, "category": category, "tags": [t.strip() for t in tags_raw.split(",") if t.strip()], "photo_url": f"TG_ID:{tg_photo_id}", "is_actor_permanent": True, "photo_updated_at": now_ts, "photo_revision": uuid.uuid4().hex, "social_links": {"instagram": insta, "youtube": yt, "twitter": twitter}, "gallery": [], "is_gallery_permanent": True, "created_at": now_ts}
@@ -470,9 +451,6 @@ async def api_create_actor(req):
         return _actor_result(req, '/admin/create_actor', str(e) or 'Could not create the profile.', 500)
 
 
-# ─────────────────────────────────────────────────────────
-# 🖼️ PHOTO ENGINE (With Cache Control)
-# ─────────────────────────────────────────────────────────
 @actor_routes.get('/api/actor/photo')
 async def get_actor_photo(req):
     actor_id, img_index = req.query.get("id"), req.query.get("gallery_idx")
@@ -486,11 +464,11 @@ async def get_actor_photo(req):
         else:
             raw_url = doc.get("photo_url")
             headers = {"Cache-Control": "public, max-age=31536000, immutable", "Content-Disposition": 'inline; filename="avatar.jpg"'}
-            
+
         if not raw_url or not raw_url.startswith("TG_ID:"): return web.Response(status=404)
         file_data = await temp.BOT.download_media(raw_url.replace("TG_ID:", ""), in_memory=True)
         if not file_data: return web.Response(status=404)
-        
+
         body_bytes = file_data.getvalue()
         file_data.close()
         del file_data
@@ -577,9 +555,6 @@ ACTOR_PROFILE_CSS = '''<style>
 </style>'''
 
 
-# ─────────────────────────────────────────────────────────
-# 🌐 PROFILE VIEW: INDIVIDUAL DISPLAY & MEDIA
-# ─────────────────────────────────────────────────────────
 @actor_routes.get('/actor/{id}')
 async def actor_profile_display(req):
     role, tg_id = await get_auth(req)
@@ -589,10 +564,10 @@ async def actor_profile_display(req):
         actor = await actors.find_one({"_id": ObjectId(actor_id)})
         if not actor: return web.Response(text="Profile Not Found", status=404)
     except: return web.Response(text="Invalid ID", status=400)
-        
+
     actor_name, tags_list, category = actor["name"], actor.get("tags", []), actor.get("category", "actor")
     links, gallery_list = _profile_links(actor), actor.get("gallery", [])
-    
+
     cat_emoji = "🎭" if category == "actor" else "📱" if category == "app" else "🌐"
     cat_badge = f'<span class="actor-category">{cat_emoji} {html.escape(str(category).title())}</span>'
     t_html = "".join(
@@ -611,10 +586,6 @@ async def actor_profile_display(req):
     if not gallery_list:
         gallery_grid_html += '<div class="actor-gallery-empty">🖼️ The gallery is empty.</div>'
     else:
-        # ✅ CACHE FIX: /api/actor/photo sends a 1-year immutable cache — without a version
-        # param, after delete/upload the browser kept showing the old image (from the old gallery_idx URL),
-        # which looked like the photo had not been deleted. Now &v={gallery_v}
-        # changes the URL on every change.
         gallery_v = actor.get("gallery_revision") or int(actor.get("gallery_updated_at") or actor.get("photo_updated_at") or actor.get("created_at") or 0)
         gallery_urls = [f"/api/actor/photo?id={actor_id}&gallery_idx={i}&v={gallery_v}" for i in range(len(gallery_list))]
         g_items = "".join([f'<div class="gallery-item-wrap actor-gal-enter" role="button" tabindex="0" aria-label="Enlarge image" data-src="{gallery_urls[i]}" data-idx="{i}" onclick="openLightbox(\'{gallery_urls[i]}\',{i})"><img src="{gallery_urls[i]}" class="gallery-item" loading="lazy" onload="this.classList.add(\'on\')" onerror="this.classList.add(\'on\')">' + (f'<button class="gallery-del-btn" title="Remove" onclick="deleteGalleryImage(\'{actor_id}\', {i}, event)">✕</button>' if role=='admin' else "") + '</div>' for i in range(len(gallery_list))])
@@ -651,8 +622,7 @@ async def actor_profile_display(req):
         </form>
       </div>
     </div>''' if role == 'admin' else ""
-    
-    # 🎛️ Default media mode (centralized via DEFAULT_MEDIA_MODE in web_assets.py, synced with main page)
+
     ap_mode_tg_lbl = "🖼️ Poster"
     ap_mode_none_lbl = "📄 Text"
     ap_mode_lbl = ap_mode_none_lbl if DEFAULT_MEDIA_MODE == "none" else ap_mode_tg_lbl
@@ -933,9 +903,6 @@ var actMovieLiveTimer;'''
         role,
     )
 
-# ─────────────────────────────────────────────────────────
-# ⚙️ PROFILE PAGE: INTERNAL FILE SEARCH API
-# ─────────────────────────────────────────────────────────
 @actor_routes.get('/api/actor/search')
 async def api_actor_search_handler(req):
     role, tg_id = await get_auth(req)
@@ -979,9 +946,6 @@ async def api_actor_search_handler(req):
 
     return web.json_response({"results": results_list, "next_offset": next_offset, "is_admin": role == "admin"}, dumps=fast_json)
 
-# ─────────────────────────────────────────────────────────
-# ⚙️ PROFILE: UPDATE PROFILE DATA
-# ─────────────────────────────────────────────────────────
 @actor_routes.post('/api/actor/update_profile')
 async def api_actor_update_profile(req):
     role, _ = await get_auth(req)
@@ -1004,8 +968,6 @@ async def api_actor_update_profile(req):
             except ValueError as exc:
                 return _actor_result(req, f'/actor/{actor_id}', str(exc))
         else:
-            # Old clients can still update the three original fields. Requests
-            # that omit them must not erase any existing or new links.
             fields = {'insta': 'instagram', 'yt': 'youtube', 'twitter': 'twitter'}
             supplied = {key: d[field] for field, key in fields.items() if field in d}
             if supplied:
@@ -1028,9 +990,6 @@ async def api_actor_update_profile(req):
     except Exception as e:
         return _actor_result(req, '/actors', str(e) or 'Could not update the profile.', 500)
 
-# ─────────────────────────────────────────────────────────
-# ⚙️ PROFILE: UPDATE AVATAR
-# ─────────────────────────────────────────────────────────
 @actor_routes.post('/api/actor/update_avatar')
 async def api_actor_update_avatar(req):
     role, _ = await get_auth(req)
@@ -1038,14 +997,14 @@ async def api_actor_update_avatar(req):
     try:
         data = await req.post()
         if not data.get("actor_id") or not data.get("photo"): return web.json_response({"success": False, "error": "Invalid assets data"}, dumps=fast_json)
-            
+
         with io.BytesIO(data.get("photo").file.read()) as img_buffer:
             img_buffer.name = f"avatar_{data.get('actor_id')}_{int(time.time())}.jpg"
             msg = await temp.BOT.send_photo(chat_id=MEDIA_STORAGE_CHANNEL, photo=img_buffer)
-            
+
         if not msg or not msg.photo: return web.json_response({"success": False, "error": "Telegram upload failed"}, dumps=fast_json)
         tg_photo_id = msg.photo.sizes[-1].file_id if hasattr(msg.photo, "sizes") and msg.photo.sizes else msg.photo.file_id
-        
+
         revision, updated_at = uuid.uuid4().hex, int(time.time())
         result = await actors.update_one({"_id": ObjectId(data.get("actor_id"))}, {"$set": {
             "photo_url": f"TG_ID:{tg_photo_id}", "is_actor_permanent": True,
@@ -1055,9 +1014,6 @@ async def api_actor_update_avatar(req):
         return web.json_response({"success": True, "photo_updated_at": updated_at, "photo_revision": revision}, dumps=fast_json)
     except Exception as e: return web.json_response({"success": False, "error": str(e)}, dumps=fast_json)
 
-# ─────────────────────────────────────────────────────────
-# ⚙️ PROFILE: GALLERY UPLOAD
-# ─────────────────────────────────────────────────────────
 @actor_routes.post('/api/actor/gallery_upload')
 async def api_actor_gallery_upload(req):
     role, _ = await get_auth(req)
@@ -1073,15 +1029,11 @@ async def api_actor_gallery_upload(req):
             elif part.name == 'gallery_img':
                 image_bytes = await part.read()
                 if image_bytes:
-                    # With the `multiple` input attribute the browser sends one
-                    # multipart part per selected image, all with the same name.
                     image_bytes_list.append(image_bytes)
-            
+
         if not actor_id or not image_bytes_list:
             return web.HTTPFound('/actors?err=Assets reading packet failure')
 
-        # Upload each selected image and keep the resulting Telegram IDs in the
-        # same order in which the user selected them.
         tg_photo_ids = []
         for image_number, image_bytes in enumerate(image_bytes_list, start=1):
             with io.BytesIO(image_bytes) as img_buffer:
@@ -1092,9 +1044,7 @@ async def api_actor_gallery_upload(req):
                 return web.HTTPFound(f'/actor/{actor_id}?err=Telegram Node Gallery Upload Failed ({image_number}/{len(image_bytes_list)})')
             tg_photo_id = msg.photo.sizes[-1].file_id if hasattr(msg.photo, "sizes") and msg.photo.sizes else msg.photo.file_id
             tg_photo_ids.append(f"TG_ID:{tg_photo_id}")
-        
-        # Add all uploaded images atomically so one multi-photo submission is
-        # stored as one ordered batch instead of overwriting earlier images.
+
         await actors.update_one(
             {"_id": ObjectId(actor_id)},
             {"$push": {"gallery": {"$each": tg_photo_ids}}, "$set": {"is_gallery_permanent": True, "gallery_updated_at": int(time.time()), "gallery_revision": uuid.uuid4().hex}}
@@ -1102,9 +1052,6 @@ async def api_actor_gallery_upload(req):
         return web.HTTPFound(f'/actor/{actor_id}?msg={len(tg_photo_ids)} portrait(s) uploaded successfully to star gallery!')
     except Exception as e: return web.HTTPFound(f'/actors?err=System core crash: {str(e)}')
 
-# ─────────────────────────────────────────────────────────
-# ⚙️ PROFILE: GALLERY DELETE
-# ─────────────────────────────────────────────────────────
 @actor_routes.post('/api/actor/gallery_delete')
 async def api_actor_gallery_delete(req):
     role, _ = await get_auth(req)
@@ -1114,24 +1061,18 @@ async def api_actor_gallery_delete(req):
         actor_id, index = body.get("actor_id"), body.get("index")
         if not actor_id or index is None:
             return web.json_response({"success": False, "error": "Missing actor_id/index"}, dumps=fast_json)
-        # The DB helper deletes one index using an atomic compare-and-set.
         ok = await delete_gallery_image_by_index(actor_id, int(index))
         if not ok:
             return web.json_response({"success": False, "error": "Profile or gallery changed. Refresh and try again."}, dumps=fast_json)
         return web.json_response({"success": True}, dumps=fast_json)
     except Exception as e: return web.json_response({"success": False, "error": str(e)}, dumps=fast_json)
 
-# ─────────────────────────────────────────────────────────
-# ⚙️ PROFILE: DELETE WHOLE PROFILE
-# ─────────────────────────────────────────────────────────
 @actor_routes.post('/api/actor/delete')
 async def api_actor_delete(req):
     role, _ = await get_auth(req)
     if role != 'admin': return web.json_response({"error": "Unauthorized"}, status=403, dumps=fast_json)
     if not req.query.get("id"): return web.json_response({"error": "Missing ID"}, status=400, dumps=fast_json)
     try:
-        # ✅ DUPLICATION FIX: database/ia_filterdb.py's delete_actor_profile()
-        # already existed — no need to write actors.delete_one() again here.
         ok = await delete_actor_profile(req.query.get("id"))
         if not ok: return web.json_response({"error": "Actor not found"}, status=404, dumps=fast_json)
         return web.json_response({"success": True}, dumps=fast_json)

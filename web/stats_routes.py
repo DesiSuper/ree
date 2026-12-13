@@ -1,4 +1,3 @@
-"""Admin database overview: counts, storage and cache controls."""
 import asyncio
 from aiohttp import web
 from web.web_assets import build_page, get_auth
@@ -196,7 +195,6 @@ async def stats(req):
     divisor = grand_total or 1
     p_pct, c_pct, a_pct = (int(n / divisor * 100) for n in (p_tot, c_tot, a_tot))
     m_tot = s.get('master', 0)
-    # Master = unique files (deduped union) — total copies ka kitna hissa unique hai
     m_pct = int(m_tot / divisor * 100) if grand_total else 0
 
     def group_count_markup(key, delay):

@@ -1,4 +1,3 @@
-"""Deleted media records must be recoverable, but hidden from every search path."""
 import os
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -82,7 +81,6 @@ class RecycleBinTests(unittest.IsolatedAsyncioTestCase):
                                                 {"id": "b", "name": "Film 1080p.mkv"}],
                                       "group_type": "quality"})
         await db_layer.delete_single_file("a", "primary", deleted_by=1)
-        # Simulate the web delete path dissolving the now one-member group.
         await self.groups.delete_one({"_id": "7"})
         await self.cols["primary"].update_one({"_id": "b"}, {"$unset": {"group_id": ""}})
         _, docs = await db_layer.list_recycle_files()

@@ -1,4 +1,3 @@
-"""Kurigram-native inline keyboard builders and colour rules."""
 import itertools
 import os
 import unittest

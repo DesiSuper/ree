@@ -1,4 +1,3 @@
-"""Regression tests for security and concurrency bugs found in the code audit."""
 import asyncio
 import os
 import time
@@ -208,13 +207,9 @@ class BatchIndexingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(doc['meta']['v'], 1)
         self.assertEqual(doc['meta']['w'], 1920)
         self.assertEqual(doc['meta']['h'], 1080)
-        # 🌟 Master mirror: har candidate file Master me gayi (source me nayi ho
-        # ya duplicate) — aur ek hi baar (in-batch dup dobara insert nahi hota).
         self.assertEqual(await master.count_documents({}), 2)
         self.assertIsNotNone(await master.find_one({'_id': 'u_f1'}))
         self.assertEqual((await master.find_one({'_id': 'u_f2'}))['file_name'], 'Movie Two mkv')
-        # Second run from ANOTHER collection must not duplicate the Master copy
-        # (first copy wins — user rule: ek baar Master me aa gayi to dobara nahi).
         with patch.dict(ia_filterdb.COLLECTIONS, {'primary': col, 'cloud': cloud, 'master': master}, clear=False), \
              patch.object(ia_filterdb, 'FILE_COLLECTIONS', {'primary': col, 'cloud': cloud, 'master': master}), \
              patch.object(ia_filterdb, 'unpack_new_file_id', side_effect=_fake_unpack), \
@@ -310,7 +305,6 @@ class IndexQueueTests(unittest.IsolatedAsyncioTestCase):
             t1 = asyncio.create_task(index.index_files(bot, q1))
             await started.wait()
 
-            # While chan1 is indexing, auto_index accepts another channel link and notes queue position.
             pm = SimpleNamespace(
                 text='https://t.me/chan2/200',
                 forward_from_chat=None,
@@ -319,14 +313,12 @@ class IndexQueueTests(unittest.IsolatedAsyncioTestCase):
             await index.auto_index(bot, pm)
             self.assertIn('Queue (#1)', pm.reply.await_args.args[0])
 
-            # Enqueue chan2 and chan3 while chan1 is running.
             await index.index_files(bot, q2)
             await index.index_files(bot, q3)
             self.assertIn('Added to Indexing Queue (#1)', msg2.edit.await_args.args[0])
             self.assertIn('Added to Indexing Queue (#2)', msg3.edit.await_args.args[0])
             self.assertEqual(len(index.INDEX_QUEUE), 2)
 
-            # Remove chan2 from queue before chan1 finishes; non-admin cannot remove it.
             job2_id = index.INDEX_QUEUE[0]['id']
             bad_qdel = SimpleNamespace(data=f'index#qdel#{job2_id}', from_user=SimpleNamespace(id=2), answer=AsyncMock(), message=msg2)
             await index.index_files(bot, bad_qdel)
@@ -338,7 +330,6 @@ class IndexQueueTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('Removed from Indexing Queue', msg2.edit.await_args.args[0])
             self.assertEqual(len(index.INDEX_QUEUE), 1)
 
-            # Finish chan1 -> chan3 starts automatically.
             release_first.set()
             await t1
 
@@ -408,7 +399,7 @@ class AutoDeleteTimerTests(unittest.IsolatedAsyncioTestCase):
         client = SimpleNamespace(delete_messages=AsyncMock())
         await start_auto_delete_timer(client, 1, 2, delay=100)
         old = ACTIVE_DELETE_TASKS['1_2']
-        await asyncio.sleep(0)  # let the old task enter its sleep
+        await asyncio.sleep(0)
         await start_auto_delete_timer(client, 1, 2, delay=100)
         replacement = ACTIVE_DELETE_TASKS['1_2']
         await old
@@ -673,7 +664,7 @@ class SecurityHardeningTests(unittest.IsolatedAsyncioTestCase):
 
         class _TruncatedYield:
             async def yield_file(self, *args, **kwargs):
-                yield b"12345"  # only 5 of 100 bytes
+                yield b"12345"
 
         app = web.Application()
         app.add_routes(stream_routes.routes)
@@ -761,5 +752,3 @@ class AutoDeleteStreamProtectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn((commands.BIN_CHANNEL, 777, 21600), calls)
         self.assertIn((5, 88, 3600), calls)
         self.assertIn((5, 89, 3600), calls)
-
-

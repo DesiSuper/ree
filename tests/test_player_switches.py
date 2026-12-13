@@ -1,4 +1,3 @@
-"""In-player quality/episode switching: API membership and player wiring."""
 import os
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -157,7 +156,6 @@ class SwitchTests(unittest.IsolatedAsyncioTestCase):
         await self.add("primary", "sibling", "Mine 480p.mkv", 480)
         await self.groups.insert_one({"_id": "30", "name": "Mine", "group_type": "quality",
                                       "members": ["mine", "sibling"]})
-        # The stale mark points at a record that no longer owns this file.
         await self.groups.insert_one({"_id": "999", "name": "Other", "group_type": "quality",
                                       "members": ["other"]})
         _, data = await self.get("mine")
@@ -437,7 +435,6 @@ assert.ok(s5.calls.includes('video.pause'));
         proc = subprocess.run(["node", "-e", node_script, PLAYER_JS], capture_output=True, text=True, timeout=15)
         self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
 
-        # Bot PM buttons open watch page as a WebAppInfo mini app; groups fall back to url=
         pm_client = SimpleNamespace(send_cached_media=AsyncMock(return_value=SimpleNamespace(id=99)))
         pm_msg = SimpleNamespace(chat=SimpleNamespace(id=5, type=enums.ChatType.PRIVATE), edit_reply_markup=AsyncMock())
         pm_query = SimpleNamespace(data="stream#a", from_user=SimpleNamespace(id=5), message=pm_msg, answer=AsyncMock())

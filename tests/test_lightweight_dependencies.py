@@ -1,4 +1,3 @@
-"""Regression coverage for dependency slimming, QR payments and local time."""
 import os
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -32,13 +31,12 @@ class TimezoneCompatibilityTests(unittest.IsolatedAsyncioTestCase):
                 naive = utils.get_local_now()
                 aware = users_chats_db.get_local_now()
                 expected = instant.astimezone(ZoneInfo(zone))
-                self.assertIsNone(naive.tzinfo)  # Local naive datetimes stay naive.
+                self.assertIsNone(naive.tzinfo)
                 self.assertEqual(naive, expected.replace(tzinfo=None))
                 self.assertEqual(aware.tzinfo.key, zone)
                 self.assertEqual(aware.astimezone(timezone.utc), instant)
 
     async def test_auto_delete_delay_uses_elapsed_time_across_dst(self):
-        # Both DST spring-forward and fall-back must still wait exactly two hours.
         for now in (datetime(2026, 3, 8, 1, 30, tzinfo=ZoneInfo('America/New_York')),
                     datetime(2026, 11, 1, 0, 30, tzinfo=ZoneInfo('America/New_York'))):
             queue = SimpleNamespace(update_one=AsyncMock())

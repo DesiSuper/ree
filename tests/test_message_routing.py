@@ -1,9 +1,3 @@
-"""Private admin messages must reach the handler the user expects.
-
-Pyrogram stops walking a handler group as soon as one handler matches and
-returns.  A catch-all helper that quietly returns would therefore swallow
-/start and plain searches; these tests pin the ContinuePropagation contract.
-"""
 import importlib.util
 import os
 import unittest
@@ -70,7 +64,6 @@ class CatchAllHelperTests(unittest.IsolatedAsyncioTestCase):
 
 class AdminStartRoutingTests(unittest.IsolatedAsyncioTestCase):
     async def test_start_survives_earlier_admin_text_handlers(self):
-        """Walk group 0 exactly like the dispatcher and require a real /start reply."""
         client = Bot()
         client.load_plugins()
         client.me = SimpleNamespace(id=1, username='testbot', first_name='Bot', mention='@testbot')

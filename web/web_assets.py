@@ -10,18 +10,11 @@ from utils import temp
 from database.users_chats_db import db as user_db, web_db
 from web.player_assets import PLAYER_UI
 
-# ─────────────────────────────────────────────
-# ⚡ SHARED JSON DUMPER
-# ✅ DRY: this function used to be copy-pasted separately in search_api.py,
-# actor_routes.py and post_routes.py — all three now import it from here.
-# ─────────────────────────────────────────────
 def fast_json(data):
-    """orjson gives data in bytes; aiohttp needs it decoded to a string"""
     return orjson.dumps(data).decode('utf-8')
 
 
 def fast_json_response(data, status=200, headers=None):
-    """Return an orjson Response with automatic compression for payloads >= 1 KB."""
     body = orjson.dumps(data)
     res = web.Response(body=body, status=status, content_type="application/json", headers=headers)
     if len(body) >= 1024:
@@ -46,7 +39,6 @@ def _is_public_ip(addr) -> bool:
 
 
 def get_client_ip(req) -> str:
-    """Resolve client IP safely without trusting client-spoofed X-Forwarded-For left-hand entries."""
     remote = (getattr(req, "remote", None) or "").strip()
     if remote:
         try:
@@ -83,18 +75,10 @@ def get_client_ip(req) -> str:
 
     return remote or "unknown"
 
-# ─────────────────────────────────────────────
-# 🎛️ One default for every text/poster view; API adapters use legacy values.
-DEFAULT_VIEW_MODE = "text"  # "text" or "poster"
+DEFAULT_VIEW_MODE = "text"
 DEFAULT_CATALOG_MODE = DEFAULT_VIEW_MODE
 DEFAULT_MEDIA_MODE = "none" if DEFAULT_VIEW_MODE == "text" else "tg"
 
-# ─────────────────────────────────────────────
-# 🎨 SHARED DIRECTORY CSS
-# ✅ DRY: in both the /actors and /posts grid pages this ~24-rule CSS block was an exact copy.
-# The filter styles are also shared with the home page.
-# ─────────────────────────────────────────────
-# Shared filter controls for the home, profile directory and post directory pages.
 DIRECTORY_FILTER_CSS = """<style>
         .cdd-wrap { position: relative; background: var(--bg3); border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px; cursor: pointer; font-weight: 700; font-size: 13px; color: var(--text); flex: 1; min-width: 100px; display: flex; justify-content: space-between; align-items: center; user-select: none; transition:0.2s; }
         .cdd-wrap:hover { border-color: var(--accent); }
@@ -139,7 +123,6 @@ DIRECTORY_CSS = """
     </style>
 """
 
-# ----------------- ULTRA-PREMIUM GLASS DIAGNOSTICS ASSETS -----------------
 CSS = """
 .sb-link{align-items:center;gap:11px}.sb-icon{width:22px;flex:0 0 22px;text-align:center;line-height:1;font-size:17px}
 .search-box{background:var(--card);border:1px solid var(--border);padding:16px;border-radius:12px;margin-bottom:25px;box-shadow:0 4px 15px rgba(0,0,0,.1)}
@@ -961,7 +944,6 @@ def _h(html):
 
 
 def render_category_picker(options, selected_value="", field_class="profile-field"):
-    """Render a custom Category dropdown button backed by a synced <select name="category">."""
     esc = lambda value: html.escape(str(value or ""), quote=True)
     items = list(options)
     selected = str(selected_value or "")
@@ -995,7 +977,6 @@ async def get_auth(req):
     s_user = req.cookies.get('user_session')
     session = temp.USER_SESSIONS.get(s_user) if s_user else None
     if s_user and not session:
-        # not in RAM (bot restarted / another instance) → restore the session from the DB
         try:
             session = await web_db.get_session(s_user)
             if session:
@@ -1005,14 +986,9 @@ async def get_auth(req):
     if session and session['expiry'] > time.time():
         tg_id = int(session['tg_id'])
         if tg_id in ADMINS: return 'admin', tg_id
-        # 🌟 Admin-only app: only the bot admin's session is valid (premium removed —
-        # only the bot-admin account can be created/logged in). Non-admin session = no access.
         return None, None
     return None, None
 
-# ✅ DRY: before, there were two 1-liner nav_links f-strings (admin/user) where
-# the same four links were duplicated (only \"Database Stats\" was admin-only) —
-# changing one link's label/href meant editing both lines. Now one menu list builds it.
 NAV_MENU = (
     ("dash", "/dashboard", "🏠", "Home"),
     ("posts", "/posts", "📝", "Posts"),
@@ -1022,10 +998,6 @@ NAV_MENU = (
     ("profile", "/profile", "⚙️", "Profile Settings"),
 )
 
-# ⚡ FAST: the static part of head (fonts + ~25KB CSS + JS) is built once at module load.
-# Before, build_page() re-interpolated the whole CSS/JS into an f-string for every
-# request to make a new string — i.e. a pointless ~25KB
-# allocation + copy on every page view. Now only title/body are added.
 _HEAD_PRE = '<!DOCTYPE html><html><head>'
 _HEAD_POST = (
     '</title><meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -1035,7 +1007,6 @@ _HEAD_POST = (
     f'<script>{MEDIA_CARD_JS}{JS}</script></head>'
 )
 
-# The Admin-only edit modal is a constant too — no need to evaluate it again per request
 _ADMIN_MODALS = """
     <div class="edit-modal" id="editCombinedModal" role="dialog" aria-modal="true" aria-labelledby="fileEditorTitle" onclick="if(event.target===this)closeCombinedModal()">
         <div class="em-card file-editor">
@@ -1091,7 +1062,7 @@ def build_page(title, body, cls="", active_tab="", role=None):
         links = "".join(
             f'<a href="{href}" class="sb-link {"active" if active_tab == tab else ""}"><span class="sb-icon" aria-hidden="true">{icon}</span><span>{label}</span></a>'
             for tab, href, icon, label in NAV_MENU
-            if role == "admin" or tab not in ("stats", "recycle")   # Stats + Recycle Bin admin-only
+            if role == "admin" or tab not in ("stats", "recycle")
         )
         nav = _NAV_SHELL.format(links=links)
     else:

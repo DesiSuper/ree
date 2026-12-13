@@ -21,19 +21,14 @@ from lru import LRU
 from aiohttp import web
 from pymongo import ReturnDocument, UpdateMany
 
-# customized core utils and confirm controls imports
 from utils import temp, get_size, get_duration_str
 from stream_security import sign_params, STREAM_TTL, verify
 from info import BIN_CHANNEL, ADMINS, BOT_TOKEN, MAX_WEB_RESULTS, MAX_THUMB_CACHE, MEDIA_STORAGE_CHANNEL
-# 'db as filter_db' is added here for db_stats
 from database.ia_filterdb import COLLECTIONS, FILE_COLLECTIONS, groups, group_seq, group_search_cursors, get_files_by_ids, find_phrase_files, search_groups, get_groups_by_ids, get_search_results, get_recent_files, db as filter_db, delete_single_file, build_media_meta, doc_resolution_text, msg_media, FILE_PROJECTION, FILE_PROJECTION_SCORED, GROUP_PROJECTION, _build_regex, _strict_text_query, build_query_filter, build_actor_search_filter, actors, group_tag_gids, group_tag_or_clause, is_group_id_query, invalidate_group_tag_cache, unpack_new_file_id, propagate_file_edit, propagate_file_fields, hide_from_master
 from web.utils.custom_dl import TGCustomYield
 from web.utils.media_info import get_media_info, prime_media_info
 from media_probe import probe_telegram_file, should_probe_media
 from database.users_chats_db import db
-# ✅ SYNC FIX: the cookie-session identity check is not written here again; it is reused from web_assets
-# ✅ DRY: fast_json also now comes from web_assets (search_api/actor_routes/
-# post_routes each used to have their own copy).
 from web.web_assets import get_auth as web_get_auth, get_client_ip, fast_json, fast_json_response, DEFAULT_MEDIA_MODE
 from web.media_cards import MEDIA_CARD_JS
 from web.brand import BRAND_MARKUP, BRAND_CSS
@@ -46,25 +41,14 @@ logger = logging.getLogger(__name__)
 
 search_routes = web.RouteTableDef()
 
-# ✅ BUG FIX: this duplicate function was removed.
-# ia_filterdb.py's get_search_results()/_search() already build a strict
-# \"word\" \"word\" $text-query from the raw query. Sending an already quote-wrapped
-# string used to make the regex fallback (_build_regex) inside get_search_results
-# receive those quote marks as literal characters, so the fallback
-# regex could never match any real filename. Now raw `q` is sent
-# is sent to get_search_results (see below).
 
-# ─────────────────────────────────────────────────────────
-# 📸 TRUE LRU THUMBNAIL STORAGE (C-Based LRU-Dict)
-# ─────────────────────────────────────────────────────────
 MAX_CACHE = MAX_THUMB_CACHE
 thumb_semaphore = asyncio.Semaphore(15)
-thumb_cache = LRU(MAX_CACHE)  # ✅ C-language-based super-fast cache (Size Fixed)
+thumb_cache = LRU(MAX_CACHE)
 thumb_locks = {}
 
 @asynccontextmanager
 async def _thumbnail_lock(key):
-    """Coalesce a key's fetches, including waiters and cancelled requests."""
     entry = thumb_locks.get(key)
     if entry is None:
         entry = [asyncio.Lock(), 0]
@@ -79,15 +63,13 @@ async def _thumbnail_lock(key):
             del thumb_locks[key]
 
 
-# KOYEB OPTIMIZATION: Limits reduced to 40 to protect 512MB RAM limits
-PREFETCH_CACHE = LRU(40)  
-TRENDING_CACHE = LRU(40)  
+PREFETCH_CACHE = LRU(40)
+TRENDING_CACHE = LRU(40)
 TRENDING_CACHE_TTL = 300
 _SEARCH_CACHE_EPOCH = 0
 
 
 def _invalidate_search_caches():
-    """Invalidate results and prevent in-flight prefetches from restoring old data."""
     global _SEARCH_CACHE_EPOCH
     _SEARCH_CACHE_EPOCH += 1
     PREFETCH_CACHE.clear()
@@ -96,12 +78,7 @@ def _invalidate_search_caches():
     _SIB_CACHE.clear()
     invalidate_group_tag_cache()
 
-# ─────────────────────────────────────────────────────────
-# 📸 OPTIMIZED THUMBNAIL ENGINE (Bytes-in-RAM True LRU)
-# ─────────────────────────────────────────────────────────
 async def _get_or_fetch_thumb(fid, col_name="primary", is_retry=False, version=""):
-    # The requested revision is part of the server cache key too. A new URL
-    # therefore cannot be served an old image from another worker's RAM cache.
     cache_key = f"{col_name}:{fid}" + (f":{version[:100]}" if version else "")
 
     if is_retry:
@@ -141,8 +118,6 @@ async def _get_or_fetch_thumb(fid, col_name="primary", is_retry=False, version="
                         return img_bytes
                 except Exception:
                     pass
-                # A permanent, user-uploaded image must not be silently
-                # replaced with Telegram's original thumbnail on failure.
                 if existing.get("is_thumb_permanent"):
                     return None
 
@@ -151,8 +126,6 @@ async def _get_or_fetch_thumb(fid, col_name="primary", is_retry=False, version="
                     msg = await temp.BOT.send_cached_media(chat_id=BIN_CHANNEL, file_id=(existing or {}).get("file_ref") or fid)
                     thumb_id = None
 
-                    # Schedule cleanup immediately, including failed downloads. Metadata
-                    # probing runs separately so it never holds up the visible poster.
                     await db.add_to_delete_queue(BIN_CHANNEL, msg.id, 5)
                     await _schedule_thumb_backfill(target_collection, fid, existing, msg)
 
@@ -166,8 +139,6 @@ async def _get_or_fetch_thumb(fid, col_name="primary", is_retry=False, version="
                         if file_data:
                             img_bytes = file_data.getvalue()
                             thumb_cache[cache_key] = img_bytes
-                            # Upload extracted thumbnail permanently to MEDIA_STORAGE_CHANNEL
-                            # (never scheduled for deletion; only the BIN_CHANNEL video deletes).
                             saved_thumb_id = thumb_id
                             try:
                                 with io.BytesIO(img_bytes) as photo_buf:
@@ -185,15 +156,11 @@ async def _get_or_fetch_thumb(fid, col_name="primary", is_retry=False, version="
                                     saved_thumb_id = uploaded_id
                             except Exception:
                                 logger.warning("Thumbnail re-upload to MEDIA_STORAGE_CHANNEL failed; using extracted thumb_id", exc_info=True)
-                            # A slow original-thumbnail lookup must never overwrite
-                            # a new admin upload that completed while it was running.
                             observed_thumb = (existing or {}).get("thumb_url", {"$exists": False})
                             await target_collection.update_one(
                                 {"_id": fid, "thumb_url": observed_thumb, "is_thumb_permanent": {"$ne": True}},
                                 {"$set": {"thumb_url": f"TG_ID:{saved_thumb_id}"}}
                             )
-                            # 🌟 Same file, same poster: extracted thumb SARI copies
-                            # par fill ho — admin ke permanent posters safe rahenge.
                             await propagate_file_fields(
                                 fid,
                                 set_fields={"thumb_url": f"TG_ID:{saved_thumb_id}"},
@@ -221,26 +188,10 @@ async def _get_or_fetch_thumb(fid, col_name="primary", is_retry=False, version="
             return await _fetch()
 
 
-# ─────────────────────────────────────────────────────────
-# 📐 MEDIA META LAZY BACKFILL (purani files ke liye, bina extra API call)
-# ─────────────────────────────────────────────────────────
 async def _backfill_media_meta(col, fid, existing, msg):
-    """Thumbnail msg se width/height/mime_type nikal ke meta me save karta hai (sirf missing ho to).
-
-    Duration backfill ki tarah hi free hai (msg waise bhi fetch hota hai) aur fail
-    hone par thumbnail flow ko bilkul nahi rokta. Purani (meta ke bina index huyi)
-    files par bhi chalta hai, isliye doc me meta pehle se hai to write skip.
-
-    🔍 Video-ish file ho to asli dims file BYTES se probe hote hain (Telegram ke
-    attributes uploader ke likhe hote hain — 1280×720 default wala bug). Probe
-    fail ho to attributes likhte hain par `meta.v` NAHI (taaki /migrate_meta ise
-    dobara uthakar probe kar sake; migration hamesha v likhta hai, isliye koi
-    infinite loop nahi). Probed duration ground-truth hai — attr wali ko correct
-    bhi karta hai.
-    """
     try:
         if existing and (existing.get("meta") or {}).get("w"):
-            return  # pehle se maujood hai, dobara likhne ki zaroorat nahi
+            return
         media = msg_media(msg)
         if not media:
             return
@@ -260,24 +211,19 @@ async def _backfill_media_meta(col, fid, existing, msg):
                 probed = {}
         meta = build_media_meta(media, probed or None)
         if not (meta["w"] or meta["h"] or meta["mime"]):
-            return  # kuch bhi useful nahi mila (documents par width/height 0 hota hai)
+            return
         set_payload = {f"meta.{k}": v for k, v in meta.items()}
         pdur = 0
         if needs_probe and not (probed.get("w") and probed.get("h")):
-            # probe nahi ho paya → v mat likho, migration retry karega
             set_payload.pop("meta.v", None)
         else:
             try:
                 pdur = int((probed or {}).get("duration") or 0)
             except (TypeError, ValueError):
                 pass
-        # A migration or another writer may have supplied better metadata while
-        # the probe was running. Never overwrite a changed snapshot.
         observed_meta = existing.get("meta", {"$exists": False})
         saved = await col.update_one({"_id": fid, "meta": observed_meta}, {"$set": set_payload})
         if saved.matched_count:
-            # 🌟 Meta bhi file ka hissa hai — same file, same meta. Probe
-            # (ground truth) safal raha to force; warna sirf missing copies.
             if "meta.v" in set_payload:
                 await propagate_file_fields(fid, set_fields=set_payload, skip_collections=[col])
             else:
@@ -287,8 +233,6 @@ async def _backfill_media_meta(col, fid, existing, msg):
                     skip_collections=[col],
                 )
         if saved.matched_count and pdur > 0:
-            # Duration backfill runs before the probe; accept that value or the
-            # original snapshot, but not a concurrent writer's newer value.
             try:
                 media_duration = int(getattr(media, "duration", 0) or 0)
             except (TypeError, ValueError):
@@ -299,32 +243,21 @@ async def _backfill_media_meta(col, fid, existing, msg):
                 allowed.append(media_duration)
             dur_saved = await col.update_one({"_id": fid, "duration": {"$in": allowed}}, {"$set": {"duration": pdur}})
             if dur_saved.matched_count:
-                # 🌟 Probed duration ground truth hai — SARI copies par force.
                 await propagate_file_fields(fid, set_fields={"duration": pdur}, skip_collections=[col])
     except Exception as e:
         logger.debug(f"Media meta backfill skipped for {fid}: {e}")
 
 
-# ─────────────────────────────────────────────────────────
-# ⏱️ DURATION LAZY BACKFILL (purani files ke liye, bina extra API call)
-# ─────────────────────────────────────────────────────────
 async def _backfill_duration(col, fid, existing, msg):
-    """Thumbnail msg se video duration nikalkar DB me save karta hai (sirf agar missing ho).
-
-    Fail hone par thumbnail flow ko bilkul nahi rokta — duration sirf ek cosmetic
-    web-UI field hai, iske liye poster serve karna band nahi hona chahiye.
-    """
     try:
         if existing and existing.get("duration"):
-            return  # pehle se maujood hai, dobara likhne ki zaroorat nahi
+            return
         media = msg_media(msg)
         duration = int(getattr(media, "duration", 0) or 0)
         if duration > 0:
             observed = (existing or {}).get("duration", {"$exists": False})
             saved = await col.update_one({"_id": fid, "duration": observed}, {"$set": {"duration": duration}})
             if saved.matched_count:
-                # 🌟 Duration file ka hissa hai — missing copies par bhar do
-                # (jo copy pehle se koi duration rakhti ho use chhedo mat).
                 await propagate_file_fields(
                     fid, set_fields={"duration": duration},
                     guard={"$or": [{"duration": {"$exists": False}}, {"duration": 0}, {"duration": None}]},
@@ -334,9 +267,6 @@ async def _backfill_duration(col, fid, existing, msg):
         logger.debug(f"Duration backfill skipped for {fid}: {e}")
 
 
-# Backfill can involve slow Telegram byte probes. Keep it off the thumbnail
-# response path, with bounded work; overload falls back to inline processing
-# rather than silently losing metadata work.
 _THUMB_BACKFILL_TASKS = set()
 _THUMB_BACKFILL_SEMAPHORE = asyncio.Semaphore(2)
 _THUMB_BACKFILL_LIMIT = 32
@@ -362,9 +292,6 @@ async def _schedule_thumb_backfill(col, fid, existing, msg):
     task.add_done_callback(_THUMB_BACKFILL_TASKS.discard)
 
 
-# ─────────────────────────────────────────────────────────
-# 🔄 BACKGROUND PRE-FETCH WORKER (Controlled Warmup Load)
-# ─────────────────────────────────────────────────────────
 async def bg_prefetch_worker(tg_id, q, col, mode, prefetch_offset, lim, group=False, gf="all"):
     try:
         gflag = ("g1" + gf) if group else "g0"
@@ -377,22 +304,19 @@ async def bg_prefetch_worker(tg_id, q, col, mode, prefetch_offset, lim, group=Fa
 
         if docs and epoch == _SEARCH_CACHE_EPOCH:
             PREFETCH_CACHE[cache_key] = (docs, next_off)
-            
+
             if mode != "none":
                 warmup_docs = docs if tg_id in ADMINS else docs[:5]
                 for doc in warmup_docs:
                     asyncio.create_task(
                         _get_or_fetch_thumb(doc["_id"], col_name=doc.get("source_col", "primary"), version=_thumb_version(doc))
                     )
-                    await asyncio.sleep(0.01) 
+                    await asyncio.sleep(0.01)
 
     except Exception as e:
         logger.error(f"❌ Prefetch worker execution failed: {e}")
 
 
-# ─────────────────────────────────────────────────────────
-# 🔒 STRICT SECURITY: Telegram initData HMAC Verification
-# ─────────────────────────────────────────────────────────
 INIT_DATA_MAX_AGE = max(60, int(os.environ.get("INIT_DATA_TTL", "86400")))
 
 
@@ -420,7 +344,6 @@ def verify_telegram_init_data(init_data: str) -> dict | None:
         return None
 
 
-# 🌟 Admin-only (premium removed): only the bot admin gets the role.
 async def _resolve_role_for_tg(tg_id):
     return "admin" if tg_id in ADMINS else None
 
@@ -436,33 +359,18 @@ async def get_user_role(req):
                 if role: return role, tg_id
         return None, None
 
-    # ✅ DUPLICATION FIX: the cookie/session reading logic now comes from web_assets.get_auth()
-    # (the same function used by the /dashboard, /actors and /posts pages),
-    # so the same code is not written twice here. Only premium resolution is added separately
-    # because API endpoints need JSON 403, not a redirect.
     role, tg_id = await web_get_auth(req)
-    # 🌟 Admin-only: get_auth returns admin only; None for everyone else.
     return (role, tg_id) if role else (None, None)
 
 
-# ─────────────────────────────────────────────────────────
-# 🔍 SEARCH API — Smart Pre-fetch Grid Engine (orjson dumps)
-# ─────────────────────────────────────────────────────────
 def _thumb_version(doc):
     raw = str(doc.get("thumb_url") or "")
     return str(doc.get("thumb_revision") or (f"{zlib.crc32(raw.encode('utf-8')):08x}" if raw.startswith("TG_ID:") else "0"))
 
 
 def _row_in_collection(row, col):
-    """Card/variant kya collection filter me match karta hai?
-
-    Asli `copies` (file jahan-jahan maujood hai) se match hota hai — tag sirf
-    ek jagah batata hai, aur Master mirror ke neeche har row "master" hoti thi.
-    copies na ho (purani/raw rows) to raw_collection fallback.
-    """
     copies = row.get("copies")
     if col in ("all", "master"):
-        # All/Master = catalog view — Master mirror me har file hai, har row eligible.
         return True
     if copies:
         return col in copies
@@ -480,7 +388,6 @@ def _build_results_list(all_m, mode):
             tg_thumb = ""
             poster_url = ""
         else:
-            # Legacy files use a hash; every web upload has a unique revision.
             v_salt = _thumb_version(d)
             tg_thumb = f"/api/thumb?file_id={urllib.parse.quote(str(db_id), safe='')}&col={urllib.parse.quote(str(source_collection_name), safe='')}&v={urllib.parse.quote(str(v_salt), safe='')}"
             poster_url = tg_thumb
@@ -489,12 +396,8 @@ def _build_results_list(all_m, mode):
             "file_id": db_id,
             "name": d.get("file_name", "Unknown File"),
             "size": get_size(d.get("file_size", 0)),
-            # ✅ NEW: video duration (e.g. "1:02:03"). Purani/unindexed files me duration
-            # 0 hota hai, tab khali string jaati hai aur UI me chip ban hi nahi.
             "duration": get_duration_str(duration_seconds(d)),
             "duration_seconds": duration_seconds(d),
-            # Prefer an admin's display-quality override; otherwise show the
-            # actual stored dimensions (without changing the underlying metadata).
             "res": str(d.get("quality_override") or doc_resolution_text(d)),
             "quality_override": str(d.get("quality_override") or ""),
             "type": d.get("file_type", "document").upper(),
@@ -507,8 +410,6 @@ def _build_results_list(all_m, mode):
             "watch": f"/setup_stream?file_id={fid}&mode=watch",
             "download": f"/setup_stream?file_id={fid}&mode=download",
             "caption": d.get("caption", ""),
-            # Saved group IDs are also needed in the ungrouped/raw and mini-app views.
-            # Group IDs are the same stable numeric strings as the group number.
             "gid": str(d.get("group_id") or ""),
             "group_num": str(d.get("group_id") or ""),
             "group_auto_excluded": bool(d.get("group_auto_excluded")),
@@ -516,11 +417,6 @@ def _build_results_list(all_m, mode):
     return results_list
 
 
-# ─────────────────────────────────────────────────────────
-# 🗂️ GROUPING — same title's quality versions or an admin-defined series.
-# Automatic matching strips resolution/extension, but keeps episode, codec and
-# uploader tokens. Saved groups can contain files from all three collections.
-# ─────────────────────────────────────────────────────────
 _RES_TOKEN_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:(?:240|360|480|540|576|720|1080|1440|2160|4320)\s*[pP]|4[kK]|8[kK]|[uU][hH][dD])(?![A-Za-z0-9])")
 _EXT_TAIL_RE = re.compile(
@@ -530,7 +426,6 @@ _DIM_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9])(\d{3,4})[x×](\d{3,4})(?![A-Za-z0-
 
 
 def _strip_dimensions(name):
-    # Keep unrelated numbers (including episode markers); strip only plausible resolutions.
     def replace(match):
         w, h = int(match.group(1)), int(match.group(2))
         return " " if 320 <= w <= 7680 and 200 <= h <= 4320 else match.group(0)
@@ -538,29 +433,26 @@ def _strip_dimensions(name):
 
 
 def _group_key(name):
-    """Normalize quality and extension, while retaining season/episode markers."""
     s = _EXT_TAIL_RE.sub("", str(name or ""))
     s = _strip_dimensions(_RES_TOKEN_RE.sub(" ", s)).lower()
     return _SEP_RE.sub(" ", s).strip()
 
 
 def _group_title(name):
-    """Dikhane layak saaf title (original case me), quality + extension hata kar."""
     s = _EXT_TAIL_RE.sub("", str(name or ""))
     s = _strip_dimensions(_RES_TOKEN_RE.sub(" ", s))
-    s = re.sub(r"([|\-–_.])(\s*\1)+", r"\1", s)          # '| |' / '..' jaise doble separator
+    s = re.sub(r"([|\-–_.])(\s*\1)+", r"\1", s)
     s = re.sub(r"\s+", " ", s)
     s = re.sub(r"^[\s|\-–_.]+|[\s|\-–_.]+$", "", s)
     return s
 
 
 def _quality_label(res_text, name=""):
-    """(label, sort_height). res "1920×1080" se; na ho to naam ke token se; warna ('', 0)."""
     m = re.search(r"(\d{3,5})\D+(\d{3,5})", str(res_text or ""))
     eh = 0
     if m:
         w, h = int(m.group(1)), int(m.group(2))
-        eh = max(h, int(w * 9 / 16))          # 1920×800 (scope) bhi 1080p ginta hai
+        eh = max(h, int(w * 9 / 16))
     else:
         t = _RES_TOKEN_RE.search(str(name or "")) or _RES_TOKEN_RE.search(str(res_text or ""))
         if t:
@@ -575,10 +467,6 @@ def _quality_label(res_text, name=""):
     return f"{eh}p", eh
 
 
-# ── Manual (admin-bane) groups ─────────────────────────────────────────────
-# Naam alag hone par jo files auto-group nahi hoti, admin unhe khud ek group me jod sakta hai.
-# Ye DB (Groups collection) me save rehta hai, isliye baar-baar grouping nahi karni padti.
-# Manual membership hamesha auto-grouping se upar chalti hai.
 def _row_id(row):
     return row.get("file_id") or row.get("_id")
 
@@ -588,7 +476,6 @@ def _row_name(row):
 
 
 def _file_auto_keys(name):
-    """Include old keys so saved groups remain discoverable without a migration."""
     keys = {_group_key(name), quality_title_key(name)}
     if episode_identity(name):
         keys.add(series_key(name))
@@ -604,9 +491,6 @@ def _stored_auto_keys(group):
             if episode_identity(value):
                 keys.add(series_key(value))
     if keys:
-        # Older keys flattened brackets, making uploader tags impossible to
-        # remove afterwards. Stored filenames provide safe aliases; live
-        # member metadata is still required before anything can join.
         for item in group.get("files") or []:
             if isinstance(item, dict):
                 keys.update(_file_auto_keys(item.get("name") or ""))
@@ -614,7 +498,6 @@ def _stored_auto_keys(group):
 
 
 def _join_compatible(group, incoming, members):
-    """Fail closed when any live member is missing or incompatible."""
     ids = list(dict.fromkeys(group.get("members") or []))
     if not ids or any(fid not in members for fid in ids):
         return False
@@ -632,17 +515,11 @@ def _join_compatible(group, incoming, members):
 
 
 async def _manual_map(items, joins=None, blocked=None, strict=False):
-    """Resolve saved members, then only compatible automatic additions.
-
-    The indexed legacy keys may contain an episode or release suffix. Anchored
-    first-word lookups find those old documents; all candidates are checked
-    against *every* live member before an optimistic association is returned.
-    """
     rows = []
     for item in items:
         if isinstance(item, dict):
             row = item
-        else:  # Older internal callers may supply (file_id, name).
+        else:
             row = {"file_id": item[0], "name": item[1]}
         if _row_id(row):
             rows.append(row)
@@ -651,14 +528,10 @@ async def _manual_map(items, joins=None, blocked=None, strict=False):
         return out
     ids = {_row_id(row) for row in rows}
     keys = set().union(*(_file_auto_keys(_row_name(row)) for row in rows))
-    # Existing auto_keys were built from full filenames. Match title words even
-    # when legacy release words appear between them ("show web dl name").
     def legacy_prefix(key):
         words = key.split()[:12]
         if not words or len(words[0]) < 2:
             return None
-        # Independent lookaheads avoid pathological backtracking on long or
-        # attacker-controlled filenames. Compatibility is checked afterwards.
         return re.compile("^" + re.escape(words[0]) + r"(?=\s|$)" + "".join(
             r"(?=.*\s" + re.escape(word) + r"(?=\s|$))" for word in words[1:]))
     prefixes = {pattern for key in keys if (pattern := legacy_prefix(key))}
@@ -696,7 +569,6 @@ async def _manual_map(items, joins=None, blocked=None, strict=False):
                     if gid not in seen:
                         seen.add(gid)
                         matches.append(group)
-            # A deliberate removal wins even if another group shares this key.
             if any(fid in (group.get("excluded") or []) for group in matches):
                 if blocked is not None:
                     blocked.add(fid)
@@ -716,7 +588,6 @@ async def _manual_map(items, joins=None, blocked=None, strict=False):
 
 
 def group_results(results, manual=None, blocked=None):
-    """Build cards without mutating inputs; a group card needs two visible files."""
     manual = manual or {}
     blocked = set(blocked or ())
     rows, seen = [], set()
@@ -725,7 +596,7 @@ def group_results(results, manual=None, blocked=None):
         if row.get("group_auto_excluded") and fid:
             blocked.add(fid)
         if fid and fid in seen:
-            continue  # multiple collections can contain the same Telegram file
+            continue
         if fid:
             seen.add(fid)
         rows.append(row)
@@ -756,8 +627,6 @@ def group_results(results, manual=None, blocked=None):
             out.append(bucket)
             continue
         items = buckets[bucket]
-        # A legacy singleton, or a group with only one retrievable member, is a
-        # file card, not a group. Keep its stored metadata for possible repair.
         if len(items) < 2:
             out.extend(dict(item, gid="", group_num="", group_type="") for item in items)
             continue
@@ -776,7 +645,6 @@ def group_results(results, manual=None, blocked=None):
         else:
             variants.sort(key=lambda x: x[0])
             vlist = [d for _, d in variants]
-            # Preserve saved series labels/order if an admin switches back later.
             if mg:
                 series_info = {d["file_id"]: d for d in order_series(vlist, mg)}
                 for item in vlist:
@@ -794,7 +662,6 @@ def group_results(results, manual=None, blocked=None):
                     seen[lab] = {"label": lab, "count": 1}
                     chips.append(seen[lab])
 
-        # A series uses its first episode as the default poster, not the highest resolution.
         choices = vlist if gtype == "series" else list(reversed(vlist))
         rep = choices[0]
         thumb = next((d.get("tg_thumb") for d in choices if d.get("tg_thumb")), "")
@@ -825,8 +692,6 @@ def group_results(results, manual=None, blocked=None):
             "key": key,
             "title": title,
             "count": len(vlist),
-            # Repeated quality copies of one explicitly marked episode count as
-            # one episode; files without a marker remain individually countable.
             "episode_count": len({("episode", episode_identity(item.get("name")))
                                   if episode_identity(item.get("name")) else ("file", item.get("file_id"))
                                   for item in vlist}) if gtype == "series" else None,
@@ -846,16 +711,7 @@ def group_results(results, manual=None, blocked=None):
     return out
 
 
-# ── 📄 Page fetch: "21 CARDS" per page ──────────────────────────────────────
-# Pehle 21 *files* aati thi aur grouping ke baad 5-6 card bachte the. Ab group=1 me
-# itni files uthayi jaati hain ki poore `lim` (21) CARDS ban jaayein. Offset hamesha
-# raw-file position hai, isliye pagination me na koi file repeat hoti hai na chhutti hai.
 async def _fetch_page(q, col, off, lim, group, gf="all", exclude_grouped=False):
-    """Fetch raw files or enough buckets for a page of grouped cards.
-
-    gf is all, group, quality, series, or single. A saved one-file group still
-    counts as a group so its settings remain accessible.
-    """
     async def raw_fetch(o, n):
         if not q:
             return await get_recent_files(n, offset=o, collection_type=col)
@@ -898,8 +754,6 @@ async def _fetch_page(q, col, off, lim, group, gf="all", exclude_grouped=False):
             omitted = accepted[lim]
             cut = next(i for i, doc in enumerate(raw) if card_for_id.get(doc.get("_id")) == omitted)
             chosen = set(accepted[:lim])
-            # Keep all known members of a selected auto bucket even when its
-            # remaining rows occur after the page boundary.
             return [doc for i, doc in enumerate(raw)
                     if card_for_id.get(doc.get("_id")) in chosen
                     and (i < cut or cards[card_for_id[doc["_id"]]].get("group"))], off + cut
@@ -912,11 +766,10 @@ async def _fetch_page(q, col, off, lim, group, gf="all", exclude_grouped=False):
     return [doc for doc in raw if doc.get("_id") in allowed], (off + len(raw) if more else "")
 
 
-GROUP_RESCAN_SECS = 6 * 3600     # saved group ko itni der me ek baar hi naye saathi ke liye scan karte hain
+GROUP_RESCAN_SECS = 6 * 3600
 
 
 async def _mark_files(ids, gid, expected_gid=None, suppress_auto=False, strict=False, only_unassigned=False):
-    """Mark members or unmark them without accidentally clearing another group."""
     ids = [i for i in ids if i]
     if not ids:
         return
@@ -947,12 +800,6 @@ async def _mark_files(ids, gid, expected_gid=None, suppress_auto=False, strict=F
 
 
 async def _live_group_files(ids):
-    """Strictly re-read canonical names, durations and exclusions from all copies.
-
-    The first collection supplies the name. A known runtime on another copy can
-    fill an unknown one, but conflicting positive runtimes are treated as unknown
-    so they cannot accidentally create or join a quality group.
-    """
     ids = list(dict.fromkeys(i for i in ids if i))
     rows, runtimes, blocked = {}, defaultdict(set), set()
     for start in range(0, len(ids), 1000):
@@ -975,13 +822,11 @@ async def _live_group_files(ids):
 
 
 async def _persist_joins(joins, strict=False):
-    """Serialize automatic joins with administrative membership changes."""
     async with _AUTO_GROUP_LOCK:
         return await _persist_joins_locked(joins, strict=strict)
 
 
 async def _persist_joins_locked(joins, strict=False):
-    """Recheck ownership, exclusions, filenames and all member metadata at write time."""
     accepted, blocked = set(), set()
     try:
         by = {}
@@ -1006,8 +851,6 @@ async def _persist_joins_locked(joins, strict=False):
             if not items:
                 continue
             ids = list(items)
-            # The exact member list, type and keys guard against edits by another
-            # worker between our read and write as well as against exclusions.
             flt = {"_id": gid, "members": group.get("members", []), "excluded": {"$nin": ids}}
             for field in ("group_type", "auto_keys"):
                 flt[field] = group[field] if field in group else {"$exists": False}
@@ -1030,7 +873,6 @@ async def _persist_joins_locked(joins, strict=False):
 
 
 async def _confirm_joined_members(manual, joins, accepted):
-    """Do not show an optimistic join if it failed the live write-side checks."""
     rejected = {i for gid, i, _ in joins if (gid, i) not in accepted}
     for i in rejected:
         manual.pop(i, None)
@@ -1052,29 +894,20 @@ async def _mark_scanned(gids):
         logger.warning(f"mark scanned failed: {e}")
 
 
-# Search requests for the same new group can overlap (including prefetches).
-# Serialize creation in this process, re-checking membership inside the lock.
 _AUTO_GROUP_LOCK = asyncio.Lock()
 
 
 def _serialize_group_writes(handler):
-    """Keep group edits and automatic membership writes ordered in this process."""
     @wraps(handler)
     async def wrapped(req):
         async with _AUTO_GROUP_LOCK:
             resp = await handler(req)
-        # Group edit = tag/id search cache turant purana (next search fresh).
         invalidate_group_tag_cache()
         return resp
     return wrapped
 
 
 async def _auto_persist(cards, scan=False):
-    """Revalidate and save automatic groups before returning their real IDs.
-
-    An unavailable database leaves a usable, unnumbered virtual card; a changed
-    filename or runtime is instead reflected in the response and re-partitioned.
-    """
     resolved, blocked, fresh = {}, set(), {}
     stats = {"created": 0, "added": 0}
     async with _AUTO_GROUP_LOCK:
@@ -1091,8 +924,6 @@ async def _auto_persist(cards, scan=False):
                 stats["added"] = len(accepted)
                 await _confirm_joined_members(resolved, joins, accepted)
 
-            # Membership can change after a search snapshot. Never make a second
-            # group for a file that an admin or another request has already claimed.
             for start in range(0, len(ids), 1000):
                 async for group in groups.find({"members": {"$in": ids[start:start + 1000]}}):
                     for fid in group.get("members") or []:
@@ -1136,7 +967,6 @@ _SIB_TTL = 300
 
 
 async def _siblings(key):
-    """Find bounded title/series candidates independently of the search query."""
     now = time.time()
     cached = _SIB_CACHE.get(key)
     if cached and cached[0] > now:
@@ -1157,7 +987,6 @@ async def _siblings(key):
 
 
 async def _expand_groups(results_list, manual, mode, joins=None, siblings=True, blocked=None):
-    """Expand saved members and find compatible title/episode siblings."""
     have = {row.get("file_id") for row in results_list}
     results_list = list(results_list)
     need, seen_groups = [], set()
@@ -1195,7 +1024,7 @@ async def _expand_groups(results_list, manual, mode, joins=None, siblings=True, 
             if not group and blocked and fid in blocked:
                 continue
             if not episode_identity(name) and not duration_seconds(row):
-                continue  # an unknown-runtime movie cannot form a safe auto group
+                continue
             keys = {quality_title_key(name)}
             if episode_identity(name):
                 keys.add(series_key(name))
@@ -1224,7 +1053,7 @@ async def _expand_groups(results_list, manual, mode, joins=None, siblings=True, 
                         continue
                     owner = owners.get(fid)
                     if owner and owner["_id"] not in seen_groups:
-                        continue  # Do not pull another saved group into this result.
+                        continue
                     if owner:
                         manual[fid] = owner
                     use.append(doc)
@@ -1244,7 +1073,6 @@ async def _expand_groups(results_list, manual, mode, joins=None, siblings=True, 
 
 
 async def _annotate_raw_groups(results_list):
-    """Expose authoritative saved membership on raw cards, including legacy unmarked files."""
     ids = [r.get("file_id") for r in results_list if r.get("file_id")]
     if not ids:
         return results_list
@@ -1266,11 +1094,10 @@ async def _annotate_raw_groups(results_list):
         return out
     except Exception as e:
         logger.warning(f"raw group lookup failed: {e}")
-        return results_list  # Keep any file-level marks when MongoDB is unavailable.
+        return results_list
 
 
 async def _refresh_group_rows(rows, blocked, ids):
-    """Use the same cross-collection metadata as the write-side safety check."""
     ids = {fid for fid in ids if fid}
     if not ids:
         return rows, set()
@@ -1309,14 +1136,12 @@ async def _finalize(results_list, want_group, gf="all", mode=DEFAULT_MEDIA_MODE,
         manual.update(saved)
         blocked.update(newly_blocked)
         if fresh:
-            # Do not show a group based on a stale filename or runtime.
             results_list = [dict(row, name=_row_name(fresh[row["file_id"]]),
                                  duration_seconds=duration_seconds(fresh[row["file_id"]]),
                                  duration=get_duration_str(duration_seconds(fresh[row["file_id"]])))
                             if row.get("file_id") in fresh else row for row in results_list]
         results_list = await _expand_groups(results_list, manual, mode, siblings=False, blocked=blocked)
         out = group_results(results_list, manual, blocked)
-    # Sibling lookups provide context, not unrelated additional search results.
     out = [row for row in out if (any(v.get("file_id") in anchors for v in row.get("variants", []))
                                   if row.get("group") else row.get("file_id") in anchors)]
     if gf == "group":
@@ -1328,17 +1153,11 @@ async def _finalize(results_list, want_group, gf="all", mode=DEFAULT_MEDIA_MODE,
     return out
 
 
-# ── 🗂️ GROUP-FIRST SEARCH ────────────────────────────────────────────────
-# Pehle QualityGroups me search (poore group, teeno collections ki files ke saath),
-# phir primary → cloud → archive me sirf wahi files jo kisi group me NAHI hain (group_id nahi).
-# Offset ek hi line me chalta hai: [group matches ...][ungrouped files ...]
 _GH_CACHE = {}
 _GH_TTL = 60
 
 
 async def _group_hits(q):
-    """Query se jude groups: (1) group ke naam/files ke naam se, (2) jinki kisi member file ka
-    naam YA CAPTION query se match kare (file-search jaisa hi filter). None = fail (purana tareeka)."""
     key = q.lower()
     c = _GH_CACHE.get(key)
     now = time.time()
@@ -1370,7 +1189,6 @@ async def _group_hits(q):
 
 
 async def _group_cards(page_groups, mode):
-    """Batch member lookups once per page while rendering each saved record independently."""
     ids = list(dict.fromkeys(m for g in page_groups for m in g.get("members", []) if m))
     docs = await get_files_by_ids(ids) if ids else []
     rows = _build_results_list(docs, mode)
@@ -1387,7 +1205,7 @@ async def _group_cards(page_groups, mode):
 
 _GROUP_CURSOR_PREFIX = "g1_"
 _GROUP_CURSOR_STORED_PREFIX = "g2_"
-_GROUP_CURSOR_INLINE_LIMIT = 3200  # Leave room for the URL, query and proxy limits.
+_GROUP_CURSOR_INLINE_LIMIT = 3200
 _GROUP_CURSOR_INLINE_RAW_LIMIT = 131072
 _GROUP_CURSOR_RAW_LIMIT = 4_000_000
 _GROUP_CURSOR_SEEN_LIMIT = 100_000
@@ -1407,7 +1225,6 @@ def _cursor_context(q, col, gf):
 
 
 def _validate_group_cursor(state, context):
-    # Group hits and flat-view anchor groups share the same bounded snapshot.
     if (not isinstance(state, dict) or state.get("v") != 1 or state.get("ctx") != context
             or not isinstance(state.get("groups"), list) or len(state["groups"]) > _GROUP_CURSOR_SEEN_LIMIT
             or not isinstance(state.get("seen"), list) or len(state["seen"]) > _GROUP_CURSOR_SEEN_LIMIT
@@ -1419,11 +1236,6 @@ def _validate_group_cursor(state, context):
 
 
 async def _encode_group_cursor(state):
-    """Keep small cursors in the URL; store larger immutable snapshots in MongoDB.
-
-    A short random token works across workers and is safe to reuse for Back and
-    prefetch. TTL cleanup bounds how long old snapshots occupy the database.
-    """
     try:
         _validate_group_cursor(state, state.get("ctx"))
     except ValueError as exc:
@@ -1448,7 +1260,6 @@ async def _encode_group_cursor(state):
 
 
 async def _decode_group_cursor(value, context):
-    """Read a bounded, query-specific continuation token; offsets are opaque to the UI."""
     try:
         if value.startswith(_GROUP_CURSOR_PREFIX) and len(value) <= 48000:
             encoded = value[len(_GROUP_CURSOR_PREFIX):]
@@ -1488,12 +1299,6 @@ def _card_cursor_token(card):
 
 
 async def _cursor_search_page(context, col, offset, lim, mode, gf, initial_groups, raw_fetch):
-    """Page a stable raw-file stream, with saved groups first.
-
-    The cursor records which groups have already appeared. Raw positions never
-    depend on group_id marks, so saving a new group between page requests cannot
-    shift the file stream or skip unrelated files.
-    """
     value = str(offset or "0")
     if value.startswith((_GROUP_CURSOR_PREFIX, _GROUP_CURSOR_STORED_PREFIX)):
         state = await _decode_group_cursor(value, context)
@@ -1520,8 +1325,6 @@ async def _cursor_search_page(context, col, offset, lim, mode, gf, initial_group
         seen.add(token)
 
     def save_seen():
-        # Keep every seen fingerprint, including copies separated by many
-        # pages. Large snapshots use a short, expiring database-backed cursor.
         state["seen"] = sorted(seen)
 
     def eligible(card):
@@ -1537,8 +1340,6 @@ async def _cursor_search_page(context, col, offset, lim, mode, gf, initial_group
             return bool(card.get("group")) and card.get("group_type") == gf
         return True
 
-    # The group-first list is captured once per search, rather than changing
-    # when automatic groups are persisted on later pages.
     while state["gp"] < len(state["groups"]) and len(cards) < lim:
         wanted = state["groups"][state["gp"]:state["gp"] + max(1, lim - len(cards))]
         page_groups = await get_groups_by_ids(wanted)
@@ -1553,8 +1354,6 @@ async def _cursor_search_page(context, col, offset, lim, mode, gf, initial_group
         save_seen()
         return cards, await _encode_group_cursor(state)
 
-    # The finite hop cap keeps a selective group filter responsive on a very
-    # large library; a continuation may legitimately lead to an empty page.
     more = False
     for _ in range(4 if gf == "all" else 12):
         pos = state["fp"]
@@ -1573,7 +1372,6 @@ async def _cursor_search_page(context, col, offset, lim, mode, gf, initial_group
                 continue
             token = _card_cursor_token(card)
             if token in seen:
-                # A just-joined member can refresh a group already on this page.
                 if card.get("group") and token in positions:
                     cards[positions[token]] = card
                 continue
@@ -1610,10 +1408,6 @@ async def _grouped_cursor_page(q, col, offset, lim, mode, gf):
 
 
 async def actor_ordered_file_page(reg_flt, col, offset, limit):
-    """Read actor-matched files in Primary → Cloud → Archive order with cross-collection skip."""
-    # 🌟 All = Master catalog (user rule: web par All matlab Master) — jaisa
-    # dashboard `_ordered_file_page`; ek file ek baar, badge "ALL". Master na
-    # ho (tests/legacy) to purana 3-source fallback.
     if col == 'all':
         sources = ('master',) if FILE_COLLECTIONS.get('master') is not None else ('primary', 'cloud', 'archive')
     else:
@@ -1639,7 +1433,6 @@ async def actor_ordered_file_page(reg_flt, col, offset, limit):
 
 
 async def actor_search_page(actor_id, search_query, final_tags, col, offset, limit, mode, gf, want_group=True):
-    """Search actor-linked media with the same All / Group / UnGroup semantics as /api/search."""
     col = col if col in ('all', 'primary', 'cloud', 'archive') else 'all'
     gf = {'ungroup': 'single', 'single': 'single', 'group': 'group',
           'quality': 'quality', 'series': 'series'}.get(gf, 'all') if want_group else 'all'
@@ -1672,15 +1465,12 @@ async def actor_search_page(actor_id, search_query, final_tags, col, offset, lim
 
 
 async def _ordered_file_page(q, col, offset, limit, plans=None):
-    """Read only file collections, in Primary → Cloud → Archive order."""
     if col == 'all':
-        # 🌟 All = Master catalog (user rename: Master me saari files hain) —
-        # ek file ek baar. Master na ho (tests/legacy) to purana 3-source fallback.
         sources = ('master',) if FILE_COLLECTIONS.get('master') is not None else ('primary', 'cloud', 'archive')
     else:
         sources = (col,)
     result, skip = [], offset
-    target = limit + 1  # Peek across source boundaries to avoid a blank final page.
+    target = limit + 1
     regex = _build_regex(q) if q else None
     plans = {} if plans is None else plans
     for source in sources:
@@ -1688,13 +1478,11 @@ async def _ordered_file_page(q, col, offset, limit, plans=None):
         if collection is None or len(result) >= target:
             continue
         if source not in plans:
-            # 🌟 Group tags + '#N' id — poora group ek request me ek baar resolve.
             if '_tag' not in plans:
                 plans['_tag'] = await group_tag_or_clause(q, regex) if q else None
                 plans['_idq'] = bool(q and is_group_id_query(q))
             query, text_search = build_query_filter(q, regex) if q else ({}, False)
             if query is not None and text_search:
-                # Pick the strategy once per collection for this request.
                 try:
                     has_text = bool(await collection.find(query, {'_id': 1}).limit(1).to_list(length=1))
                 except Exception as exc:
@@ -1704,7 +1492,6 @@ async def _ordered_file_page(q, col, offset, limit, plans=None):
                     query, text_search = build_query_filter('', regex)
             tag_clause = plans['_tag']
             if plans['_idq']:
-                # pure '#N': sirf group clause ($text '#12' me '12' bach jata hai).
                 query, text_search = (tag_clause if tag_clause else {'group_id': {'$in': []}}), False
             elif tag_clause and query is not None:
                 query, text_search = {'$or': [query, tag_clause]}, False
@@ -1728,13 +1515,8 @@ async def _ordered_file_page(q, col, offset, limit, plans=None):
 
 
 async def _group_records_query(q):
-    """Select the same search strategy for all GroupQuality pages and deduplication.
-    🌟 Group-level search: '#N' id, caption/actors tags + Actor-list expansion —
-    yahi card lookup dashboard (gf=all/group) ka hai; tags/id na milne par wahi
-    purana naam/files.name matching."""
     query, projection, sorting = {}, GROUP_PROJECTION, [('updated_at', -1), ('_id', -1)]
     if q:
-        # '#12' = sirf group #12 (Mongo $text '#12' me '12' bachata hai — isliye replace).
         if is_group_id_query(q):
             return {'_id': {'$in': await group_tag_gids(q)}}, projection, sorting
         regex = _build_regex(q)
@@ -1745,21 +1527,14 @@ async def _group_records_query(q):
                                     {'caption': regex}, {'actors': regex}]})
         if tag_ids:
             clauses.append({'_id': {'$in': tag_ids}})
-        # ⚠️ $text ko kabhi regex/_id ke saath ek hi $or me mix mat karo —
-        # MongoDB planner TEXT-under-OR me non-indexed branches reject karta
-        # hai (code 291: NoQueryExecutionPlans) aur pura group search fail ho
-        # jaata tha (Atlas par "group search failed"). Regex/tag aur text do
-        # alag strategies hain — jo pehle match de, wahi plan.
         if clauses:
             union = clauses[0] if len(clauses) == 1 else {'$or': clauses}
             try:
                 hit = await groups.find(union, {'_id': 1}).limit(1).to_list(length=1)
             except Exception:
-                hit = True      # probe unavailable — union hi primary strategy hai
+                hit = True
             if hit:
                 return union, projection, sorting
-        # Text-only fallback: regex/tags ke bina bache queries (chhote words,
-        # out-of-order multi-word) ke liye indexed $text strategy.
         strict = _strict_text_query(q)
         text_query = {'$text': {'$search': strict}} if strict else None
         if text_query:
@@ -1775,7 +1550,6 @@ async def _group_records_query(q):
 
 
 async def _group_records_page(q, offset, limit, plan=None):
-    """Search and page GroupQuality records directly, never the file search."""
     query, projection, sorting = plan if plan is not None else await _group_records_query(q)
     if query is None:
         return [], False
@@ -1785,7 +1559,6 @@ async def _group_records_page(q, offset, limit, plan=None):
 
 
 async def _saved_member_ids(ids, q='', plan=None):
-    """Find members represented by saved group results, including legacy files."""
     if not ids:
         return set()
     query, _, _ = plan if plan is not None else await _group_records_query(q)
@@ -1802,7 +1575,6 @@ async def _saved_member_ids(ids, q='', plan=None):
 
 
 async def _collection_results_page(q, col, offset, limit, mode, groups_only):
-    """GroupQuality first, then standalone files in collection order."""
     context = _cursor_context(q, col, 'records_group' if groups_only else 'records_all')
     value = str(offset or '0')
     if value.startswith((_GROUP_CURSOR_PREFIX, _GROUP_CURSOR_STORED_PREFIX)):
@@ -1831,7 +1603,6 @@ async def _collection_results_page(q, col, offset, limit, mode, groups_only):
             wanted = max(limit - len(cards), 1)
             records, more = await _group_records_page(q, state['gg'], wanted, await get_group_plan())
             if records:
-                # Batch collection reads for the whole page, not once per group.
                 rendered = await _group_cards(records, mode)
                 cards.extend(card for card in rendered if card.get('group') and
                              (col == 'all' or any(_row_in_collection(v, col) for v in card.get('variants', []))))
@@ -1859,7 +1630,6 @@ async def _collection_results_page(q, col, offset, limit, mode, groups_only):
                 state['fp'] += index
                 return cards, await _encode_group_cursor(state)
             row = _build_results_list([doc], mode)[0]
-            # A stale mark or legacy singleton is not a visible group.
             row.update(gid='', group_num='')
             cards.append(row)
         state['fp'] += len(docs)
@@ -1873,7 +1643,6 @@ async def api_search(req):
     role, tg_id = await get_user_role(req)
     if not role:
         return web.json_response({"error": "Unauthorized Access!"}, status=403, dumps=fast_json)
-    # A post-edit read may be routed to a different worker from the write.
     if role == "admin" and req.query.get("fresh") == "1":
         _invalidate_search_caches()
 
@@ -1881,10 +1650,7 @@ async def api_search(req):
     off = req.query.get("offset", "0")
     col = req.query.get("col", "all").lower()
     mode = req.query.get("mode", DEFAULT_MEDIA_MODE).lower()
-    # 🌟 User rule: group cards sirf catalog views (All/Master) me — server-side
-    # enforced, client ke group=1 par bharosa nahi. Primary/Cloud/Archive me
-    # hamesha single files (Show Group button se group khulta hai).
-    want_group = req.query.get("group", "") == "1" and col in ("all", "master")     # dashboard hi bhejta hai; baaki users raw list
+    want_group = req.query.get("group", "") == "1" and col in ("all", "master")
     gf = req.query.get("gf", "all").lower()
     gf = {"ungroup": "single", "single": "single", "group": "group",
           "quality": "quality", "series": "series"}.get(gf, "all") if want_group else "all"
@@ -1929,7 +1695,6 @@ async def api_search(req):
 
     lim = MAX_WEB_RESULTS
 
-    # 🆕 no query given — the newest uploaded files (Recently Added)
     if not q:
         recent_docs, recent_next_offset = await _fetch_page("", col, off, lim, want_group, gf)
         results_list = _build_results_list(recent_docs, mode)
@@ -2018,9 +1783,6 @@ def _thumb_rate_limited(req) -> bool:
     return False
 
 
-# ─────────────────────────────────────────────────────────
-# 📸 THUMBNAIL API
-# ─────────────────────────────────────────────────────────
 @search_routes.get("/api/thumb")
 async def get_telegram_thumb(req):
     fid = req.query.get("file_id")
@@ -2031,8 +1793,6 @@ async def get_telegram_thumb(req):
     if _thumb_rate_limited(req):
         return web.Response(status=429, headers={"Retry-After": "5", "Cache-Control": "no-store"})
     if await _wait_for_telegram(2.0) is None:
-        # The web port is intentionally up before Telegram login (Koyeb health),
-        # so thumbnail requests can arrive while the client is still connecting.
         return web.Response(status=503, headers={"Retry-After": "5", "Cache-Control": "no-store"})
 
     headers = {
@@ -2047,20 +1807,11 @@ async def get_telegram_thumb(req):
     return web.Response(body=res, content_type="image/jpeg", headers=headers)
 
 
-# ─────────────────────────────────────────────────────────
-# 🔀 IN-PLAYER SWITCHING — quality versions / series episodes below the video
-# A player can only switch inside the group that actually owns the opened file.
-# Saved membership (groups.members) is authoritative; the loose file.group_id
-# mark is only a hint, so a stale mark can never expose another group's files.
-# ─────────────────────────────────────────────────────────
 SWITCH_ITEM_LIMIT = 300
-# A long-running daily show can have hundreds of episodes. Keep the payload
-# bounded, but always keep the episode the viewer is currently watching.
 SWITCH_EPISODE_LIMIT = 100
 
 
 def _switch_item(fid, doc, label):
-    # The player renders these with textContent, so filenames stay plain text.
     size = get_size(doc.get("file_size")) if doc.get("file_size") else ""
     return {"file_id": fid, "name": str(doc.get("file_name") or "Untitled"),
             "label": str(label or ""), "duration": get_duration_str(duration_seconds(doc)), "size": size,
@@ -2068,18 +1819,12 @@ def _switch_item(fid, doc, label):
 
 
 def _switch_quality(doc):
-    """Return (sort_height, quality label) for a file inside its group."""
     label, height = _quality_label(doc_resolution_text(doc),
                                    "" if doc.get("quality_override") else str(doc.get("file_name") or ""))
     return height if height > 0 else 10 ** 9, str(doc.get("quality_override") or label)
 
 
 def _series_episodes(rows, member_docs, current_id):
-    """Nest quality versions under their episode, without touching stored groups.
-
-    A filename without an explicit episode marker becomes its own bucket, so
-    unknown files are never hidden or wrongly merged with another episode.
-    """
     buckets, order = {}, []
     for row in rows:
         member = row["file_id"]
@@ -2090,7 +1835,6 @@ def _series_episodes(rows, member_docs, current_id):
             buckets[key] = {"key": key, "label": "", "custom": "", "items": []}
             order.append(key)
         bucket = buckets[key]
-        # An admin's per-file label wins over the detected episode marker.
         if row.get("episode_custom_label") and not bucket["custom"]:
             bucket["custom"] = str(row["episode_custom_label"])
         if row.get("episode_label") and not bucket["label"]:
@@ -2120,9 +1864,6 @@ def _series_episodes(rows, member_docs, current_id):
 
 
 async def _switches_for(fid):
-    """Resolve one file's live group, ordered for a switcher. Bounded queries only."""
-    # The saved members list decides membership, never a loose file.group_id mark
-    # (or a title guess), so a stale mark cannot expose another group's files.
     candidates = []
     async for candidate in groups.find({"members": fid}):
         candidates.append(candidate)
@@ -2130,12 +1871,10 @@ async def _switches_for(fid):
             break
     if not candidates:
         return None
-    # If legacy data left a file in two records, prefer the explicit series.
     group = next((g for g in candidates if group_type(g) == "series"), candidates[0])
 
     members = list(dict.fromkeys(str(member) for member in (group.get("members") or []) if member))
     member_docs = {d["_id"]: d for d in await get_files_by_ids(members)}
-    # A saved record whose members were deleted (including this file) is not playable.
     live = [member for member in members if member in member_docs]
     if fid not in member_docs or len(live) < 2:
         return None
@@ -2173,7 +1912,6 @@ async def _switches_for(fid):
 
 @search_routes.get("/api/file/switches")
 async def api_file_switches(req):
-    """Return the opened file's playable siblings for the in-player switcher."""
     def respond(data, status=200):
         return web.json_response(data, status=status, dumps=fast_json, headers={"Cache-Control": "no-store"})
 
@@ -2193,7 +1931,6 @@ async def api_file_switches(req):
 
 @search_routes.post("/api/watch/switch")
 async def api_watch_switch(req):
-    """Switch quality or episode inside a signed /watch/{mid} page."""
     def respond(data, status=200):
         return web.json_response(data, status=status, dumps=fast_json, headers={"Cache-Control": "no-store"})
 
@@ -2238,19 +1975,11 @@ async def api_watch_switch(req):
         return respond({"error": str(exc) or "Could not switch version."}, status=503)
 
 
-# ─────────────────────────────────────────────────────────
-# 🎥 STREAM SETUP PIPELINE
-# ✅ DRY: both GET and POST versions had the same 4-step tunnel logic (send_cached_media
-# → delete-queue → play-count → build URL) written twice. Now only input parsing
-# and response format differ; the real work is done by one _tunnel_stream().
-# ─────────────────────────────────────────────────────────
 def stream_target_path(msg_id: int, mode: str) -> str:
-    """Inline playback uses the signed byte-range endpoint, not the watch page."""
     return f"/{'download' if mode in ('download', 'inline') else 'watch'}/{msg_id}"
 
 
 async def _wait_for_telegram(timeout: float = 6.0):
-    """Wait briefly for the bot client while Koyeb finishes Telegram auth."""
     client = getattr(temp, "BOT", None)
     if client is not None:
         return client
@@ -2264,7 +1993,6 @@ async def _wait_for_telegram(timeout: float = 6.0):
 
 
 async def _tunnel_stream(fid: str, mode: str) -> str:
-    """Resolve stored IDs to Telegram's current file reference, then sign a link."""
     if await _wait_for_telegram(6.0) is None:
         raise RuntimeError("Telegram client is still connecting. Please retry in a few seconds.")
     docs = await get_files_by_ids([fid])
@@ -2274,7 +2002,7 @@ async def _tunnel_stream(fid: str, mode: str) -> str:
     primed = prime_media_info(msg)
     if primed:
         TGCustomYield.warm_media_session(primed.file_id_obj)
-    tasks = [db.add_to_delete_queue(BIN_CHANNEL, msg.id, STREAM_TTL)]   # link expiry == file delete time
+    tasks = [db.add_to_delete_queue(BIN_CHANNEL, msg.id, STREAM_TTL)]
     if mode in ("watch", "inline"):
         tasks.append(db.track_video_play())
     await asyncio.gather(*tasks)
@@ -2321,9 +2049,6 @@ async def setup_stream_post(req):
         return web.json_response({"error": msg}, status=500, dumps=fast_json)
 
 
-# ─────────────────────────────────────────────────────────
-# ⚖️ ADMIN CONTROLS: EDIT, ADD CAPTION & TRANSFER PIPELINE
-# ─────────────────────────────────────────────────────────
 @search_routes.post("/api/delete")
 async def api_delete(req):
     role, tg_id = await get_user_role(req)
@@ -2332,17 +2057,12 @@ async def api_delete(req):
     try:
         data = await req.json()
         fid = data.get("file_id")
-        # 🌟 Delete scope (user rule): poochho kahan se delete karna hai —
-        # "all" (sab jagah), "master" (sirf catalog se hide), ya ek source
-        # collection (sirf us copy ko Recycle Bin me).
         scope = str(data.get("scope") or data.get("collection") or "primary").lower()
         cleanup_col = None
         if scope == "all":
-            # Har source copy Recycle Bin me + Master mirror drop (cascade).
             success = await delete_single_file(fid, "master", deleted_by=tg_id)
             cleanup_col = "master"
         elif scope == "master":
-            # Sirf Master catalog se gayab; Primary/Cloud/Archive mehfooz.
             success = await hide_from_master(fid, deleted_by=tg_id)
             if success:
                 try:
@@ -2379,7 +2099,6 @@ async def api_delete(req):
 
 @search_routes.get("/api/file_copies")
 async def api_file_copies(req):
-    """Delete dialog ko batata hai ki file kis-kis collection me maujood hai."""
     role, _ = await get_user_role(req)
     if role != "admin":
         return web.json_response({"error": "Core Admin Authorization Required!"}, status=403, dumps=fast_json)
@@ -2398,7 +2117,6 @@ async def api_file_copies(req):
 
 @search_routes.get("/api/file/editor")
 async def api_file_editor(req):
-    """Authoritative editor state, including legacy memberships without file marks."""
     role, _ = await get_user_role(req)
     if role != "admin":
         return web.json_response({"error": "Core Admin Authorization Required!"}, status=403, dumps=fast_json)
@@ -2431,7 +2149,7 @@ async def api_edit_name(req):
         data = await req.json()
         fid = data.get("file_id")
         col = data.get("collection", "primary").lower()
-        
+
         new_name = data.get("new_name", "").strip()
         add_caption = data.get("add_caption", "").strip()
         target_col = data.get("target_collection", col).lower()
@@ -2442,8 +2160,6 @@ async def api_edit_name(req):
         if not fid or col not in COLLECTIONS or target_col not in COLLECTIONS:
             return web.json_response({"error": "Missing structural inputs!"}, status=400, dumps=fast_json)
 
-        # 🌟 Master auto-managed mirror hai: usse move karna allowed nahi (rename
-        # on Master allowed hai — wo propagate hokar sari copies par jaata hai).
         if "master" in (col, target_col) and col != target_col:
             return web.json_response(
                 {"error": "All catalog is auto-managed — move between Primary, Cloud and Archive only."},
@@ -2457,7 +2173,6 @@ async def api_edit_name(req):
         if new_name:
             update_fields["file_name"] = new_name
 
-        # ✅ changed here: now the new tag fully replaces the old one
         update_fields["caption"] = add_caption
         if quality is not None and quality.strip():
             update_fields["quality_override"] = quality.strip()
@@ -2475,8 +2190,6 @@ async def api_edit_name(req):
                 update["$unset"] = {"quality_override": ""}
             await COLLECTIONS[col].update_one({"_id": fid}, update)
 
-        # 🌟 Edit ko file ki SARI copies par le jao (Master mirror + doosre
-        # sources) — warna Master-based search purana naam dikhata rehta.
         await propagate_file_edit(
             fid,
             name=new_name or None,
@@ -2486,7 +2199,6 @@ async def api_edit_name(req):
         )
 
         if new_name:
-            # Keep group-first search in sync with an edited member filename.
             await groups.update_many({"files.id": fid}, {
                 "$set": {"files.$.name": new_name, "scanned_at": 0, "updated_at": int(time.time())},
                 "$addToSet": {"auto_keys": {"$each": sorted(_file_auto_keys(new_name))}}})
@@ -2501,21 +2213,10 @@ async def api_edit_name(req):
         logger.error(f"Edit/Transfer Error: {e}")
         return web.json_response({"error": str(e)}, status=500, dumps=fast_json)
     finally:
-        # An update can partially complete before a later group operation fails.
         _invalidate_search_caches()
 
 
-# ─────────────────────────────────────────────────────────
-# 🗂️ ADMIN: saved quality / series groups (legacy QualityGroups collection)
-#   group_type defaults to quality for old documents. Series can additionally store
-#   episode_order and episode_labels [{id, label}], without changing the files.
-#   auto_keys allow later same-name files to join, unless explicitly excluded.
-# ─────────────────────────────────────────────────────────
 async def _next_group_num():
-    """Naya group = sabse chhota KHALI number (user rule): #1 #2 #3 me se #2 delete
-    hua to naya group #2 par bane, #4 par nahi. Delete flow members ka group_id
-    saaf karta hai, isliye reuse safe hai. Lock ke andar chalta hai
-    (_serialize_group_writes / _AUTO_GROUP_LOCK) — race nahi."""
     try:
         used = set()
         async for g in groups.find({}, {"num": 1, "_id": 1}):
@@ -2528,7 +2229,6 @@ async def _next_group_num():
         n = 1
         while n in used and n < 1000000:
             n += 1
-        # Legacy counter ko bhi aage rakho (fallback path ke liye).
         try:
             await group_seq.update_one({"_id": "seq"}, {"$max": {"n": n}}, upsert=True)
         except Exception:
@@ -2542,12 +2242,6 @@ async def _next_group_num():
 
 
 async def _group_cleanup(pull_ids=None, strict=False, dissolve_ids=()):
-    """Remove deleted members and dissolve affected groups with fewer than two files.
-
-    Untouched legacy singleton documents are retained for admin recovery; search
-    renders their surviving file without a group card. Compare the member list
-    at deletion so a concurrent addition cannot be discarded.
-    """
     try:
         affected = set(dissolve_ids)
         if pull_ids:
@@ -2579,13 +2273,10 @@ async def _group_cleanup(pull_ids=None, strict=False, dissolve_ids=()):
 
 
 async def _cleanup_deleted_copy(fid, deleted_col):
-    """Keep group membership while the same Telegram file exists elsewhere."""
     async with _AUTO_GROUP_LOCK:
         thumb_cache.pop(f"{deleted_col}:{fid}", None)
         remaining, source = None, ""
         for name, col in FILE_COLLECTIONS.items():
-            # Master mirror ko "kahin aur zinda" nahi maante — liveness ka jawab
-            # sirf source copies (Primary/Cloud/Archive) dete hain.
             if name == "master":
                 continue
             remaining = await col.find_one({"_id": fid}, {"file_name": 1})
@@ -2598,7 +2289,6 @@ async def _cleanup_deleted_copy(fid, deleted_col):
         now = int(time.time())
         await groups.update_many({"files.id": fid}, {"$set": {
             "files.$.name": str(remaining.get("file_name") or ""), "updated_at": now}})
-        # If the chosen cover copy was deleted, point it at the surviving copy.
         await groups.update_many({"thumb_fid": fid, "thumb_col": deleted_col},
                                  {"$set": {"thumb_col": source, "updated_at": now}})
         await _group_cleanup(strict=True)
@@ -2618,7 +2308,6 @@ async def _admin_json(req):
 
 
 def _episode_updates(data, members):
-    """Validate optional series order and custom labels against actual members."""
     allowed = set(members)
     updates = {}
     if "episode_order" in data:
@@ -2627,7 +2316,6 @@ def _episode_updates(data, members):
             raise ValueError("Episode order must contain group members only.")
         if len(order) != len(set(order)):
             raise ValueError("Episode order contains duplicates.")
-        # A newly joined episode can be absent from a stale editor; don't lose it.
         ordered_ids = set(order)
         updates["episode_order"] = order + [i for i in members if i not in ordered_ids]
     if "episode_labels" in data:
@@ -2654,7 +2342,6 @@ _SCAN_TASK = None
 
 
 def start_group_scan():
-    """Reserve and launch one in-process scan, shared by startup and admin UI."""
     global _SCAN_TASK
     if SCAN_STATE.get("running"):
         return None
@@ -2672,7 +2359,6 @@ def start_group_scan():
         global _SCAN_TASK
         if _SCAN_TASK is done:
             _SCAN_TASK = None
-            # Cancellation can happen before the coroutine starts its own finally.
             if SCAN_STATE.get("running"):
                 SCAN_STATE.update(running=False, phase="cancelled", error="Scan stopped", finished=time.time())
 
@@ -2681,7 +2367,6 @@ def start_group_scan():
 
 
 async def stop_group_scan():
-    """Stop a scan before database and event loop shutdown; next scan can repair partial marks."""
     task = _SCAN_TASK
     if task and not task.done():
         task.cancel()
@@ -2691,13 +2376,7 @@ async def stop_group_scan():
             pass
 
 
-
 async def _scan_all_groups():
-    """Scan all collections using the same safe rules as search.
-
-    New automatic groups need at least two distinct file IDs; joins are checked
-    against live metadata. Legacy singleton metadata remains available for repair.
-    """
     st = SCAN_STATE
     st.update(running=True, phase="groups load ho rahe hain", scanned=0, total=0, created=0,
               added=0, skipped_big=0, skipped_keys=[], fixed_marks=0, existing_groups=0,
@@ -2706,10 +2385,6 @@ async def _scan_all_groups():
         existing = [group async for group in groups.find({})]
         st["existing_groups"] = len(existing)
         owner = {fid: str(group["_id"]) for group in existing for fid in (group.get("members") or [])}
-        # 🌟 Groups sirf MASTER ke files se bante hain. Master = Primary/Cloud/
-        # Archive ka deduped union, isliye ek hi file ek hi baar dikhti hai —
-        # scan 2/3 kam padhta hai aur duplicate copies se dobara group nahi banta.
-        # (Master na ho — tests/legacy — to purana fallback: teeno sources.)
         master_scan = "master" in FILE_COLLECTIONS
         scan_cols = {"master": FILE_COLLECTIONS["master"]} if master_scan else FILE_COLLECTIONS
         for col in scan_cols.values():
@@ -2734,9 +2409,6 @@ async def _scan_all_groups():
                 if seconds:
                     runtimes[fid].add(seconds)
                 if master_scan:
-                    # Marks SARI copies par lagne chahiye (sources + mirror) —
-                    # scan sirf Master dekh raha hai, par source copies par bhi
-                    # group_id mark chahiye taaki per-collection filters sahi rahen.
                     if fid not in locations:
                         locations[fid] = list(FILE_COLLECTIONS)
                 else:
@@ -2757,9 +2429,6 @@ async def _scan_all_groups():
             row["duration"] = row["duration_seconds"]
 
         st["phase"] = "groups tay ho rahe hain"
-        # Add normalized aliases to existing nonempty keys, without deleting or
-        # replacing the administrator's data. This also upgrades legacy series
-        # keys that contained an individual episode marker.
         key_groups = defaultdict(list)
         upgrades = []
         for group in existing:
@@ -2780,8 +2449,6 @@ async def _scan_all_groups():
                                             {"$addToSet": {"auto_keys": {"$each": keys}}})
                     await asyncio.sleep(0)
 
-        # A single compatible file may join an existing group; new groups
-        # require at least two distinct compatible files.
         joins = []
         for fid, row in canonical.items():
             if fid in owner or fid in excluded_ids:
@@ -2835,8 +2502,6 @@ async def _scan_all_groups():
                     st["skipped_keys"].append(f"{key} ({len(rows)} files)")
 
         st["phase"] = "groups DB me save ho rahe hain"
-        # Recheck the snapshot under the same lock as edits and search writes.
-        # Keep whole buckets together, but bound each live metadata lookup.
         batch, batch_size = [], 0
 
         async def save_batch(cards):
@@ -2904,7 +2569,6 @@ async def _scan_all_groups():
         st["error"] = str(exc)
         st["phase"] = "error"
     finally:
-        # Partial writes are possible even on failure or shutdown.
         _invalidate_search_caches()
         st["running"] = False
         st["finished"] = time.time()
@@ -2943,7 +2607,6 @@ async def api_group_list(req):
     if not q:
         flt = {}
     elif q.isdigit():
-        # An exact number must never be hidden by 25 newer name matches.
         flt = {"_id": {"$ne": q}, "name": {"$regex": re.escape(q), "$options": "i"}}
     else:
         flt = {"name": {"$regex": re.escape(q), "$options": "i"}}
@@ -2959,7 +2622,6 @@ async def api_group_list(req):
 
 
 def _group_preview_signature(group):
-    """Fingerprint the target details an admin is asked to review before moving files."""
     def pairs(key, value_key):
         return [[str(item.get("id") or ""), str(item.get(value_key) or "")]
                 for item in (group.get(key) or []) if isinstance(item, dict)]
@@ -2986,7 +2648,6 @@ def _target_changed_response():
 
 
 def _check_group_preview(data, group):
-    """Reject a stale reviewed target; older API clients may omit the fingerprint."""
     if "expected_target" not in data:
         return None
     expected = data["expected_target"]
@@ -2999,7 +2660,6 @@ def _check_group_preview(data, group):
 
 
 def _preview_write_filter(group, require_preview):
-    """Atomically reject target changes between validation and the membership write."""
     flt = {"_id": group["_id"]}
     if require_preview:
         for key in ("num", "name", "group_type", "members", "files", "episode_order", "episode_labels",
@@ -3010,7 +2670,6 @@ def _preview_write_filter(group, require_preview):
 
 @search_routes.get("/api/group/preview")
 async def api_group_preview(req):
-    """Look up exactly one group for an admin, without using the search caches."""
     def respond(data, status=200):
         return web.json_response(data, status=status, dumps=fast_json, headers={"Cache-Control": "no-store"})
 
@@ -3029,7 +2688,6 @@ async def api_group_preview(req):
 
         members = list(g.get("members") or [])
         member_set = set(members)
-        # A small sample keeps lookups bounded even for a very large series.
         ordered = ([fid for fid in (g.get("episode_order") or []) if fid in member_set]
                    if group_type(g) == "series" else [])
         ordered = list(dict.fromkeys(ordered + members))
@@ -3083,8 +2741,6 @@ async def api_group_preview(req):
 
 
 def _clean_group_tags(data):
-    """(actors, caption) sanitise. None = us key me kuch bheja hi nahi.
-    ValueError = galat shape."""
     a = c = None
     if "actors" in data:
         raw_list = data.get("actors")
@@ -3099,7 +2755,6 @@ def _clean_group_tags(data):
 @search_routes.post("/api/group/save")
 @_serialize_group_writes
 async def api_group_save(req):
-    """Create a group or add members to an existing one, preserving its type."""
     data, err = await _admin_json(req)
     if err:
         return err
@@ -3116,8 +2771,6 @@ async def api_group_save(req):
         if not file_ids:
             return web.json_response({"error": "Koi file select nahi hai!"}, status=400, dumps=fast_json)
 
-        # Validate everything before changing any existing membership. Previously a
-        # missing target ID or blank name removed files from their old groups first.
         target = await groups.find_one({"_id": gid}) if gid else None
         if gid and not target:
             return web.json_response({"error": "Group nahi mila!"}, status=404, dumps=fast_json)
@@ -3171,7 +2824,6 @@ async def api_group_save(req):
                 "thumb_fid": "", "thumb_col": "", "thumb_url": "", "scanned_at": 0,
                 "created_at": now, "updated_at": now})
 
-        # Move files out of other groups, but never pull/reorder the target's own members.
         other = {"_id": {"$ne": gid}, "members": {"$in": file_ids}}
         affected = [str(group["_id"]) async for group in groups.find(other, {"_id": 1})]
         await groups.update_many(other, {
@@ -3192,9 +2844,6 @@ async def api_group_save(req):
 @search_routes.post("/api/group/update")
 @_serialize_group_writes
 async def api_group_update(req):
-    """Group ka naam / thumbnail badlo.
-    thumb_file_id: member ka thumbnail (khali '' = AUTO).  clear_custom=true: upload kiya
-    custom thumbnail hata do."""
     data, err = await _admin_json(req)
     if err:
         return err
@@ -3223,7 +2872,6 @@ async def api_group_update(req):
                 return web.json_response({"error": "Group ka naam khali nahi ho sakta!"}, status=400, dumps=fast_json)
             upd["name"] = nm
         if "actors" in data or "caption" in data:
-            # 🌟 Group tags: Actor-list chips + free caption/tags (search me dono).
             try:
                 clean_actors, clean_caption = _clean_group_tags(data)
             except ValueError as exc:
@@ -3254,7 +2902,6 @@ async def api_group_update(req):
 
 @search_routes.get("/api/actor_suggest")
 async def api_actor_suggest(req):
-    """Group editor ke Actor chips typeahead: Actors list me naam/tags se search."""
     q = str(req.rel_url.query.get("q") or "").strip()
     if not q:
         return web.json_response({"items": []}, dumps=fast_json)
@@ -3293,8 +2940,6 @@ async def api_group_remove_file(req):
                "$set": {"updated_at": int(time.time())}}
         if g.get("thumb_fid") == fid:
             upd["$set"].update({"thumb_fid": "", "thumb_col": ""})
-        # Mark the exclusion first. If a collection write fails, keep the saved
-        # membership so a retry can finish without silently losing the decision.
         await _mark_files([fid], "", expected_gid=gid, suppress_auto=True, strict=True)
         await groups.update_one({"_id": gid, "members": fid}, upd)
         await _group_cleanup(dissolve_ids=[gid], strict=True)
@@ -3306,7 +2951,6 @@ async def api_group_remove_file(req):
 
 @search_routes.post("/api/group/delete")
 async def api_group_delete(req):
-    """Delete the group, not its files; keep them out of automatic regrouping."""
     data, err = await _admin_json(req)
     if err:
         return err
@@ -3316,7 +2960,6 @@ async def api_group_delete(req):
             old = await groups.find_one({"_id": gid}, {"members": 1})
             if not old:
                 return web.json_response({"error": "Group nahi mila!"}, status=404, dumps=fast_json)
-            # Prevent an in-flight search from recreating the group while it is removed.
             await _mark_files(old.get("members", []), "", expected_gid=gid, suppress_auto=True, strict=True)
             await groups.delete_one({"_id": gid})
         thumb_cache.pop(f"g:{gid}", None)
@@ -3329,7 +2972,6 @@ async def api_group_delete(req):
 @search_routes.post("/api/group/merge")
 @_serialize_group_writes
 async def api_group_merge(req):
-    """Source group ki saari files (aur auto-keys) target group (number) me daalo; source hat jaata hai."""
     data, err = await _admin_json(req)
     if err:
         return err
@@ -3388,7 +3030,6 @@ async def api_group_merge(req):
 
 @search_routes.post("/api/group/upload_thumb")
 async def api_group_upload_thumb(req):
-    """Group ka apna custom thumbnail (file ke thumbnail upload jaisa). multipart: group_id, image"""
     role, _ = await get_user_role(req)
     if role != "admin":
         return web.json_response({"error": "Core Admin Authorization Required!"}, status=403, dumps=fast_json)
@@ -3465,9 +3106,6 @@ async def _get_or_fetch_group_thumb(gid, cache_key):
             return img
 
 
-# ─────────────────────────────────────────────────────────
-# 📥 NATIVE THUMBNAIL UPLOAD & CACHE BUSTER API
-# ─────────────────────────────────────────────────────────
 @search_routes.post("/api/upload_thumb")
 async def api_upload_thumb(req):
     role, _ = await get_user_role(req)
@@ -3520,8 +3158,6 @@ async def api_upload_thumb(req):
         if not result.matched_count:
             return web.json_response({"error": "File not found in database."}, status=404, dumps=fast_json)
 
-        # 🌟 Ek file ka poster — jahan bhi copy ho, sab jagah SAME. Uploaded
-        # thumb file ki SARI copies (Primary/Cloud/Archive/Master) par apply.
         await propagate_file_fields(
             file_id_field,
             set_fields={"thumb_url": db_save_value, "thumb_revision": revision,
@@ -3529,11 +3165,7 @@ async def api_upload_thumb(req):
             skip_collections=[collection_field],
         )
 
-        # Group covers that point at this member have their own versioned URL.
-        # Invalidate cached search data even if updating the group metadata fails.
         try:
-            # Cover revision har us group ko bump karo jo ye file dikha raha ho
-            # — thumb_col koi bhi collection ho.
             await groups.update_many({"thumb_fid": file_id_field},
                                      {"$set": {"thumb_revision": revision}})
         except Exception as exc:
@@ -3557,29 +3189,22 @@ async def api_db_stats(req):
     role, _ = await get_user_role(req)
     if role != "admin":
         return web.json_response({"error": "Admin Authorization Required!"}, status=403, dumps=fast_json)
-    
+
     try:
         stats = await filter_db.command("dbstats")
         used_bytes = stats.get("storageSize", 0) + stats.get("indexSize", 0)
         limit_bytes = 512 * 1024 * 1024
         percent = (used_bytes / limit_bytes) * 100
-        
+
         return web.json_response({
             "used": get_size(used_bytes),
             "total": "512.0 MB",
-            "percent": min(round(percent, 2), 100) 
+            "percent": min(round(percent, 2), 100)
         }, dumps=fast_json)
     except Exception as e:
         return web.json_response({"error": str(e)}, status=500, dumps=fast_json)
 
 
-# ─────────────────────────────────────────────
-# 🧹 ADMIN: RAM CACHE FLUSH (for the \"Flush RAM Cache\" button in stats.py)
-# ✅ FIX: before, this button only showed \"✅ Cleared!\" in the UI via setTimeout,
-# but no cache was actually cleared. Now it reuses the existing LRU caches
-# (thumb_cache, PREFETCH_CACHE, TRENDING_CACHE — which api_edit_name/api_upload_thumb
-# also clear) instead of building a new cache system.
-# ─────────────────────────────────────────────
 @search_routes.post("/api/flush_cache")
 async def api_flush_cache(req):
     role, _ = await get_user_role(req)
@@ -3596,13 +3221,10 @@ async def api_flush_cache(req):
 
 @search_routes.get("/miniapp")
 async def miniapp_page(req):
-    # ❌ DEAD CODE REMOVED: before, when \"web/\" was not found there was also a \"Web/\" (capital W) fallback
-    # check, but no such directory exists in the repo — that branch could never run.
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     html_path = os.path.join(base_dir, "web", "miniapp.html")
     if not os.path.exists(html_path):
         return web.Response(text="miniapp.html page template not found.", status=404)
-    # 🎛️ Centralized default view mode inject (DEFAULT_MEDIA_MODE — web_assets.py)
     with open(html_path, "r", encoding="utf-8") as f:
         html_src = f.read()
     html_src = (html_src.replace("__DEFAULT_MEDIA_MODE__", DEFAULT_MEDIA_MODE).replace("__MEDIA_CARD_JS__", MEDIA_CARD_JS)

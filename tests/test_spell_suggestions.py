@@ -1,4 +1,3 @@
-"""Bot spelling suggestions must be relevant, local, and searchable."""
 import asyncio
 import os
 import unittest
@@ -26,9 +25,6 @@ class DatabaseSuggestionTests(unittest.IsolatedAsyncioTestCase):
         self.patches = [patch.object(db, name, col) for name, col in zip(('primary', 'cloud', 'archive'), self.cols)]
         self.patches.append(patch.object(db, 'COLLECTIONS', dict(zip(('primary', 'cloud', 'archive'), self.cols))))
         self.patches.append(patch.object(db, 'FILE_COLLECTIONS', dict(zip(('primary', 'cloud', 'archive'), self.cols))))
-        # mongomock doesn't implement Mongo $text. Exercise the actual bot
-        # search/pagination path with its regex filter while candidate lookup
-        # independently tests its timeout-bounded regex fallback.
         self.patches.append(patch.object(db, 'build_query_filter', lambda raw, regex, lang=None: ({'file_name': regex}, False) if regex else (None, False)))
         for p in self.patches: p.start()
 
@@ -223,8 +219,6 @@ class SuggestionLoadTests(unittest.IsolatedAsyncioTestCase):
 
 class SearchEntryPointTests(unittest.IsolatedAsyncioTestCase):
     async def test_pm_and_group_use_shared_mode_collection_flow(self):
-        # PM + group search always share the CURRENT search mode (default:
-        # master — the deduped union; /mode switches it bot-wide).
         client = object()
         saved_mode = bot_filter.temp.SEARCH_MODE
         try:

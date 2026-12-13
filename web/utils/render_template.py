@@ -7,9 +7,6 @@ from web.player_assets import PLAYER_CSS, PLAYER_JS, build_player_card_html
 
 logger = logging.getLogger(__name__)
 
-# ─────────────────────────────────────────────
-# 🎬 FAST FINDER OPTIMIZED STREAM TEMPLATE
-# ─────────────────────────────────────────────
 watch_tmplt = """<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -76,12 +73,9 @@ inlinePlayerInitWatch(__WATCH_CONFIG__);
 </body></html>"""
 
 
-# ─────────────────────────────────────────────
-# 🎬 MEDIA WATCH FUNCTION
-# ─────────────────────────────────────────────
 async def media_watch(message_id, query=""):
     try:
-        info = await get_media_info(message_id)      # cache — Telegram call har baar nahi
+        info = await get_media_info(message_id)
 
         if not info:
             return "<h2 style='color:#fff;text-align:center;padding:50px;'>❌ File Not Found</h2>"
@@ -90,8 +84,8 @@ async def media_watch(message_id, query=""):
 
         src = urllib.parse.urljoin(URL, f'download/{message_id}')
         if query:
-            src += f'?{query}'      # signed token download request me bhi jaata hai
-        mime = info.mime_type or 'video/mp4'   # None => crash fix
+            src += f'?{query}'
+        mime = info.mime_type or 'video/mp4'
 
         if mime.split('/')[0].strip() == 'video':
             qs = urllib.parse.parse_qs(query or "")
@@ -123,7 +117,7 @@ async def media_watch(message_id, query=""):
                 except Exception:
                     logger.debug("watch switches lookup skipped", exc_info=True)
 
-            fn = html.escape(raw_name)   # None => crash fix
+            fn = html.escape(raw_name)
             card_html = build_player_card_html(mode="watch", title=fn, src=html.escape(src, quote=True), mime_type=html.escape(mime, quote=True))
             config_json = json.dumps(watch_config).replace("<", "\\u003c")
             return (watch_tmplt.format(heading=f"Watch {fn}")
@@ -133,7 +127,7 @@ async def media_watch(message_id, query=""):
                     .replace("__PLAYER_CARD__", card_html)
                     .replace("__PLAYER_JS__", PLAYER_JS)
                     .replace("__WATCH_CONFIG__", config_json))
-        
+
         return f'<body style="background:#000;color:#fff;display:flex;align-items:center;justify-content:center;height:100vh;font-family:\'DM Sans\',sans-serif;"><div style="text-align:center;background:#141414;padding:40px;border-radius:12px;border:1px solid rgba(255,255,255,.08);"><h2>⚠️ Unsupported File</h2><br><a href="{src}" style="background:#e50914;color:#fff;padding:12px 24px;border-radius:6px;text-decoration:none;font-weight:bold;">Download Direct</a></div></body>'
 
     except Exception as e:

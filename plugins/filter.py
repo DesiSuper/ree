@@ -4,7 +4,7 @@ import re
 import math
 import logging
 import gc
-from lru import LRU  # ✅ LRU-Dict imported for Auto-Pilot RAM Management
+from lru import LRU
 from pyrogram import Client, ContinuePropagation, filters, enums
 from pyrogram.types import LinkPreviewOptions
 from keyboards import ui_button, ui_keyboard
@@ -13,27 +13,19 @@ from info import ADMINS, MAX_BOT_RESULTS, SPELL_CHECK, REACTIONS
 from utils import get_size, is_check_admin, temp, get_settings, save_group_settings, react_to_message
 from database.ia_filterdb import get_search_results, get_db_spell_suggestions
 from database.users_chats_db import db
-from Script import script  
+from Script import script
 
 logger = logging.getLogger(__name__)
 
-# ✅ Auto-Pilot RAM: only the latest 300 searches stay in memory; older ones delete themselves!
-BUTTONS = LRU(300) 
+BUTTONS = LRU(300)
 SRC_TO_SHORT = {"master": "mst", "primary": "pri", "cloud": "cld", "archive": "arc", "all": "all"}
 SHORT_TO_SRC = {"mst": "master", "pri": "primary", "cld": "cloud", "arc": "archive", "all": "all"}
 
-# ✅ FIX: instead of embedding spell-suggestions directly in callback_data, they are
-# stored per message-id here, and callback_data only carries a small index. This
-# removes the risk of buttons failing on long suggestion names due to Telegram's
-# 64-byte callback_data limit.
 SPELL_SUGGESTIONS = LRU(300)
 
-# ⚡ Smart dictionary that tracks active timers so they can be reset
 ACTIVE_DELETE_TASKS = {}
 
-# ⚡ AGGRESSIVE RAM PROTECTION (Koyeb Free Tier Safe Guard)
 def check_cache_limit():
-    """Since BUTTONS is now auto-controlled by the LRU, we only flush temp.FILES"""
     if len(temp.FILES) > 300:
         temp.FILES.clear()
         gc.collect()
@@ -41,20 +33,14 @@ def check_cache_limit():
 
 async def is_valid_search(message):
     if not message.text or message.text.startswith("/"): return False
-    # forward_date deprecated hai — Kurigram ab forward_origin deta hai.
     if getattr(message, "forward_origin", None) or message.photo or message.video or message.document: return False
     if message.entities and any(e.type in [enums.MessageEntityType.URL, enums.MessageEntityType.TEXT_LINK] for e in message.entities): return False
     if not any(c.isalnum() for c in message.text): return False
     return True
 
-# ─────────────────────────────────────────────
-# ⏰ SMART AUTO-DELETE WITH RESET ENGINE
-# ─────────────────────────────────────────────
 async def start_auto_delete_timer(client, chat_id, message_id, delay=300):
-    """Task that deletes a message after 5 minutes; can be reset on activity"""
     task_key = f"{chat_id}_{message_id}"
-    
-    # if this message's timer is already running, Outer Time Cancel (Reset) it
+
     if task_key in ACTIVE_DELETE_TASKS:
         try:
             ACTIVE_DELETE_TASKS[task_key].cancel()
@@ -66,83 +52,69 @@ async def start_auto_delete_timer(client, chat_id, message_id, delay=300):
             await asyncio.sleep(delay)
             await client.delete_messages(chat_id, message_id)
         except asyncio.CancelledError:
-            pass # on timer reset it exits without deleting
+            pass
         except Exception as e:
             logger.error(f"Auto-delete runtime error: {e}")
         finally:
-            # A cancelled timer can finish after its replacement was registered.
-            # Never remove the replacement, but do clean up failures and cancels.
             if ACTIVE_DELETE_TASKS.get(task_key) is asyncio.current_task():
                 ACTIVE_DELETE_TASKS.pop(task_key, None)
 
-    # set a fresh 5-minute timer task
     task = asyncio.create_task(_delete_task())
     ACTIVE_DELETE_TASKS[task_key] = task
 
-# ─────────────────────────────────────────────
-# 🧠 SPELL SUGGESTIONS: only searchable files in our own catalogue
-# ─────────────────────────────────────────────
 async def get_spell_suggestions(query, limit=5, collection_type="all"):
     return await get_db_spell_suggestions(query, limit=limit, collection_type=collection_type)
 
-# ─────────────────────────────────────────────
-# 🎨 UI HELPER FUNCTION (Minimalist Layout Lock)
-# ─────────────────────────────────────────────
 def get_filter_ui(search, files, total, act_src, offset, chat_id, req_id, key, next_off, simple_mode=True, delay=300):
     list_items = [
         f"📁 <a href='https://t.me/{temp.U_NAME}?start=file_{chat_id}_{f['_id']}'>[{get_size(f['file_size'])}] {html.escape(str(f['file_name']), quote=False)}</a>"
         for f in files
     ]
     files_text = "\n\n".join(list_items)
-    
+
     total_pages = math.ceil(total / MAX_BOT_RESULTS)
     curr_page = (int(offset) // MAX_BOT_RESULTS) + 1
-    
+
     delay_min = max(1, round(delay / 60))
-    
+
     header_bq = (f"<blockquote>🎬 <b>Total:</b> {total}\n📚 <b>Source:</b> {act_src.upper()}\n"
                  f"📄 <b>Page:</b> {curr_page}/{total_pages}</blockquote>")
     footer_bq = f"<blockquote>⚠️ This message will delete in {delay_min}m.</blockquote>"
-    
+
     cap = f"{header_bq}\n\n{files_text}\n\n{footer_bq}"
 
     btn = []
-    
+
     act_src_lower = act_src.lower()
     act_src_short = SRC_TO_SHORT.get(act_src_lower, "all")
 
     nav = []
     prev_off = int(offset) - MAX_BOT_RESULTS
-    if prev_off >= 0: 
+    if prev_off >= 0:
         nav.append(ui_button("◀️ Prev", callback_data=f"nav_{req_id}_{key}_{prev_off}_{act_src_short}"))
-        
-    if next_off: 
+
+    if next_off:
         nav.append(ui_button("Next ▶️", callback_data=f"nav_{req_id}_{key}_{next_off}_{act_src_short}"))
-    
-    if nav: 
+
+    if nav:
         btn.append(nav)
 
     if not simple_mode:
         col_btn = []
         for c in ["master", "primary", "cloud", "archive"]:
-            # ✅ if the source is 'all' tick everything, else tick only the matching one
             tick = "✅" if (act_src_lower == "all" or c == act_src_lower) else "📂"
             col_btn.append(ui_button(f"{tick} {c.title()}", callback_data=f"coll_{req_id}_{key}_{SRC_TO_SHORT[c]}"))
-        # 4 tabs fit best as 2 rows — one row of 4 squeezes the labels.
         btn.append(col_btn[:2])
         btn.append(col_btn[2:])
         btn.append([ui_button("❌ Close Result", callback_data=f"close_{req_id}")])
-    
+
     return cap, ui_keyboard(btn) if btn else None
 
-# ─────────────────────────────────────────────
-# ⚙️ INLINE GROUP SETTINGS UI CENTER
-# ─────────────────────────────────────────────
 def get_settings_markup(settings):
     s_del = "✅ ON" if settings.get("auto_delete", True) else "❌ OFF"
     s_spl = "✅ ON" if settings.get("spell_check", True) else "❌ OFF"
     s_btn = "🔲 SIMPLE" if settings.get("simple_mode", True) else "🔳 FULL"
-    
+
     buttons = [
         [ui_button(f"⏳ Auto Delete: {s_del}", callback_data="set_toggle_auto_delete")],
         [ui_button(f"🧠 Spell Check: {s_spl}", callback_data="set_toggle_spell_check")],
@@ -169,7 +141,7 @@ async def toggle_settings_callback(client, query):
 
         key = query.data.replace("set_toggle_", "")
         settings = await get_settings(query.message.chat.id)
-        
+
         settings[key] = not settings.get(key, True)
         await save_group_settings(query.message.chat.id, key, settings[key])
         await query.message.edit_reply_markup(reply_markup=get_settings_markup(settings))
@@ -182,9 +154,6 @@ async def close_admin_panel(client, query):
     try: await query.message.delete()
     except: pass
 
-# ─────────────────────────────────────────────
-# 🔍 COMMAND CONTROLS (Group + PM Sync Done ✅)
-# ─────────────────────────────────────────────
 @Client.on_message(filters.command("button_style") & (filters.group | filters.private))
 async def button_style_toggle(client, message):
     if message.chat.type in [enums.ChatType.GROUP, enums.ChatType.SUPERGROUP]:
@@ -193,7 +162,7 @@ async def button_style_toggle(client, message):
     settings = await get_settings(message.chat.id)
     new_mode_val = not settings.get("simple_mode", True)
     await save_group_settings(message.chat.id, "simple_mode", new_mode_val)
-    
+
     new_mode_str = "SIMPLE (Only Next/Prev)" if new_mode_val else "FULL (With Source Buttons)"
     await message.reply(f"✅ <b>Button style changed to:</b> **{new_mode_str}**")
 
@@ -205,19 +174,14 @@ async def search_toggle(client, message):
     await save_group_settings(message.chat.id, "search_enabled", state)
     await message.reply(f"✅ Search is now **{'ENABLED' if state else 'DISABLED'}**")
 
-# ─────────────────────────────────────────────
-# 🔒 STRICT PREMIUM GATE PASSENGERS
-# ─────────────────────────────────────────────
 @Client.on_message(filters.private & filters.text & filters.incoming)
 async def pm_search(client, message):
     if not await is_valid_search(message):
         raise ContinuePropagation
     uid = message.from_user.id
-    
-    
+
+
     settings = await get_settings(message.chat.id)
-    # 🔍 Default search mode = Master (deduped union, fastest). Admin /mode se
-    # koi bhi collection chun sakta hai — jo mode abhi set hai, wahi yahan lagega.
     await auto_filter(client, message, collection_type=temp.SEARCH_MODE, settings=settings)
 
 @Client.on_message(filters.group & filters.text & filters.incoming)
@@ -228,10 +192,10 @@ async def group_search(client, message):
 
     settings = await get_settings(chat_id)
     if not settings.get("search_enabled", True): return
-    
+
 
     text_lower = message.text.lower()
-    
+
     if "http" in text_lower or "t.me/" in text_lower:
         if re.search(r"(?:http|www\.|t\.me/)", text_lower):
             if not await is_check_admin(client, chat_id, user_id):
@@ -243,20 +207,14 @@ async def group_search(client, message):
                 except: pass
                 return
 
-    # 🔍 Group search bhi current mode se (default: Master — duplicate copies
-    # bina, ek hi lookup).
     await auto_filter(client, message, collection_type=temp.SEARCH_MODE, settings=settings)
 
-# ─────────────────────────────────────────────
-# 🚀 AUTO FILTER CORE (Locked to 12 Buttons)
-# ─────────────────────────────────────────────
 async def auto_filter(client, msg, collection_type="all", settings=None):
-    check_cache_limit() 
+    check_cache_limit()
     search = msg.text.strip()
     if REACTIONS and getattr(msg, "react", None):
-        # Fire-and-forget: an acknowledgement must never delay search results.
         asyncio.create_task(react_to_message(msg, REACTIONS))
-    
+
     counts_out = {}
     files, next_offset, total, act_src = await get_search_results(search, MAX_BOT_RESULTS, 0, collection_type=collection_type, counts_out=counts_out)
 
@@ -265,10 +223,6 @@ async def auto_filter(client, msg, collection_type="all", settings=None):
     auto_delete = settings.get("auto_delete", True)
 
     if not files:
-        # ✅ FIX: only the global SPELL_CHECK env flag used to be checked; the group's own
-        # "Spell Check ON/OFF" toggle (saved in settings but never read) was completely
-        # ignored. The global flag is now a master kill-switch, and inside it the
-        # per-group setting actually matters.
         if SPELL_CHECK and settings.get("spell_check", True):
             suggestions = await get_spell_suggestions(search, limit=5, collection_type=collection_type)
             if suggestions:
@@ -276,24 +230,12 @@ async def auto_filter(client, msg, collection_type="all", settings=None):
                     m = await msg.reply("🤔 Checking spelling...")
                 except:
                     return
-                # ✅ FIX: instead of the raw suggestion text, only an index goes into
-                # callback_data — the real name is kept in SPELL_SUGGESTIONS under this
-                # reply message's id, so even long names never break the 64-byte
-                # callback_data limit.
                 skey = f"{m.chat.id}-{m.id}"
                 SPELL_SUGGESTIONS[skey] = suggestions
                 btn = [
                     [ui_button(f"🔍 {s[:100]}{'…' if len(s) > 100 else ''}", callback_data=f"spellchk_{msg.from_user.id}_{skey}_{i}")]
                     for i, s in enumerate(suggestions)
                 ]
-                # ✅ FIX: the caption used to repeat the full suggestion list while the
-                # same names were already visible in the buttons below — duplication
-                # looks bad, so the caption is now just a short prompt. Also, when
-                # suggestions exist, the "❌ not found" error tone is replaced by a
-                # friendly "Did you mean" question.
-                # ✅ FIX: the caption was repeating the search term again, while it is
-                # already shown in the quoted reply (Mission/Flizz block) above — so the
-                # caption is now just "Did you mean?".
                 cap = "🤔 **Did you mean?**"
                 try:
                     await m.edit_text(cap, reply_markup=ui_keyboard(btn))
@@ -319,24 +261,12 @@ async def auto_filter(client, msg, collection_type="all", settings=None):
         res = await msg.reply(cap, reply_markup=markup, link_preview_options=LinkPreviewOptions(is_disabled=True))
         if auto_delete:
             asyncio.create_task(start_auto_delete_timer(client, res.chat.id, res.id, delay=300))
-    except Exception as e: 
+    except Exception as e:
         logger.error(f"Auto filter response error: {e}")
 
-# ─────────────────────────────────────────────
-# 📤 CALLBACK HANDLERS
-# ─────────────────────────────────────────────
-# ✅ BUG FIX (duplicate handler): two different handlers were registered on the `^close_`
-# regex — close_callback here and close_cb in plugins/commands.py. pyrogram ran both on
-# the same callback, so every "❌ Close" tap ran delete_messages twice, the second always
-# raising MessageDeleteForbidden/MessageIdInvalid, and each cleaned up its own thing
-# (one looked at PM_FILES, the other at the auto-delete timer). Now a single merged
-# handler does the full cleanup of both, and also releases the search-result cache
-# (temp.FILES / BUTTONS) — previously that stayed in RAM after
-# close until LRU eviction.
 @Client.on_callback_query(filters.regex(r"^close_(?!admin_panel)"))
 async def close_callback(client, query):
     try:
-        # `close_data` (index cancel button) has no owner check; `close_<uid>` does
         parts = query.data.split("_")
         if len(parts) > 1 and parts[1].isdigit() and int(parts[1]) != query.from_user.id:
             return await query.answer("❌ You cannot close this result!", show_alert=True)
@@ -345,18 +275,15 @@ async def close_callback(client, query):
         chat_id = query.message.chat.id
         current_msg_id = query.message.id
 
-        # 1. stop the auto-delete timer running on this message (otherwise wasted API calls later)
         task_key = f"{chat_id}_{current_msg_id}"
         task = ACTIVE_DELETE_TASKS.pop(task_key, None)
         if task:
             task.cancel()
 
-        # 2. release the search-result cache
         search_key = f"{chat_id}-{current_msg_id}"
         temp.FILES.pop(search_key, None)
         BUTTONS.pop(search_key, None)
 
-        # ✅ BUG FIX: instead of blindly deleting -1/+1, delete only the bot response and the original user query
         msg_ids_to_clean = [current_msg_id]
         reply_id = None
         if query.message.reply_to_message:
@@ -369,7 +296,6 @@ async def close_callback(client, query):
             temp.FILES.pop(reply_key, None)
             BUTTONS.pop(reply_key, None)
 
-        # 3. also clean up the file sent in PM + its "will delete in..." note
         for k, v in list(temp.PM_FILES.items()):
             if v.get('file_msg') == current_msg_id or k == current_msg_id:
                 if v.get('note_msg'):
@@ -378,8 +304,6 @@ async def close_callback(client, query):
                 break
 
         msg_ids_to_clean = [m for m in msg_ids_to_clean if m]
-        # Delete the Telegram messages first (and clean DB queue concurrently) so
-        # tapping Close responds instantly instead of waiting on MongoDB roundtrips.
         cleanup = [client.delete_messages(chat_id, msg_ids_to_clean)]
         cleanup.extend(db.remove_from_delete_queue(chat_id, mid) for mid in msg_ids_to_clean)
         await asyncio.gather(*cleanup, return_exceptions=True)
@@ -391,8 +315,6 @@ async def close_callback(client, query):
 async def spell_check_handler(client, query):
     answered = False
     try:
-        # ✅ FIX: callback_data now only carries the index; the real suggestion text
-        # comes from SPELL_SUGGESTIONS[skey] (see the wildcard-search handler above).
         _, req_id, skey, idx = query.data.split("_", 3)
         if int(req_id) != query.from_user.id:
             return await query.answer("❌ This suggestion is not for you!", show_alert=True)
@@ -407,36 +329,31 @@ async def spell_check_handler(client, query):
         await query.answer("🔍 Searching...", show_alert=False)
         answered = True
         counts_out = {}
-        # Spell-suggestion tap bhi current search mode se hi search karega.
         files, next_offset, total, act_src = await get_search_results(
             suggestion, MAX_BOT_RESULTS, 0, collection_type=temp.SEARCH_MODE, counts_out=counts_out)
 
         if not files:
             return await query.message.edit_text("❌ This file is no longer available. Please search again.")
-            
+
         key = f"{query.message.chat.id}-{query.message.id}"
         temp.FILES[key] = files
         BUTTONS[key] = {"query": suggestion, "counts": {temp.SEARCH_MODE: counts_out}}
-        
+
         settings = await get_settings(query.message.chat.id)
         is_simple_mode = settings.get("simple_mode", True)
 
         cap, markup = get_filter_ui(suggestion, files, total, act_src, 0, query.message.chat.id, query.from_user.id, key, next_offset, is_simple_mode, delay=300)
         await query.message.edit_text(cap, reply_markup=markup, link_preview_options=LinkPreviewOptions(is_disabled=True))
-        
+
         if settings.get("auto_delete", True):
             asyncio.create_task(start_auto_delete_timer(client, query.message.chat.id, query.message.id, delay=300))
-            
+
     except Exception as e:
         logger.error(f"Spellcheck Callback Error: {e}")
         if answered:
-            # Preserve the buttons so a transient database error can be retried.
             return
         await query.answer("❌ Error during search!", show_alert=True)
 
-# ─────────────────────────────────────────────
-# 🔄 PAGINATION & PERFECT TIMER RESET SYNCHRONIZER
-# ─────────────────────────────────────────────
 @Client.on_callback_query(filters.regex(r"^(nav_|coll_)"))
 async def pagination_handler(client, query):
     try:
@@ -448,16 +365,12 @@ async def pagination_handler(client, query):
 
     entry = BUTTONS.get(key)
     if not entry: return await query.answer("❌ Search Expired!", show_alert=True)
-    # Acknowledge before hitting the database so the button spinner clears
-    # immediately; the page edit follows once the query finishes.
     await query.answer()
     search = entry["query"]
 
-    # ✅ Default fallback changed to "all" to support multi-collection scrolling 
     offset, coll_short = (int(data[3]), data[4]) if action == "nav" else (0, data[3])
     coll_type = SHORT_TO_SRC.get(coll_short, "all")
 
-    # ⚡ Isi tab ke liye count pehle se cached hai to dobara count_documents na chale (fast pagination)
     cached = entry["counts"].get(coll_type)
     counts_out = {}
     files, next_off, total, act_src = await get_search_results(
@@ -466,7 +379,7 @@ async def pagination_handler(client, query):
     )
     if counts_out:
         entry["counts"][coll_type] = counts_out
-    
+
     if not files:
         err = "❌ No more pages!" if action == "nav" else f"❌ No files in {coll_type.upper()}"
         try:
@@ -479,10 +392,10 @@ async def pagination_handler(client, query):
     settings = await get_settings(query.message.chat.id)
     is_simple_mode = settings.get("simple_mode", True)
     auto_delete = settings.get("auto_delete", True)
-    
+
     cap, markup = get_filter_ui(search, files, total, act_src, offset, query.message.chat.id, req, key, next_off, is_simple_mode, delay=300)
 
-    try: 
+    try:
         await query.message.edit_text(cap, reply_markup=markup, link_preview_options=LinkPreviewOptions(is_disabled=True))
         if auto_delete:
             asyncio.create_task(start_auto_delete_timer(client, query.message.chat.id, query.message.id, delay=300))

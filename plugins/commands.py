@@ -8,9 +8,6 @@ from pyrogram.types import LinkPreviewOptions, WebAppInfo
 from keyboards import ui_button, ui_keyboard
 
 from Script import script
-# ✅ DRY: directory + post-category counts now come from ia_filterdb's shared helpers
-# (this used to have its own actors.count_documents × 4 and posts aggregation, and the
-# same block was also copied in web/stats_routes.py).
 from database.ia_filterdb import (
     db_count_documents, get_file_details, delete_files,
     get_directory_counts, get_post_category_counts,
@@ -34,9 +31,6 @@ from web.utils.media_info import prime_media_info
 
 logger = logging.getLogger(__name__)
 
-# ─────────────────────────────────────────────
-# ✅ MINI APP URL - HTTPS Auto-Fix Sync
-# ─────────────────────────────────────────────
 def _to_https_url(raw_url: str) -> str:
     url = raw_url.strip() if raw_url else ""
     if not url:
@@ -72,12 +66,10 @@ def _watch_button(label: str, msg_id: int, query_str: str, chat=None):
 
 MINI_APP_URL = _build_mini_app_url(URL)
 
-# One bulk send per user+group at a time: repeated taps must not flood Telegram.
 _GROUP_SEND_ACTIVE = set()
 
 
 def _clear_web_search_cache():
-    """Drop web catalogue/page caches after a bot-side delete or restore."""
     try:
         from web.search_api import _invalidate_search_caches
         _invalidate_search_caches()
@@ -86,21 +78,18 @@ def _clear_web_search_cache():
 
 
 async def load_send_all_setting():
-    """Load the admin's global Send All switch after the DB is ready."""
     temp.SEND_ALL_ENABLED = await db.get_send_all_enabled()
     logger.info("📦 Send All group buttons: %s", "ON" if temp.SEND_ALL_ENABLED else "OFF")
 
 
 async def load_search_mode():
-    """Load the global search-source mode (default: master)."""
     temp.SEARCH_MODE = await db.get_search_mode()
-    if temp.SEARCH_MODE == "all":  # purana mode: ab "All" ka matlab hi Master catalog hai
+    if temp.SEARCH_MODE == "all":
         temp.SEARCH_MODE = "master"
     logger.info("🔎 Search mode: %s", temp.SEARCH_MODE.upper())
 
 
 def _group_member_order(group):
-    """Members in episode order for series groups, saved order otherwise."""
     members = list(dict.fromkeys(str(x) for x in (group.get("members") or [])))
     if (group.get("group_type") or "quality") != "series":
         return members
@@ -116,11 +105,6 @@ def _group_action_label(group):
 
 
 def _group_button(group):
-    """One blue action row for a multi-file quality/series group.
-
-    Watch/Download is green, so Send All stays blue to keep the stacked
-    buttons visually distinct (a row-level colour check cannot see other rows).
-    """
     if not group or len(group.get("members") or []) < 2:
         return None
     return [ui_button(
@@ -137,16 +121,7 @@ def _file_caption(template, file):
     )
 
 
-# ─────────────────────────────────────────────
-# 📊 STATS PAYLOAD BUILDER
-# ✅ DRY: this whole "fetch counts → format STATUS_TXT" block was written twice —
-# in the /stats command and in ui_cb's "stats" branch — and the directory/post counts
-# a third time in web/stats_routes.py. With three separate copies, changing one
-# placeholder in script.py caused an IndexError somewhere. Now there is one builder.
-# ⚡ FAST: 7+ DB calls used to run sequentially; independent ones now run in parallel.
-# ─────────────────────────────────────────────
 async def build_stats_texts():
-    """Returns (admin_status_text, user_status_text). Every counter is fail-safe."""
     try:
         files = await db_count_documents()
         f = files if isinstance(files, dict) else {}
@@ -154,7 +129,6 @@ async def build_stats_texts():
         f = {}
         logger.error(f"File Stats Error: {e}")
 
-    # directory + posts + users/chats/premium — all independent of each other
     (dir_total, dir_actors, dir_apps, dir_web), post_stats = await asyncio.gather(
         get_directory_counts(),
         get_post_category_counts(),
@@ -170,7 +144,6 @@ async def build_stats_texts():
 
     uptime = get_readable_time(time_now() - temp.START_TIME)
 
-    # STATUS_TXT → 23 placeholders
     admin_text = script.STATUS_TXT.format(
         users, chats,
         f.get('total', 0),
@@ -183,7 +156,6 @@ async def build_stats_texts():
         f.get('total_thumb', 0), uptime
     )
 
-    # USER_STATUS_TXT → 11 placeholders
     user_text = script.USER_STATUS_TXT.format(
         f.get('total', 0), f.get('primary', 0), f.get('cloud', 0), f.get('archive', 0),
         f.get('master', 0),
@@ -192,9 +164,6 @@ async def build_stats_texts():
     return admin_text, user_text
 
 
-# ─────────────────────────────────────────────
-# 🚀 /start COMMAND HANDLER
-# ─────────────────────────────────────────────
 @Client.on_message(filters.command("start") & filters.incoming)
 async def start(client, message):
     await react_to_message(message, REACTIONS, big=True)
@@ -255,14 +224,14 @@ async def start(client, message):
                     del_msg = await msg.reply(
                         f"⚠️ This message will delete in {get_readable_time(PM_FILE_DELETE_TIME)}."
                     )
-                    
+
                     await db.add_to_delete_queue(message.chat.id, msg.id, PM_FILE_DELETE_TIME)
                     await db.add_to_delete_queue(message.chat.id, del_msg.id, PM_FILE_DELETE_TIME)
-                    
+
                     temp.PM_FILES[msg.id] = {'file_msg': msg.id, 'note_msg': del_msg.id}
-                
+
                 return
-                
+
         except Exception as e:
             logger.error(f"Start File Extraction Error: {e}")
             return
@@ -280,9 +249,6 @@ async def start(client, message):
     )
 
 
-# ─────────────────────────────────────────────
-# ⚙️ SEND ALL FEATURE SWITCH (BOT ADMIN)
-# ─────────────────────────────────────────────
 @Client.on_message(filters.command(["sendall", "send_all"]) & filters.user(ADMINS))
 async def send_all_toggle(client, message):
     arg = message.command[1].lower() if len(message.command) > 1 else ""
@@ -309,12 +275,6 @@ async def send_all_toggle(client, message):
     )
 
 
-# ─────────────────────────────────────────────
-# 🔍 SEARCH MODE SWITCH — /mode (BOT ADMIN)
-# Default mode is MASTER (deduped union): every file exactly once, fast search, no
-# duplicate results. The admin can switch the search mode to any single collection
-# (or all) — this mode applies to the whole bot (PM + groups).
-# ─────────────────────────────────────────────
 SEARCH_MODE_LABELS = {
     "master": "🌟 All",
     "primary": "🟢 Primary",
@@ -383,11 +343,6 @@ async def search_mode_cb(client, query):
         logger.debug("Could not refresh search-mode panel", exc_info=True)
 
 
-# ─────────────────────────────────────────────
-# 🌟 MASTER SYNC — /sync_master (BOT ADMIN)
-# It mirrors older files that are not yet in Master (one-time backfill +
-# permanent gap-healer). The index-time mirror keeps running on its own.
-# ─────────────────────────────────────────────
 @Client.on_message(filters.command("sync_master") & filters.user(ADMINS))
 async def sync_master_cmd(client, message):
     if is_master_sync_running():
@@ -423,12 +378,8 @@ async def sync_master_cmd(client, message):
     asyncio.create_task(_run())
 
 
-# ─────────────────────────────────────────────
-# 📦 SEND A WHOLE QUALITY / SERIES GROUP
-# ─────────────────────────────────────────────
 @Client.on_callback_query(filters.regex(r"^grp#"))
 async def send_group_files(client, query):
-    """Send every member of the file's group to the user who tapped the button."""
     if not query.message or not query.from_user:
         return await query.answer("❌ Invalid request.", show_alert=True)
 
@@ -527,31 +478,22 @@ async def send_group_files(client, query):
         _GROUP_SEND_ACTIVE.discard(send_key)
 
 
-# ─────────────────────────────────────────────
-# 📊 /stats COMMAND HANDLER (Admin Only) - 100% SECURE FAIL-SAFE
-# ─────────────────────────────────────────────
 @Client.on_message(filters.command("stats") & filters.user(ADMINS))
 async def stats(_, message):
     msg = await message.reply("🔄 Fetching Advanced Database Metrics...")
-    
+
     try:
-        # ✅ DRY: all counts+format work now lives in build_stats_texts() (shared with
-        # ui_cb's "stats" branch), so changing a placeholder count in script.py keeps
-        # both places correct at once.
         stats_text, _ = await build_stats_texts()
 
         buttons = [
             [ui_button("❌ CLOSE PANEL", callback_data=f"close_{message.from_user.id}")]
         ]
         await msg.edit(stats_text, reply_markup=ui_keyboard(buttons))
-        
+
     except Exception as ex:
         await msg.edit(f"❌ **System Error during Stats generation:**\n\n<code>{ex}</code>\n\n_Please check your script.py placeholders._")
 
 
-# ─────────────────────────────────────────────
-# 🗑 FILE DELETION LOGICS
-# ─────────────────────────────────────────────
 @Client.on_message(filters.command("delete") & filters.user(ADMINS))
 async def delete_file_cmd(client, message):
     if len(message.command) < 3:
@@ -604,9 +546,6 @@ async def delete_all_cmd(client, message):
     )
 
 
-# ─────────────────────────────────────────────
-# 🔗 LINK GENERATOR (Stream Routing Tunnel)
-# ─────────────────────────────────────────────
 @Client.on_message(filters.command("link"))
 async def link_generator(client, message):
 
@@ -618,7 +557,6 @@ async def link_generator(client, message):
     if not media:
         return await message.reply("❌ **No streamable media found in the replied message.**")
 
-    # ⏳ Link validity: premium user = fixed 1 din | admin = /link 12h, /link 3d, /link 0 (kabhi nahi)
     ttl = USER_LINK_TTL
     if message.from_user.id in ADMINS and len(message.command) > 1:
         arg = message.command[1].lower()
@@ -654,23 +592,17 @@ async def link_generator(client, message):
             )
         ]
         if ttl is not None:
-            # link expire hote hi BIN_CHANNEL se file bhi delete (persistent queue, restart-proof)
             coros.append(db.add_to_delete_queue(BIN_CHANNEL, copied.id, ttl))
         await asyncio.gather(*coros)
     except Exception as e:
         await msg.edit_text(f"❌ **Error generating links:** `{e}`")
 
 
-# ─────────────────────────────────────────────
-# 🎨 CENTRAL BUTTONS INLINE UI CALLBACKS - SECURE
-# ─────────────────────────────────────────────
 @Client.on_callback_query(filters.regex(r"^(help|user_cmds|admin_cmds|stats|back_start)$"))
 async def ui_cb(client, query):
     data = query.data
     buttons_markup = None
 
-    # Answer first: Telegram keeps the button's loading spinner until a
-    # callback query is acknowledged. Help/Stats must not wait for DB work.
     if data == "admin_cmds" and query.from_user.id not in ADMINS:
         return await query.answer("❌ You are not an Admin!", show_alert=True)
     await query.answer()
@@ -704,8 +636,6 @@ async def ui_cb(client, query):
 
     elif data == "stats":
         try:
-            # ✅ DRY: the /stats command and this callback used to run the same 40-line
-            # counts+format block twice. Both now share build_stats_texts().
             admin_text, user_text = await build_stats_texts()
             text = admin_text if query.from_user.id in ADMINS else user_text
             buttons_markup = ui_keyboard(
@@ -731,9 +661,6 @@ async def ui_cb(client, query):
                 pass
 
 
-# ─────────────────────────────────────────────
-# 📤 EXTRA OPERATIONAL CALLBAK LOGICS
-# ─────────────────────────────────────────────
 @Client.on_callback_query(filters.regex(r"^confirm_del#"))
 async def confirm_del(client, query):
     if query.from_user.id not in ADMINS:
@@ -783,10 +710,9 @@ async def stream_cb(client, query):
             ],
             [ui_button("❌ Close Panel", callback_data=f"close_{query.from_user.id}")]
         ]
-        # Watch/Download replaces the file card: Send All must disappear here.
         tasks = [
             query.message.edit_reply_markup(ui_keyboard(btn)),
-            db.add_to_delete_queue(BIN_CHANNEL, msg.id, STREAM_TTL),   # link expiry == file delete time
+            db.add_to_delete_queue(BIN_CHANNEL, msg.id, STREAM_TTL),
         ]
         q_msg = getattr(query, "message", None)
         q_chat = getattr(q_msg, "chat", None)
@@ -808,10 +734,3 @@ async def stream_cb(client, query):
             await query.answer(f"Error: {e}", show_alert=True)
         else:
             logger.warning(f"Stream callback failed for {file_id}: {e}")
-
-
-# ❌ DUPLICATE HANDLER REMOVED: there used to be a `close_cb` here registered on the
-# `^close_` regex alongside plugins/filter.py's close_callback — so every Close tap ran
-# both (two deletes + two queue cleanups, the second always throwing). Now a single
-# merged handler lives in plugins/filter.py, cleaning up PM_FILES, the auto-delete timer
-# and the search-result cache together.

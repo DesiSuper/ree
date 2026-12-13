@@ -13,11 +13,6 @@ from utils import temp
 
 logger = logging.getLogger(__name__)
 
-# ─────────────────────────────────────────────────────────
-# ⚙️ STREAM TUNING (env se badal sakte ho — Koyeb free 0.1 vCPU ke liye safe defaults)
-#   STREAM_PREFETCH            : ek viewer ke liye aage ke kitne 1MB chunk pehle se mangwane hain
-#   STREAM_FETCH_CONCURRENCY   : poore server par ek saath max kitne Telegram GetFile chalein
-# ─────────────────────────────────────────────────────────
 PREFETCH = max(1, int(os.environ.get("STREAM_PREFETCH", "4")))
 FETCH_CONCURRENCY = max(1, int(os.environ.get("STREAM_FETCH_CONCURRENCY", "8")))
 
@@ -25,14 +20,12 @@ _fetch_sem = None
 
 
 def _sem() -> asyncio.Semaphore:
-    # lazily banta hai taaki event loop se pehle create na ho
     global _fetch_sem
     if _fetch_sem is None:
         _fetch_sem = asyncio.Semaphore(FETCH_CONCURRENCY)
     return _fetch_sem
 
 
-# Network/Telegram ke temporary errors — inpar chunk dobara mangwaya jaata hai
 _RETRY_ERRORS = tuple(
     err for err in (
         asyncio.TimeoutError,
@@ -44,10 +37,6 @@ _RETRY_ERRORS = tuple(
 )
 
 
-# ─────────────────────────────────────────────────────────
-# ✅ FIX: async removed — these are pure math functions,
-#         there was no need to await them
-# ─────────────────────────────────────────────────────────
 def chunk_size(length):
     return 2 ** max(min(math.ceil(math.log2(length / 1024)), 10), 2) * 1024
 
@@ -56,7 +45,7 @@ def offset_fix(offset, chunksize):
 
 
 class TGCustomYield:
-    _session_locks = {}   # dc_id -> asyncio.Lock
+    _session_locks = {}
 
     def __init__(self):
         self.main_bot = temp.BOT
@@ -65,12 +54,7 @@ class TGCustomYield:
     async def generate_file_properties(msg: Message) -> FileId:
         return FileId.decode(getattr(msg, msg.media.value).file_id)
 
-    # ─────────────────────────────────────────────────────────
-    # Media session — har DC ke liye ek baar. Lock lagaya hai: pehle 2-3 parallel
-    # requests ek saath naya session bana deti thi (ek leak ho jaata tha).
-    # ─────────────────────────────────────────────────────────
     async def generate_media_session(self, c: Client, d: FileId):
-        """Reuse one media session per DC; Kurigram builds it for us."""
         ms = c.media_sessions.get(d.dc_id)
         if ms:
             return ms
@@ -85,7 +69,6 @@ class TGCustomYield:
 
     @classmethod
     def warm_media_session(cls, file_id_obj: FileId):
-        """Pre-warm the Telegram DC media session before the first byte-range arrives."""
         bot = getattr(temp, "BOT", None)
         if not bot or not isinstance(file_id_obj, FileId):
             return None
@@ -136,9 +119,6 @@ class TGCustomYield:
             file_reference=f.file_reference, thumb_size=f.thumbnail_size
         )
 
-    # ─────────────────────────────────────────────────────────
-    # 📦 EK CHUNK — retry + global concurrency limit
-    # ─────────────────────────────────────────────────────────
     async def _get_chunk(self, ms, loc, offset, limit) -> bytes:
         query = raw.functions.upload.GetFile(location=loc, offset=offset, limit=limit)
         use_invoke = hasattr(ms, "invoke")
@@ -147,8 +127,6 @@ class TGCustomYield:
             try:
                 async with _sem():
                     if use_invoke:
-                        # Session.invoke() handles is_started, BadMsgNotification,
-                        # and transient server errors internally (Kurigram 2.2.28).
                         r = await ms.invoke(query, retries=2, sleep_threshold=0)
                     else:
                         r = await ms.send(query)
@@ -167,15 +145,8 @@ class TGCustomYield:
                     raise
                 logger.warning(f"GetFile retry {attempt + 1} @ {offset}: {e!r}")
                 await asyncio.sleep(0.4 * (attempt + 1))
-        return b""  # pragma: no cover
+        return b""
 
-    # ─────────────────────────────────────────────────────────
-    # 🍿 STREAMING ENGINE — PREFETCH PIPELINE
-    # Pehle: chunk mango → wait → bhejo → phir agla mango (har chunk par Telegram
-    # round-trip ka intezaar). Ab: aage ke PREFETCH chunk pehle se parallel mangwaye
-    # jaate hain, to client ko bhejte waqt agla chunk already raaste me hota hai.
-    # `msg` ki jagah ab decoded FileId bhi de sakte ho (media_info cache se).
-    # ─────────────────────────────────────────────────────────
     async def yield_file(
         self, msg,
         offset: int, first_cut: int, last_cut: int,
@@ -201,7 +172,7 @@ class TGCustomYield:
             _schedule()
             for i in range(1, parts + 1):
                 chunk = await pending.popleft()
-                _schedule()                     # ek chunk khatam → agla turant queue me
+                _schedule()
                 if not chunk:
                     break
 
@@ -214,13 +185,13 @@ class TGCustomYield:
                 else:
                     yield chunk
 
-                if len(chunk) < chunk_size:     # file yahin khatam (EOF)
+                if len(chunk) < chunk_size:
                     break
         except asyncio.CancelledError:
             raise
         except Exception as e:
             logger.error(f"Streaming error near offset {offset}: {e!r}")
-            raise                               # client ko adhoora body 'success' na dikhe
+            raise
         finally:
             for t in pending:
                 t.cancel()

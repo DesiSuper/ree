@@ -1,5 +1,3 @@
-"""Standalone mock dashboard for group_ui_check.cjs. Never deploy this fixture."""
-
 import os
 import re
 import sys
@@ -66,7 +64,6 @@ stats.user_db = SimpleNamespace(
 api.get_user_role = admin_role
 api._siblings = no_siblings
 
-# mongomock has no Mongo $text; use equivalent fixture-only regex searches.
 def fixture_filter(raw, regex, lang=None):
     return ({'$or': [{'file_name': regex}, {'caption': regex}]}, False) if regex else (None, False)
 
@@ -117,7 +114,6 @@ async def seed(_app):
 
 
 async def seed_automatic_examples(_req):
-    # Test-only data added after the move/editor scenarios have finished.
     specs = [
         ("aq1", "Auto Movie 720p.mkv", 65), ("aq2", "Auto Movie 1080p.mkv", 65),
         ("aq3", "Auto Movie 480p.mkv", 65),
@@ -132,7 +128,6 @@ async def seed_automatic_examples(_req):
         source = ("primary", "cloud", "archive")[index % 3]
         await cols[source].insert_one({"_id": fid, "file_ref": fid, "file_name": name, "file_type": "video",
                                        "file_size": 1000, "duration": duration, "added_on": now - index})
-    # Simulate the admin scan; normal search now only reads saved groups.
     docs = await db.get_files_by_ids([fid for fid, _, _ in specs])
     await api._finalize(api._build_results_list(docs, 'none'), True, siblings=False)
     api._invalidate_search_caches()
@@ -140,7 +135,6 @@ async def seed_automatic_examples(_req):
 
 
 async def seed_scan_examples(_req):
-    # Leave these compatible files ungrouped so the stats UI must actually run a scan.
     for fid, name, source in (("scan1", "Rescan Test Film 720p.mkv", "primary"),
                               ("scan2", "Rescan Test Film 1080p.mkv", "cloud")):
         await cols[source].insert_one({"_id": fid, "file_ref": fid, "file_name": name,
@@ -149,8 +143,6 @@ async def seed_scan_examples(_req):
 
 
 async def seed_mixed_recent(_req):
-    # Large enough that a naive first raw page contains mostly standalone files,
-    # even though grouped view can expand the recent anchor's older siblings.
     now = int(time.time()) + 10000
     members = [f'oldgroup{i:02}' for i in range(27)]
     for i, fid in enumerate(members):
@@ -200,7 +192,6 @@ stream.get_auth = guest_role
 
 
 async def actor_cards(_req):
-    # Exercise the actual shared actor-card renderer without a Telegram account.
     await cols['primary'].update_one({'_id': 'actor-file'}, {'$set': {'file_name': 'Actor file'}}, upsert=True)
     body = ACTOR_MEDIA_SCRIPT + '''<div id="fixture-actor" class="res-grid"></div>
     <script>
@@ -214,7 +205,6 @@ async def actor_cards(_req):
 
 
 async def thumb(_req):
-    # Valid 1x1 GIF; avoid Telegram and external image requests.
     return web.Response(body=bytes.fromhex("47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b"),
                         content_type="image/gif")
 

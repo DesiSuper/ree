@@ -1,4 +1,3 @@
-"""REACTIONS must be parsed once and used on /start and real searches."""
 import asyncio
 import os
 import unittest

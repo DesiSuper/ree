@@ -1,11 +1,9 @@
-"""Shared create/edit post studio. Field names match the existing multipart API."""
 import html
 from urllib.parse import quote, urlsplit
 from web.web_assets import render_category_picker
 
 
 def post_image_src(value):
-    """Only return safe image URLs; Telegram images are served by our own proxy."""
     value = str(value or "").strip()
     if value.startswith("TG_ID:"):
         return "/api/post/photo?id=" + quote(value[6:], safe="")

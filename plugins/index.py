@@ -32,7 +32,6 @@ def _msg_key(msg):
 
 
 async def _safe_edit(msg, bot, text, reply_markup=None):
-    """Edit status message safely; handle FloodWait and fallback to send_message if deleted."""
     kwargs = {"reply_markup": reply_markup} if reply_markup is not None else {}
     for attempt in range(2):
         try:
@@ -54,15 +53,7 @@ async def _safe_edit(msg, bot, text, reply_markup=None):
             logger.debug("Could not send fallback index status message", exc_info=True)
     return msg
 
-# ─────────────────────────────────────────────
-# 🧩 SHARED UI BUILDERS
-# ✅ DRY: the collection-picker's button-set + edit-text was written here twice
-# (in the `ident == 'yes'` and `ident == 'ask_skip'` branches) and the indexing status
-# text three times (cancel / progress / complete). Renaming a counter meant editing
-# 3 places. Both now come from one helper.
-# ─────────────────────────────────────────────
 def collection_picker_markup(chat, lst_msg_id, skip):
-    """Inline keyboard for choosing Primary / Cloud / Archive"""
     return ui_keyboard([
         [
             ui_button('✅ PRIMARY', callback_data=f'index#start#{chat}#{lst_msg_id}#{skip}#primary'),
@@ -88,7 +79,6 @@ async def show_collection_picker(query, chat, lst_msg_id, skip):
 
 def index_status_text(collection_type, time_taken, current, saved, duplicate,
                       deleted, no_media, unsupported, errors, badfiles):
-    """Indexing progress/final report — cancel, progress and complete all use this"""
     return (
         f"📚 Collection: <code>{collection_type.upper()}</code>\n"
         f"⏱ Time: <code>{time_taken}</code>\n\n"
@@ -129,20 +119,20 @@ async def index_files(bot, query):
         except ValueError:
             return await query.answer('❌ Invalid indexing request.', show_alert=True)
     await query.answer()
-    
+
     if ident == 'yes':
         chat = data_parts[2]
         lst_msg_id = data_parts[3]
         skip = data_parts[4]
-        
+
         await show_collection_picker(query, chat, lst_msg_id, skip)
 
     elif ident == 'ask_skip':
         chat = data_parts[2]
         lst_msg_id = data_parts[3]
-        
+
         await query.message.edit("📝 <b>Send the number of messages to skip:</b>\n\nSend <code>0</code> to start from beginning.")
-        
+
         try:
             msg = await wait_for_user_message(bot, chat_id=query.message.chat.id, user_id=query.from_user.id, timeout=60)
             skip = int(msg.text)
@@ -157,7 +147,7 @@ async def index_files(bot, query):
 
         await show_collection_picker(query, chat, lst_msg_id, skip)
 
-    
+
     elif ident == 'start':
         chat = data_parts[2]
         lst_msg_id = int(data_parts[3])
@@ -239,7 +229,7 @@ async def index_files(bot, query):
         finally:
             _ACTIVE_MSG_KEY = None
             _QUEUE_ACTIVE = False
-    
+
     elif ident == 'cancel':
         if not is_indexing_active():
             return await _safe_edit(query.message, bot, "ℹ️ No active indexing process.")
@@ -265,14 +255,12 @@ async def index_files(bot, query):
 async def auto_index(bot, message):
     if message.text and not message.text.startswith("https://t.me"):
         if not message.forward_from_chat:
-            # This admin PM is not an indexing request. Returning alone would
-            # consume it, so hand it to the search/command handlers instead.
             raise ContinuePropagation
-    
+
     if message.forward_from_chat and message.forward_from_chat.type == enums.ChatType.CHANNEL:
         last_msg_id = message.forward_from_message_id
         chat_id = message.forward_from_chat.username or message.forward_from_chat.id
-    
+
     elif message.text and message.text.startswith("https://t.me"):
         try:
             msg_link = message.text.strip().split("?")[0].rstrip("/").split("/")
@@ -284,7 +272,7 @@ async def auto_index(bot, message):
             return await message.reply('❌ Invalid message link!')
     else:
         raise ContinuePropagation
-    
+
     try:
         chat = await bot.get_chat(chat_id)
     except Exception as e:
@@ -323,7 +311,7 @@ async def auto_index(bot, message):
 async def index_files_to_db(lst_msg_id, chat, msg, bot, skip, collection_type="primary"):
     start_time = time.time()
     last_update_time = time.time()
-    
+
     total_files = 0
     duplicate = 0
     errors = 0
@@ -332,8 +320,7 @@ async def index_files_to_db(lst_msg_id, chat, msg, bot, skip, collection_type="p
     unsupported = 0
     badfiles = 0
     current = skip
-    
-    # pull the channel title for the logger info
+
     try:
         chat_obj = await bot.get_chat(chat)
         chat_title = chat_obj.title
@@ -361,7 +348,7 @@ async def index_files_to_db(lst_msg_id, chat, msg, bot, skip, collection_type="p
         try:
             async for message in bot.iter_messages(chat, lst_msg_id, skip):
                 time_taken = get_readable_time(time.time() - start_time)
-                
+
                 if temp.CANCEL:
                     temp.CANCEL = False
                     await _flush_batch()
@@ -371,8 +358,7 @@ async def index_files_to_db(lst_msg_id, chat, msg, bot, skip, collection_type="p
                         + index_status_text(collection_type, time_taken, current, total_files,
                                             duplicate, deleted, no_media, unsupported, errors, badfiles),
                     )
-                    
-                    # ✅ FIX: push the full report to LOG_CHANNEL even on cancel
+
                     if LOG_CHANNEL:
                         try:
                             await bot.send_message(
@@ -381,10 +367,9 @@ async def index_files_to_db(lst_msg_id, chat, msg, bot, skip, collection_type="p
                             )
                         except: pass
                     return
-                
+
                 current += 1
-                
-                # Telegram flood preventer — every 50 messages + minimum 4-second interval gap
+
                 if current % 50 == 0 and (time.time() - last_update_time > 4):
                     await _flush_batch()
                     last_update_time = time.time()
@@ -402,7 +387,7 @@ async def index_files_to_db(lst_msg_id, chat, msg, bot, skip, collection_type="p
                         await asyncio.sleep(e.value)
                     except Exception:
                         pass
-                
+
                 if message.empty:
                     deleted += 1
                     continue
@@ -412,17 +397,17 @@ async def index_files_to_db(lst_msg_id, chat, msg, bot, skip, collection_type="p
                 elif message.media not in [enums.MessageMediaType.VIDEO, enums.MessageMediaType.DOCUMENT]:
                     unsupported += 1
                     continue
-                
+
                 media = getattr(message, message.media.value, None)
                 if not media:
                     unsupported += 1
                     continue
-                
+
                 file_size = getattr(media, 'file_size', 0)
                 if collection_type != 'archive' and file_size < 2097152:
                     badfiles += 1
                     continue
-                
+
                 media.caption = message.caption
                 try:
                     if getattr(media, 'file_name', None):
@@ -430,12 +415,10 @@ async def index_files_to_db(lst_msg_id, chat, msg, bot, skip, collection_type="p
                 except:
                     pass
 
-                # ⚡ Fast batch indexing: skip blocking 2-6 MB per-file probe downloads;
-                # save_files_batch marks video-ish docs with meta.v=1 for lazy backfill.
                 pending_media.append(media)
                 if len(pending_media) >= INDEX_BATCH_SIZE:
                     await _flush_batch()
-                    
+
         except Exception as e:
             try:
                 await _flush_batch()
@@ -455,24 +438,23 @@ async def index_files_to_db(lst_msg_id, chat, msg, bot, skip, collection_type="p
                 + index_status_text(collection_type, time_taken, current, total_files,
                                     duplicate, deleted, no_media, unsupported, errors, badfiles),
             )
-            
-            # 📢 ✅ FIX: send the super report to LOG_CHANNEL as soon as indexing completes
+
             if LOG_CHANNEL:
                 try:
                     await bot.send_message(
                         LOG_CHANNEL,
                         script.LOG_INDEX_TXT.format(
-                            chat_title, 
-                            chat_id_str, 
-                            collection_type.upper(), 
-                            current, 
-                            total_files, 
-                            duplicate, 
-                            unsupported, 
+                            chat_title,
+                            chat_id_str,
+                            collection_type.upper(),
+                            current,
+                            total_files,
+                            duplicate,
+                            unsupported,
                             errors
                         )
                     )
                 except Exception as log_err:
                     logger.error(f"Failed to send indexing log to LOG_CHANNEL: {log_err}")
         finally:
-            gc.collect() # final in-memory cleanup pass so Koyeb RAM stays free
+            gc.collect()

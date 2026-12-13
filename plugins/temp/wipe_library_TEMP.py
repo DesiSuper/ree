@@ -1,14 +1,3 @@
-"""One-off admin tool: /wipe_library. Remove this file and restart after use.
-
-PURGES every file document from Primary/Cloud/Archive/Master — permanently,
-Recycle Bin me bhi NAHI jayega. Naya index karke test karne ke liye clean
-slate chahiye tabhi use karo. Derived state (saved groups, recycle records,
-search caches) bhi saaf hota hai taaki kuch stale na rahe.
-
-Actors, Posts, users aur settings nahi chhoote — sirf library files.
-It does not own any helpers used by indexing, search or streaming, so
-deleting this plugin won't break those paths.
-"""
 import logging
 
 from pyrogram import Client, enums, filters
@@ -96,7 +85,6 @@ async def wipe_library_confirm(client, query):
         except Exception:
             logger.warning("group cursor purge failed", exc_info=True)
 
-        # RAM caches bhi saaf — warna web purane ghost results dikha sakta hai.
         thumb_cache.clear()
         _invalidate_search_caches()
         for cache in (getattr(search_api, "PREFETCH_CACHE", None),

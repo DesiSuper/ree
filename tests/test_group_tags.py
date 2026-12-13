@@ -1,11 +1,3 @@
-"""Group tags (actors + caption/search-tags): group-level fields bhi searchable.
-
-User-confirmed semantics:
-- group.caption aur group.actors ke words se search hota hai, bilkul file-caption jaisa;
-- tag match = us group ke SAARE files search results me (poori group);
-- Actor list (name/tags) ka expansion: actor ka naam/tag likho, uski poori group mile;
-- editor me Actor chips (Actor list se) + Search tags/caption fields.
-"""
 import os
 import re
 import unittest
@@ -49,10 +41,9 @@ class GroupTagSearchTests(unittest.IsolatedAsyncioTestCase):
         for p in self.patches:
             p.start()
             self.addCleanup(p.stop)
-        db_layer.invalidate_group_tag_cache()   # test isolation (shared TTL cache)
+        db_layer.invalidate_group_tag_cache()
 
     async def _seed(self):
-        """Do member files (naam me query word NAHI) + ek group jiske tags me word hai."""
         for fid, name in (("f1", "Alpha 720p"), ("f2", "Alpha 1080p")):
             await self.cols["primary"].insert_one({
                 "_id": fid, "file_name": name, "file_size": 1024,
@@ -69,7 +60,6 @@ class GroupTagSearchTests(unittest.IsolatedAsyncioTestCase):
         })
 
     async def test_group_caption_words_surface_whole_group(self):
-        # File-caption jaisa: group.caption ke shabd se search -> poori group.
         await self._seed()
         with patch.object(db_layer, "build_query_filter",
                           lambda raw, regex, lang=None: ({"file_name": regex}, False)):
@@ -78,7 +68,6 @@ class GroupTagSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({d["_id"] for d in docs}, {"f1", "f2"})
 
     async def test_group_actor_chips_match_by_name(self):
-        # Group.actors = Actor list ke naam — partial naam bhi match.
         await self._seed()
         with patch.object(db_layer, "build_query_filter",
                           lambda raw, regex, lang=None: ({"file_name": regex}, False)):
@@ -87,8 +76,6 @@ class GroupTagSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({d["_id"] for d in docs}, {"f1", "f2"})
 
     async def test_actor_list_expansion_surfaces_group(self):
-        # Actor list ka naam/tag likho (jo group.caption/actors me NAHI) ->
-        # expansion se us actor ki poori group mile.
         await self._seed()
         await self.actors.insert_one({"name": "Rajpal Yadav", "tags": ["comedy", "90s"]})
         with patch.object(db_layer, "build_query_filter",
@@ -106,7 +93,6 @@ class GroupTagSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(list(docs), [])
 
     async def test_search_groups_includes_tag_matches(self):
-        # Group-card lookup (All view) bhi tags se — card bhi aaye.
         await self._seed()
         docs = await db_layer.search_groups("romantic")
         self.assertIsNotNone(docs)
@@ -115,7 +101,6 @@ class GroupTagSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({d["_id"] for d in docs}, {"101"})
 
     async def test_hash_id_search_surfaces_whole_group(self):
-        # "#101" = seedha group-id search — poori group + group card (user: #12 wala).
         await self._seed()
         with patch.object(db_layer, "build_query_filter",
                           lambda raw, regex, lang=None: ({"file_name": regex}, False)):
@@ -124,14 +109,10 @@ class GroupTagSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({d["_id"] for d in docs}, {"f1", "f2"})
         gdocs = await db_layer.search_groups("#101")
         self.assertEqual({d["_id"] for d in gdocs}, {"101"})
-        # comma/multi-token bhi; na-maujood id = kuch nahi
         self.assertEqual(await db_layer.group_tag_gids("#101, #999"), ["101"])
         self.assertEqual(await db_layer.group_tag_gids("#999"), [])
 
     async def test_hash_id_is_pure_group_lookup(self):
-        # '#101' par sirf group #101: na koi aur file jiske naam me '101' ho
-        # ($text '#101' me '12'-type token bachta hai — real Mongo pollution),
-        # na koi aur group jiske naam me '#101' ho (regex name-match pollution).
         for fid, name, gid in (("f1", "Alpha 720p", "101"), ("f2", "Alpha 1080p", "101"),
                                ("f3", "Movie 101", None)):
             doc = {"_id": fid, "file_name": name, "file_size": 1,
@@ -147,8 +128,6 @@ class GroupTagSearchTests(unittest.IsolatedAsyncioTestCase):
             "_id": "202", "num": 202, "name": "Movie #101 Special", "members": ["f3"],
             "files": [{"id": "f3", "name": "Movie 101"}],
             "caption": "", "actors": [], "group_type": "quality"})
-        # Pollution simulate: asli build_query_filter '#101' ko text '101' jaisa
-        # chalata hai jo f3 ke naam me hai.
         with patch.object(db_layer, "build_query_filter",
                           lambda raw, regex, lang=None: ({"file_name": re.compile("101", re.I)}, False)):
             docs, _, _, _ = await db_layer.get_search_results(
@@ -158,8 +137,6 @@ class GroupTagSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({d["_id"] for d in gdocs}, {"101"})
 
     async def test_dashboard_group_lookup_sees_id_and_tags(self):
-        # Dashboard ka card lookup (_group_records_query) bhi #N + tags dekhe —
-        # warna files to aati hain par group card nahi banta (live bug tha).
         from web import search_api as api
         await self._seed()
         await self.groups.insert_one({
@@ -174,10 +151,6 @@ class GroupTagSearchTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual({d["_id"] for d in docs2}, {"101"})
 
     async def test_group_records_query_never_mixes_text_under_or(self):
-        # Regression: MongoDB planner error 291 (NoQueryExecutionPlans) —
-        # $text ko $or ke andar non-indexed regex branches ke saath mix karna
-        # production me pura group search fail kar raha tha ("Fliz" search:
-        # "Failed to produce a solution for TEXT under OR").
         from web import search_api as api
         await self._seed()
         await self.groups.insert_one({
@@ -205,24 +178,20 @@ class GroupTagSearchTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(text_under_or(plan),
                                  f"{q!r} plan mixes $text under $or: {plan}")
 
-        # Behavior bhi wahi: "romantic" tag se group 101 milta hai (union plan).
         with patch.object(api, "groups", self.groups):
             q2, proj2, _s2 = await api._group_records_query("romantic")
             docs2 = await self.groups.find(q2, proj2).to_list(length=50)
             self.assertEqual({d["_id"] for d in docs2}, {"101"})
 
     async def test_group_tag_cache_speeds_repeat_searches(self):
-        # Repeat search (pagination/prefetch) par tag-lookup cache se — 0 extra
-        # queries; group edit par invalidate_group_tag_cache() se fresh.
         await self._seed()
         self.assertEqual(await db_layer.group_tag_gids("romantic"), ["101"])
         await self.groups.delete_many({})
-        self.assertEqual(await db_layer.group_tag_gids("romantic"), ["101"])   # cached
+        self.assertEqual(await db_layer.group_tag_gids("romantic"), ["101"])
         db_layer.invalidate_group_tag_cache()
-        self.assertEqual(await db_layer.group_tag_gids("romantic"), [])        # fresh
+        self.assertEqual(await db_layer.group_tag_gids("romantic"), [])
 
     async def test_next_group_num_fills_gaps(self):
-        # User rule: #2 delete hua to naya group #2 par — #4 par nahi.
         from web import search_api as api
         with patch.object(api, "groups", self.groups), patch.object(api, "group_seq", self.seq):
             made = []
@@ -232,11 +201,11 @@ class GroupTagSearchTests(unittest.IsolatedAsyncioTestCase):
                 await self.groups.insert_one({"_id": str(n), "num": n, "name": f"G{n}",
                                               "members": [], "files": [], "group_type": "quality"})
             self.assertEqual(made, [1, 2, 3])
-            await self.groups.delete_one({"_id": "2"})          # #2 delete
-            self.assertEqual(await api._next_group_num(), 2)     # gap bhara
+            await self.groups.delete_one({"_id": "2"})
+            self.assertEqual(await api._next_group_num(), 2)
             await self.groups.insert_one({"_id": "2", "num": 2, "name": "G2b",
                                           "members": [], "files": [], "group_type": "quality"})
-            self.assertEqual(await api._next_group_num(), 4)     # ab aage
+            self.assertEqual(await api._next_group_num(), 4)
 
     async def test_group_tag_gids_shape(self):
         await self._seed()
@@ -248,7 +217,6 @@ class GroupTagSearchTests(unittest.IsolatedAsyncioTestCase):
 
 
 class GroupTagUiLockTests(unittest.TestCase):
-    """Editor fields + suggest API — string locks (UI regressions rokne ke liye)."""
 
     def test_editor_has_actor_chips_and_caption_fields(self):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

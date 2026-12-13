@@ -1,10 +1,3 @@
-"""Telegram authorization retries during Koyeb startup.
-
-Telegram can answer a cold bot login with a temporary 500/timeout. Koyeb must
-not restart the whole instance for every such answer, and a retry must not load
-the plugin handlers twice. The web port stays healthy and retries until the
-client is actually authorized.
-"""
 import os
 import unittest
 from types import SimpleNamespace
@@ -35,8 +28,6 @@ class StartupRetryTests(unittest.IsolatedAsyncioTestCase):
         async def fake_start(client):
             seen.append(client.plugins)
             if len(seen) == 1:
-                # Kurigram's load_plugins() runs before authorize(), so handlers
-                # already exist when the failed auth attempt returns.
                 client.dispatcher.groups = {0: [object()]}
                 raise TimeoutError('Failed to invoke "auth.ImportBotAuthorization"')
             return client
@@ -129,7 +120,6 @@ class StartupRetryTests(unittest.IsolatedAsyncioTestCase):
             delete_bot_session=AsyncMock(side_effect=fake_del),
         )
 
-        # 1) First boot: no saved session -> start exports and stores in MongoDB
         inst1 = self._instance()
         inst1.name = "Auto_Filter_Bot"
         inst1.workdir = Path(".")
@@ -143,7 +133,6 @@ class StartupRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stored["s"], "exported-sess-1")
         fake_db.save_bot_session.assert_awaited_once()
 
-        # 2) Second boot: loads saved session from MongoDB
         inst2 = self._instance()
         inst2.name = "Auto_Filter_Bot"
         inst2.workdir = Path(".")
@@ -158,7 +147,6 @@ class StartupRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(inst2.storage.session_string, "exported-sess-1")
         inst2.export_session_string.assert_not_awaited()
 
-        # 3) Revoked saved session: deletes stale entry, clears storage, retries and saves new session
         inst3 = self._instance()
         inst3.name = "Auto_Filter_Bot"
         inst3.workdir = Path(".")

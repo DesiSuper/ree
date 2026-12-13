@@ -6,9 +6,6 @@ from database.users_chats_db import web_db
 
 dashboard_routes = web.RouteTableDef()
 
-# ─────────────────────────────────────────────────────────────────────────────
-# 🎨 DASHBOARD SPECIFIC CSS (just for the search bar and dropdown, cards are global)
-# ─────────────────────────────────────────────────────────────────────────────
 SEARCH_PANEL_CSS = """
 <style>
 /* ── Search zone ── */
@@ -216,9 +213,6 @@ body.light .grp-card.open .grp-open-title{color:#d40813;background:rgba(229,9,20
 """
 CARD_CSS = SEARCH_PANEL_CSS + GROUP_CARD_CSS
 
-# ─────────────────────────────────────────────────────────────────────────────
-# 🎬 SHARED GROUP & CARD ENGINE JS (Dashboard + Actor Profile Linked Media)
-# ─────────────────────────────────────────────────────────────────────────────
 GROUP_ENGINE_JS = """
 var isAdminView=false;
 var openGroups={};
@@ -889,9 +883,6 @@ async function saveGroupModal(){
 }
 """
 
-# ─────────────────────────────────────────────────────────────────────────────
-# 🎬 JS ENGINE — Smart Double Pre-fetching Engine Live Live
-# ─────────────────────────────────────────────────────────────────────────────
 JS_ENGINE = ("""
 var curOff=0,nextOff='',curCol='all',curPage=1;
 var searchReqId=0, nextPagePrefetch=null;
@@ -1092,16 +1083,12 @@ document.addEventListener('DOMContentLoaded',function(){
 });
 """)
 
-# 🎛️ Default mode dropdown state (centralized via DEFAULT_MEDIA_MODE in web_assets.py)
 _MODE_TG_LBL = '\U0001f5bc\ufe0f Poster'
 _MODE_NONE_LBL = '\U0001f4c4 Text'
 _DEF_MODE_LBL = _MODE_NONE_LBL if DEFAULT_MEDIA_MODE == 'none' else _MODE_TG_LBL
 _SEL_TG = ' selected' if DEFAULT_MEDIA_MODE == 'tg' else ''
 _SEL_NONE = ' selected' if DEFAULT_MEDIA_MODE == 'none' else ''
 
-# ─────────────────────────────────────────────────────────────────────────────
-# 🏠 SEARCH ZONE HTML
-# ─────────────────────────────────────────────────────────────────────────────
 SEARCH_ZONE = (
     '<div class="search-zone">'
       '<div class="search-box home-search-panel">'
@@ -1168,7 +1155,6 @@ SEARCH_ZONE = (
     '<div class="toast" id="toast"></div>'
 )
 
-# ✅ OPTIMIZATION 1: Pre-compile the entire body string ONCE when the app starts.
 DASHBOARD_BODY = DIRECTORY_FILTER_CSS + CARD_CSS + SEARCH_ZONE + f"<script>{JS_ENGINE}</script>"
 
 

@@ -1,8 +1,3 @@
-"""Utility commands — /id (ID inspector) aur /restart (hard restart).
-
-Pehle plugins/p_ttishow.py mein the; woh file admin-only bot mein bekaar
-hone ki wajah se hata di gayi (welcome/ban/export/leave features gaye).
-"""
 import gc
 import html
 import os
@@ -15,25 +10,17 @@ from info import ADMINS
 from utils import is_rate_limited
 
 
-# ======================================================
-# 🔄 CORE HARD RESTART SESSION MANAGER
-# ======================================================
 @Client.on_message(filters.command('restart') & filters.user(ADMINS))
 async def restart_bot(c, m):
     msg = await m.reply("<b>🔄 Restructuring Session Rebuilding...\nHard Restarting Bot Application Engine...</b>")
     with open('restart.txt', 'w') as f:
         f.write(f"{m.chat.id} {msg.id}")
 
-    # close sockets, garbage-collect, and start a fresh Python instance
     gc.collect()
     os.execl(sys.executable, sys.executable, "bot.py")
 
 
-# ======================================================
-# 🆔 ADVANCED ID INSPECTOR (/id)
-# ======================================================
 def get_media_file_id(msg):
-    """Extracts media object from message to get file_id and file_ref (Zero RAM Allocation)"""
     if not msg: return None, None
     for attr in ["photo", "video", "document", "audio", "voice", "animation", "sticker"]:
         media = getattr(msg, attr, None)

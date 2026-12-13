@@ -1,8 +1,3 @@
-"""One-off admin tool: /repair_library. Remove this file and restart after use.
-
-Works on the existing file collections only. It does not own any helpers used by
-indexing, search or streaming, so deleting this plugin won't break those paths.
-"""
 import asyncio
 import logging
 import random
@@ -113,17 +108,12 @@ async def _flush_messages(client, pending, run):
 
 
 async def _update_thumb(collection, doc, value, run):
-    # Recheck at write time: never overwrite a website poster or another
-    # process's newly saved thumbnail while this job was contacting Telegram.
     observed_thumb = doc["thumb_url"] if "thumb_url" in doc else {"$exists": False}
     revision = secrets.token_hex(16)
     result = await collection.update_one(
         {"$and": [{"_id": doc["_id"], "thumb_url": observed_thumb}, THUMB_QUERY]},
         {"$set": {**value, "thumb_revision": revision}})
     if result.modified_count:
-        # 🌟 Thumb file ka hissa hai — same file ka naya thumb SARI copies ke
-        # khali slots me bhar do. Asli thumb mile to NO_THUMB wali stale copies
-        # bhi sahi ho jayen; NO_THUMB kabhi kisi bhare hue thumb ko mitata nahi.
         empty_slots = [{"thumb_url": {"$exists": False}}, {"thumb_url": ""},
                        {"thumb_url": None}]
         if str(value.get("thumb_url", "")).startswith("TG_ID:"):
@@ -135,8 +125,6 @@ async def _update_thumb(collection, doc, value, run):
             skip_collections=[collection],
         )
         try:
-            # Cover revision har us group ko bump karo jo ye file dikha raha ho
-            # — thumb_col koi bhi collection ho.
             await groups.update_many({"thumb_fid": doc["_id"]},
                                      {"$set": {"thumb_revision": revision}})
         except Exception:
@@ -160,16 +148,12 @@ async def _repair_file(client, collection, doc, run, pending):
         run.errors += 1
         return
 
-    # A flood can occur mid-file. Keep flags so already-saved work is not
-    # counted twice and retry this file rather than silently skipping it.
     for attempt in range(4):
         msg = None
         try:
             try:
                 msg = await client.send_cached_media(chat_id=BIN_CHANNEL, file_id=fid)
             except BadRequest:
-                # BadRequest can also mean a bad destination or missing bot
-                # permissions. Do not permanently mark the file as broken.
                 run.errors += 1
                 logger.warning("Could not fetch cached media for %s", doc.get("_id"), exc_info=True)
                 return

@@ -1,4 +1,3 @@
-"""Quality/series group shortcuts on file cards."""
 import os
 import unittest
 from types import SimpleNamespace
@@ -104,8 +103,6 @@ class GroupSendTests(unittest.IsolatedAsyncioTestCase):
         markup = client.send_cached_media.await_args.kwargs['reply_markup']
         self.assertEqual(markup.inline_keyboard[0][0].callback_data, 'grp#7')
         self.assertEqual(markup.inline_keyboard[0][0].text, '♻️Send All 2 Quality')
-        # Stacked buttons need distinct colours too: Send All blue,
-        # Watch/Download green, Close red.
         self.assertEqual(markup.inline_keyboard[0][0].style, enums.ButtonStyle.PRIMARY)
         self.assertEqual(markup.inline_keyboard[1][0].style, enums.ButtonStyle.SUCCESS)
         self.assertEqual(markup.inline_keyboard[2][0].style, enums.ButtonStyle.DANGER)
@@ -158,7 +155,7 @@ class GroupSendTests(unittest.IsolatedAsyncioTestCase):
         await commands.send_group_files(client, query)
         query.answer.assert_awaited_once()
         self.assertIn('turned off', query.answer.await_args.args[0])
-        self.assertEqual(client.send_cached_media.await_count, 1)  # only the /start card
+        self.assertEqual(client.send_cached_media.await_count, 1)
 
     async def test_watch_card_does_not_reintroduce_group_button(self):
         client = SimpleNamespace(

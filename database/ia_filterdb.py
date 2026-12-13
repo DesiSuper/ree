@@ -19,15 +19,12 @@ from media_probe import should_probe_media
 
 logger = logging.getLogger(__name__)
 
-# ─────────────────────────────────────────────────────────
-# ⚙️ PYMONGO ASYNC CONNECTION — Memory-Leak & RAM Guard Optimized
-# ─────────────────────────────────────────────────────────
 client = AsyncMongoClient(
     DATABASE_URL,
     maxPoolSize=15,
-    minPoolSize=2,              # keep a couple of warm TLS connections for first-click latency
-    maxIdleTimeMS=300000,       # idle sockets stay warm for 5 min instead of reconnecting every 30 s
-    waitQueueTimeoutMS=10000,   # fail fast instead of hanging forever when the pool is saturated
+    minPoolSize=2,
+    maxIdleTimeMS=300000,
+    waitQueueTimeoutMS=10000,
     serverSelectionTimeoutMS=5000,
     connectTimeoutMS=10000,
     socketTimeoutMS=20000,
@@ -39,18 +36,13 @@ db = client[DATABASE_NAME]
 primary = db["Primary"]
 cloud   = db["Cloud"]
 archive = db["Archive"]
-# 🌟 Master — automatic, deduped union of Primary + Cloud + Archive. At index
-# time every file also lands here (mirror), but the same file_id is never
-# inserted twice — even when it comes from another source collection. Group
-# building and default search run on this, so one file is never scanned or
-# searched repeatedly and everything stays fast.
 master  = db["Master"]
-actors  = db["Actors"]  # 🎭 Database collection for actor profiles
-posts   = db["Posts"]   # 📝 New Posts (CMS) collection
-groups  = db["QualityGroups"]      # 🗂️ Quality/series groups; legacy collection name, separate from bot chats
-group_seq = db["QualityGroupSeq"]  # Counter for group numbers (1, 2, 3...)
-group_search_cursors = db["GroupSearchCursors"]  # Expiring large grouped-search snapshots
-recycle_bin = db["RecycleBin"]  # 🗑 Deleted files kept for admin-only restore
+actors  = db["Actors"]
+posts   = db["Posts"]
+groups  = db["QualityGroups"]
+group_seq = db["QualityGroupSeq"]
+group_search_cursors = db["GroupSearchCursors"]
+recycle_bin = db["RecycleBin"]
 
 COLLECTIONS = {
     "primary": primary,
@@ -60,67 +52,29 @@ COLLECTIONS = {
     "actors":  actors,
 }
 
-# ✅ DRY: COLLECTIONS also contains "actors", but its schema is not file-like
-# (file_ref / file_name / thumb_url). That is why ensure_indexes(), delete_files()
-# and warmup.py each had their own `if name == "actors": continue` checks
-# (twice in warmup.py). Miss one spot and it would try to send an actor's
-# ObjectId as a Telegram file_id. Now only this file-schema subset is used;
-# no duplicate exclusions remain.
 FILE_COLLECTIONS = {k: v for k, v in COLLECTIONS.items() if k != "actors"}
 
 
 def _master_col():
-    """Master collection handle, ya None (tests/legacy deployments jahan Master nahi).
-
-    ✅ DRY: Master optional mirror hai — tests apna FILE_COLLECTIONS dict dete hain
-    jisme Master hota hi nahi, aur purane deployments me bhi nahi hoga. Har
-    Master-touching code-path isi se handle leta hai: na ho to bilkul skip.
-    """
     return FILE_COLLECTIONS.get("master")
 
 
 def source_file_collections():
-    """Authoritative source copies (Primary/Cloud/Archive) — Master mirror bina.
-
-    Master ek derived mirror hai: kisi bhi "kya file abhi zinda hai?" wale sawal
-    ka jawab sources se hi dena chahiye, warna stale mirror galat jawab dega.
-    """
     return {k: v for k, v in FILE_COLLECTIONS.items() if k != "master"}
 
 
 def _master_cols_for_groups():
-    """Group-building ke liye scan/search karne wale collections.
-
-    Master ho to sirf wahi (deduped union — ek file ek baar, teen collections
-    scan karne ki zaroorat nahi). Na ho to purana fallback: teeno sources.
-    (Globals call-time par padhe jaate hain taaki tests apne fakes patch kar saken.)
-    """
     mcol = _master_col()
     if mcol is not None:
         return [mcol]
     return [primary, cloud, archive]
 
 
-# ─────────────────────────────────────────────────────────
-# 🌟 MASTER MIRROR ENGINE — insert-only, first copy wins
-# ─────────────────────────────────────────────────────────
 async def _insert_missing_into_master(docs, tag="primary"):
-    """File docs ko Master me mirror karta hai — nayi insert, purani par tag.
-
-    Dedup rule (user requirement): ek baar jo file Master me aa gayi, wo doosre
-    collection se dobara Master me NA aayegi — file fields kabhi overwrite nahi
-    hote (first copy wins). 🏷️ Tag model (user: "collections = tags"): har source
-    collection jahan file index hui, Master doc ke `sources` list me aa jata hai
-    ($addToSet) — re-index doosre collection me = sirf tag add.
-
-    Returns: number of docs newly mirrored (tag updates count nahi hote).
-    """
     mcol = _master_col()
     if mcol is None:
         return 0
     docs = [d for d in docs if d and d.get("_id") is not None]
-    # 🙈 master_hidden (Master-only delete): flagged copies dobara mirror nahi
-    # hoti — unhide (recycle restore) ya nayi copy index hone tak catalog se gayab.
     docs = [d for d in docs if not d.get("master_hidden")]
     if not docs:
         return 0
@@ -129,7 +83,6 @@ async def _insert_missing_into_master(docs, tag="primary"):
         existing = {
             d["_id"] async for d in mcol.find({"_id": {"$in": [d["_id"] for d in docs]}}, {"_id": 1})
         }
-        # 🏷️ Jahan file pehle se hai — sirf sources tag add (fields kabhi nahi).
         if existing:
             try:
                 await mcol.update_many({"_id": {"$in": list(existing)}}, {"$addToSet": {"sources": tag}})
@@ -143,7 +96,6 @@ async def _insert_missing_into_master(docs, tag="primary"):
             ins = getattr(res, "inserted_count", None)
             return len(ops) if ins is None else int(ins)
         except BulkWriteError as bwe:
-            # Race: kisi aur ne isi file ka mirror insert kar diya — fine, dedup hi hai.
             return int((bwe.details or {}).get("nInserted") or 0)
     except Exception:
         logger.warning("Master mirror write failed (source copies are safe)", exc_info=True)
@@ -151,13 +103,6 @@ async def _insert_missing_into_master(docs, tag="primary"):
 
 
 async def prune_master_orphans(ids):
-    """Jin file_ids ka koi source copy na bache, unke Master mirror hata do.
-
-    Invariant: Master me file tab tak hai jab tak uska kam se kam ek source
-    (Primary/Cloud/Archive) copy zinda hai. Delete ke baad mirror stale na rahe,
-    isliye last source copy jaate hi mirror bhi jaata hai. Master khud kabhi
-    Recycle Bin me nahi jaata — restore par mirror dobara ban jaata hai.
-    """
     mcol = _master_col()
     if mcol is None or not ids:
         return 0
@@ -172,7 +117,7 @@ async def prune_master_orphans(ids):
                     still_live.add(doc["_id"])
             except Exception:
                 logger.warning("Master orphan check failed (%s)", col.name, exc_info=True)
-                return removed  # shak ho to mirror rehne do — delete safe side
+                return removed
         gone = [fid for fid in chunk if fid not in still_live]
         if gone:
             try:
@@ -183,11 +128,6 @@ async def prune_master_orphans(ids):
     return removed
 
 async def _pull_master_tags(ids, tag):
-    """🏷️ Tag model: ek source copy jaate hi Master ke sources[] se tag hata do.
-
-    Views/copies lookups abhi asli copies se chalte hain (user rule: source
-    filter real copies match kare) — ye tag model ka sachai-metadata hai.
-    """
     mcol = _master_col()
     if mcol is None or not ids or not tag:
         return
@@ -197,23 +137,18 @@ async def _pull_master_tags(ids, tag):
         logger.warning("Master sources pull failed", exc_info=True)
 
 
-# ⚡ GLOBAL STATUS EXPENSIVE COUNT CACHE
 _stats_cache = None
 _stats_cache_time = 0
-STATS_CACHE_TTL = 60  
+STATS_CACHE_TTL = 60
 
-# ─────────────────────────────────────────────────────────
-# ⚡ INDEXES — Dynamic Configuration
-# ─────────────────────────────────────────────────────────
 async def ensure_indexes():
-    # 1. File-collection indexes (actors has a different schema; its indexes are built below)
     for name, col in FILE_COLLECTIONS.items():
         try:
             if USE_CAPTION_FILTER:
                 await col.create_index([("file_name", "text"), ("caption", "text")], name=f"{name}_text", default_language="none")
             else:
                 await col.create_index([("file_name", "text")], name=f"{name}_text", default_language="none")
-            
+
             await col.create_index("file_name", name=f"{name}_filename_idx")
             await col.create_index([("added_on", -1)], name=f"{name}_added_on_idx")
             await col.create_index("group_id", sparse=True, name=f"{name}_group_idx")
@@ -222,7 +157,6 @@ async def ensure_indexes():
             if "already exists" in str(e) or "IndexKeySpecsConflict" in str(e) or "IndexOptionsConflict" in str(e): pass
             else: logger.warning(f"Index warning [{name}]: {e}")
 
-    # 2. Actors Specific Indexes
     try:
         await actors.create_index([("name", "text")], name="actors_name_text", default_language="none")
         logger.info("✅ Actor Profile System Indexes OK")
@@ -230,7 +164,6 @@ async def ensure_indexes():
         if "already exists" not in str(e) and "IndexKeySpecsConflict" not in str(e) and "IndexOptionsConflict" not in str(e):
             logger.warning(f"Actor Index warning: {e}")
 
-    # 2b. Quality-groups indexes (+ cleanup of the 2 indexes accidentally built on the bot's "Groups" collection)
     for _old in ("groups_members_idx", "groups_name_idx"):
         try:
             await db["Groups"].drop_index(_old)
@@ -240,20 +173,17 @@ async def ensure_indexes():
         await groups.create_index("members", name="qg_members_idx")
         await groups.create_index("auto_keys", name="qg_autokeys_idx")
         await groups.create_index("name", name="qg_name_idx")
-        # Group-first search: group ke naam + uski files ke naam par text index (file-search jaisa)
         await groups.create_index([("name", "text"), ("files.name", "text")], name="qg_text_idx", default_language="none")
     except Exception as e:
         if "already exists" not in str(e) and "IndexKeySpecsConflict" not in str(e) and "IndexOptionsConflict" not in str(e):
             logger.warning(f"QualityGroups Index warning: {e}")
 
-    # Large grouped-search continuations are immutable and expire automatically.
     try:
         await group_search_cursors.create_index("expires_at", expireAfterSeconds=0,
                                                 name="group_search_cursor_ttl")
     except Exception as e:
         logger.warning(f"Group search cursor TTL index warning: {e}")
 
-    # Deleted files live outside the searchable collections; one entry per source copy.
     try:
         await recycle_bin.create_index([("source_col", 1), ("file_id", 1)],
                                        unique=True, name="recycle_file_idx")
@@ -262,7 +192,6 @@ async def ensure_indexes():
         if "already exists" not in str(e) and "IndexKeySpecsConflict" not in str(e):
             logger.warning(f"Recycle Bin Index warning: {e}")
 
-    # 3. Posts Specific Indexes (NEW)
     try:
         await posts.create_index([("title", "text"), ("tags", "text")], name="posts_search_idx")
         logger.info("✅ Posts CMS Search Indexes OK")
@@ -270,9 +199,6 @@ async def ensure_indexes():
         if "already exists" not in str(e) and "IndexKeySpecsConflict" not in str(e):
             logger.warning(f"Posts Index warning: {e}")
 
-# ─────────────────────────────────────────────────────────
-# 📊 DB STATS
-# ─────────────────────────────────────────────────────────
 async def db_count_documents():
     global _stats_cache, _stats_cache_time
     now = time.time()
@@ -283,7 +209,7 @@ async def db_count_documents():
         p_task = primary.estimated_document_count()
         c_task = cloud.estimated_document_count()
         a_task = archive.estimated_document_count()
-        
+
         thumb_query = {"thumb_url": {"$exists": True, "$type": "string", "$ne": "NO_THUMB"}}
         pt_task = primary.count_documents(thumb_query)
         ct_task = cloud.count_documents(thumb_query)
@@ -291,8 +217,6 @@ async def db_count_documents():
 
         p, c, a, pt, ct, at = await asyncio.gather(p_task, c_task, a_task, pt_task, ct_task, at_task)
 
-        # 🌟 Master = unique files (deduped union) — total se alag dikhata hai kyunki
-        # ek hi file Primary+Cloud dono me ho sakti hai, Master me sirf ek baar.
         mcol = _master_col()
         if mcol is not None:
             m, mt = await asyncio.gather(mcol.estimated_document_count(), mcol.count_documents(thumb_query))
@@ -314,12 +238,6 @@ async def db_count_documents():
 
 
 async def get_saved_group_counts():
-    """Count saved QualityGroups records; old/unknown types are quality groups.
-
-    Records are counted as stored, including legacy singletons retained for repair.
-    Telegram chat records in the separate Groups collection are not included.
-    Errors propagate so the stats page can distinguish an outage from zero groups.
-    """
     pipeline = [{"$group": {
         "_id": {"$cond": [{"$eq": [{"$ifNull": ["$group_type", "quality"]}, "series"]}, "series", "quality"]},
         "count": {"$sum": 1},
@@ -334,15 +252,7 @@ async def get_saved_group_counts():
     return {"total": counts["quality"] + counts["series"], **counts}
 
 
-# ─────────────────────────────────────────────────────────
-# 🗂️ UNIVERSAL DIRECTORY COUNTS (actors / apps / websites)
-# ✅ DRY + FAST: this 4-line block was copied in 3 places (commands./stats,
-# commands.ui_cb, web/stats_routes). Now there is one helper, and the three
-# count_documents calls used to run sequentially (3 round-trips) — they are now
-# parallel via asyncio.gather, saving ~2 round-trips on the stats page/command.
-# ─────────────────────────────────────────────────────────
 async def get_directory_counts():
-    """Returns (total, actors, apps, websites); all 0 on DB failure."""
     try:
         total, apps, websites = await asyncio.gather(
             actors.count_documents({}),
@@ -355,15 +265,7 @@ async def get_directory_counts():
         return 0, 0, 0, 0
 
 
-# ─────────────────────────────────────────────────────────
-# 📝 POSTS CMS CATEGORY COUNTS
-# ✅ DRY: this same aggregation was written separately in commands.py (_get_post_stats)
-# and web/stats_routes.py. Instead of loading the whole array into RAM, MongoDB
-# does the group-by. The posts collection handle is also shared now
-# (web/post_routes.py used to build its own `motor_db.db["Posts"]`).
-# ─────────────────────────────────────────────────────────
 async def get_post_category_counts():
-    """Returns (total, movies, web_series, app_video, adult)."""
     counts = {}
     try:
         pipeline = [{"$group": {"_id": {"$ifNull": ["$category", "Uncategorized"]},
@@ -378,33 +280,9 @@ async def get_post_category_counts():
             counts.get("App Video", 0),
             counts.get("Porn", 0))
 
-# ─────────────────────────────────────────────────────────
-# 📐 MEDIA META (resolution + container) — INDEX-TIME CAPTURE
-# ✅ width / height / mime_type Telegram se SIRF indexing ke waqt milte hain.
-# Inhe baad me nikaalne ke liye poora channel dobara scan karna padega
-# (flood-wait + ghante), isliye ye teen fields abhi hi save kar lete hain —
-# aage se "1080p only", "mkv only", aspect-ratio jaise filter isi se banenge.
-# Document par width/height hota hi nahi (getattr se safe) aur mime_type kabhi
-# None bhi ho sakta hai, isliye dono ke liye sane default (0 / "") rakhe hain.
-#
-# ⚠️ v2 (2026-09-25, bug report: sab par 1280×720): Telegram ke w/h attributes
-# par aankh-band bharosa GALAT nikla — uploader ne 1080p file par bhi default
-# 1280×720 likh rakha tha. Isliye ab media_probe.py file ke ACTUAL BYTES
-# (container header) se asli w/h/duration nikalta hai, aur probed values
-# Telegram attributes ko OVERRIDE karti hain (neeche `probed` param). Version
-# bump se purane (v1, possibly-jhoothe) docs migration me dobara uthenge aur
-# probe se sach likha jayega — ye re-run ek baar ka hai, uske baad v2 final.
-# ─────────────────────────────────────────────────────────
-META_SCHEMA_VERSION = 2  # v1 → Telegram attrs copy; v2 → probed real w/h/duration
+META_SCHEMA_VERSION = 2
 
 def build_media_meta(media, probed=None):
-    """media object se {v, w, h, mime} dict banata hai (pure function — testable).
-
-    `probed` = media_probe.probe_telegram_file() ka result ({w, h, duration}).
-    File ke actual bytes se nikle w/h Telegram attributes se ZYADA sachche hain
-    (uploader aksar default 1280×720 likh deta hai), isliye probed dims mile to
-    wahi likhte hain. probed None/partial ho to attributes (purana behaviour).
-    """
     w = int(getattr(media, "width", 0) or 0)
     h = int(getattr(media, "height", 0) or 0)
     if probed:
@@ -422,42 +300,14 @@ def build_media_meta(media, probed=None):
     }
 
 def msg_media(msg):
-    """Telegram message se asli media object (video/document/...) nikalta hai; na ho to None.
-
-    ✅ DRY: ye helper pehle web/search_api.py me `_msg_media` ke naam se tha.
-    Meta-migration plugin ko bhi wahi chahiye, isliye yahan ek hi jagah rakha.
-    """
     return getattr(msg, msg.media.value, None) if getattr(msg, "media", None) else None
 
-# ─────────────────────────────────────────────────────────
-# 🎬 ASLI MEDIA TYPE — "document" me chhupi video/audio bhi pakadta hai
-# ⚠️ YE WOH GADBAD HAI JO REPAIR HOGI: kuch asli video files Telegram par
-#    "document" ki tarah store ho gayi thi (client ne unhe file ki tarah bheja,
-#    video ki tarah nahi), to index ke waqt `type(media).__name__` = "document"
-#    likh diya gaya. File khud video hai — uska mime_type `video/mp4` /
-#    `video/x-matroska` hota hai. Isliye document ke liye mime_type dekh kar
-#    asli type nikalte hain, taaki galat type wapas se na bane.
-#
-# ⚠️ LEKIN: Document object par `duration` / `width` / `height`
-#    ATTRIBUTE HI NAHI HOTA (sirf file_id, file_name, mime_type, file_size,
-#    thumbs). To aisi file ka duration/w/h is tarah NAHI mil sakta — uske liye
-#    file download karke probe karna padega (ya dobara index). Sirf TYPE theek
-#    ho jayega, aur ye bhi bina re-index ke.
-#
-# ℹ️ `image/*` (jpg/png/gif document) jaan-boojhkar nahi chhedte — Telegram
-#    khud unhe document hi rakhta hai, aur search UI video/document maangta hai.
-# ─────────────────────────────────────────────────────────
 _DOC_MIME_TYPE_MAP = (
     ("video/", "video"),
     ("audio/", "audio"),
 )
 
 def media_true_type(media):
-    """Media ka asli type — Telegram object se, warna mime_type se.
-
-    Document jo asli me video/audio hai use "video"/"audio" deta hai (pure
-    function, isliye seedhe testable).
-    """
     obj_type = type(media).__name__.lower()
     if obj_type != "document":
         return obj_type
@@ -467,40 +317,7 @@ def media_true_type(media):
             return real
     return obj_type
 
-# ─────────────────────────────────────────────────────────
-# 🔄 OLD-INDEX META MIGRATION (duration + width/height + mime_type)
-# ✅ Purani indexed files me ye fields missing hain (baad me add hue the).
-# Inhe nikaalne ke liye poora channel dobara index karne ki zaroorat NAHI —
-# DB me saved `file_ref` (Telegram file_id) se hi file cached-media ki tarah
-# wapas mangwa sakte hain, aur jo message milta hai usme duration / width /
-# height / mime_type sab hota hai (warmup.py bilkul yahi karta hai).
-#
-# ⚠️ Jo is tarah NAHI mil sakta: msg_id / chat_id / msg_date (asli upload date).
-#    Unke liye channel ko dobara index karna hi padega.
-# ─────────────────────────────────────────────────────────
 def build_meta_migration_query():
-    """Jin docs me duration ya meta adhoora hai, unka mongo filter.
-
-    - `meta.v` missing/!= current  → meta kabhi likha hi nahi gaya, ya purana
-      schema (v1 docs dobara uthenge — unke w/h Telegram attributes se copy hue
-      the jo jhoothe ho sakte hain; v2 run me probe se asli dims likhenge).
-      ℹ️ v1→v2 re-run ek baar ka hai (audio/PDF docs bhi ek baar chhuenge —
-      unpar probe skip hota hai, sirf v2 finalize hota hai; query simple rakhne
-      ke liye inhe exclude nahi kiya).
-    - `file_type` "document" hai par `meta.mime` video/audio ka → asli me video/audio
-      file galat tarah se index hui thi (mime_type se pakad kar theek karte hain).
-      ℹ️ Ye files Telegram par ASLI VIDEO hain (play bhi hoti hain) — sirf DB
-      me purane code ke bug se "document" likh gaya tha. Isliye inhe fetch karne
-      par poora Video object milta hai, aur duration + w + h + mime + type sab
-      ek saath theek ho jaata hai.
-    - `meta.err` wale (tooti hui file_ref) skip — warna har run me dobara fail honge
-
-    ℹ️ "duration adhoora" wala branch jaan-boojhkar NAHI hai: jo doc par
-    `meta.v` already set hai uski duration 0 hi rahegi (Document object par
-    duration attribute hota hi nahi), to wo har run me dobara uthati — bina koi
-    fayda. Pehli baar process hone ke baad doc query se apne aap nikal jaati hai.
-    (Document-as-video ka duration ab probe se mil jaata hai — attributes se nahi.)
-    """
     return {
         "$and": [
             {"meta.err": {"$exists": False}},
@@ -515,21 +332,6 @@ def build_meta_migration_query():
     }
 
 async def apply_media_meta_update(col, file_id, media, current_type=None, probed=None):
-    """Fetched media object se duration + meta.w/h/mime DB me likh deta hai.
-
-    duration sirf tab likhte hain jab media par ho — documents par duration
-    attribute hota hi nahi, aur unki legit 0 duration overwrap nahi karni.
-    `meta.err` hata deta hai (agli baar query me dobara na aaye).
-
-    🎬 `current_type` diya ho to galat `file_type` bhi theek karta hai:
-    document likha hai par asli me video/audio hai (mime_type se pata chalta
-    hai) → "video"/"audio" likh deta hai. Isse wo doc query se nikal jaata hai,
-    to ye ek hi baar chalta hai (infinite loop nahi hota).
-
-    🔍 `probed` (media_probe se asli w/h/duration) mile to wahi jeetta hai —
-    Telegram attributes uploader ke likhe hote hain aur jhoothe ho sakte hain
-    (1280×720 default wala bug), jabki probe file ke actual bytes se bolta hai.
-    """
     meta = build_media_meta(media, probed)
     set_payload = {f"meta.{k}": v for k, v in meta.items()}
 
@@ -555,22 +357,12 @@ async def apply_media_meta_update(col, file_id, media, current_type=None, probed
         {"_id": file_id},
         {"$set": set_payload, "$unset": {"meta.err": ""}},
     )
-    # 🌟 Meta/duration/file_type bhi file ka hissa hai: repair ka fresh/probed
-    # data (ground truth) SARI copies par force apply hota hai.
     await propagate_file_fields(file_id, set_fields=set_payload,
                                 unset_fields=["meta.err"], skip_collections=[col])
     return meta
 
 
-# ─────────────────────────────────────────────────────────
-# 💾 SAVE FILE
-# ─────────────────────────────────────────────────────────
 async def file_already_indexed(media, collection_type="primary"):
-    """True agar ye file is collection me pehle se hai (save_file 'dup' deta).
-
-    ✅ Index plugin isse PEHLE check karta hai, taaki duplicate file ke liye
-    2-6 MB probe download bekaar na ho (re-index par hazaaron files duplicate hoti hain).
-    """
     try:
         file_id = unpack_new_file_id(media.file_id)
         if not file_id:
@@ -578,10 +370,9 @@ async def file_already_indexed(media, collection_type="primary"):
         col = COLLECTIONS.get(collection_type, primary)
         return bool(await col.find_one({"_id": file_id}, {"_id": 1}))
     except Exception:
-        return False  # shak ho to normal flow (save_file khud dup pakad leta hai)
+        return False
 
 def _prepare_file_fields(media, probed=None):
-    """Build normalized metadata fields for save_file() and save_files_batch()."""
     file_id = unpack_new_file_id(media.file_id)
     if not file_id:
         return None, None, None
@@ -627,9 +418,6 @@ async def save_file(media, collection_type="primary", probed=None):
             return "dup"
 
         meta = fields["meta"]
-        # ✅ meta ko dotted keys ($set: {"meta.w": ...}) se likhna zaroori hai —
-        # agar poora "meta" sub-document ek $set me bhejte, to future me kisi
-        # naye meta field ke backfill ka data isi write se mit jaata.
         update_set = {
             "file_ref":  fields["file_ref"],
             "file_name": fields["file_name"],
@@ -651,7 +439,6 @@ async def save_file(media, collection_type="primary", probed=None):
         if unset_payload: update_payload["$unset"] = unset_payload
 
         await col.update_one({"_id": file_id}, update_payload, upsert=True)
-        # 🌟 Master mirror: source save ke saath-saath Master me bhi (agar na ho).
         if collection_type != "master":
             mirror_doc = {"_id": file_id, **fields, "added_on": time.time()}
             if caption:
@@ -664,10 +451,6 @@ async def save_file(media, collection_type="primary", probed=None):
 
 
 async def save_files_batch(medias, collection_type="primary"):
-    """Insert a batch of media objects using 1 duplicate lookup + 1 bulk_write.
-
-    Returns (saved, duplicate, errors).
-    """
     if not medias:
         return 0, 0, 0
     col = COLLECTIONS.get(collection_type, primary)
@@ -709,11 +492,6 @@ async def save_files_batch(medias, collection_type="primary"):
     duplicate += len(existing_ids)
     ops = [InsertOne(doc) for fid, doc in candidates.items() if fid not in existing_ids]
 
-    # 🌟 Master mirror — indexing ke waqt har file Master me bhi (deduped):
-    # ye chahe target collection me nayi ho ya wahan duplicate — Master me sirf
-    # tab aayegi jab wahan pehle se na ho ("ek baar aaya, dobara nahi").
-    # Ye source ke result counters (saved/duplicate/errors) ko chhu-ta bhi nahi —
-    # indexing bilkul pehle jaisa hi chalta hai.
     if collection_type != "master":
         await _insert_missing_into_master(list(candidates.values()), tag=collection_type)
 
@@ -739,9 +517,6 @@ async def save_files_batch(medias, collection_type="primary"):
     return saved, duplicate, errors
 
 
-# ─────────────────────────────────────────────────────────
-# 🌟 MASTER SYNC — one-time backfill + gap healer
-# ─────────────────────────────────────────────────────────
 _MASTER_SYNC_STATE = {"running": False}
 
 def is_master_sync_running():
@@ -749,17 +524,6 @@ def is_master_sync_running():
 
 
 async def sync_master_collection(batch_size=500):
-    """Primary/Cloud/Archive ki har file ka Master me mirror banao (jo missing ho).
-
-    Ye wahi index-time mirror rule follow karta hai: ek hi file_id Master me
-    sirf ek baar — pehli copy rehti hai (first copy wins), overwrite nahi.
-    Duplicate source copies (same file Primary me bhi, Cloud me bhi) apne aap
-    ek hi Master entry par converge ho jaati hain. Chunked bulk writes RAM-safe
-    hain, isliye lakhs wale DB par bhi chal jaata hai.
-
-    Returns stats dict: {"scanned", "copied", "existing", "errors"} ya None agar
-    Master collection hi maujood na ho (tests/legacy).
-    """
     mcol = _master_col()
     if mcol is None:
         return None
@@ -779,7 +543,7 @@ async def sync_master_collection(batch_size=500):
                         stats["copied"] += mirrored
                         stats["existing"] += len(buf) - mirrored
                         buf = []
-                        await asyncio.sleep(0)  # event loop ko saans lene do
+                        await asyncio.sleep(0)
                 if buf:
                     mirrored = await _insert_missing_into_master(buf, tag=name)
                     stats["copied"] += mirrored
@@ -787,7 +551,6 @@ async def sync_master_collection(batch_size=500):
             except Exception as e:
                 logger.error(f"Master sync failed while scanning {name}: {e}")
                 stats["errors"] += 1
-        # 🏷️ Purani Master rows jinme sources[] nahi — asli copies se bhar do.
         try:
             missing = [d["_id"] async for d in mcol.find({"sources": {"$exists": False}}, {"_id": 1})]
             for fid in missing:
@@ -807,17 +570,11 @@ async def sync_master_collection(batch_size=500):
 
 
 async def master_needs_backfill():
-    """True agar Master abhi khali hai par sources me files hain (first migration).
-
-    Startup par ek baar auto-backfill chalane ke liye — normal restarts par
-    (Master bhar chuka ho) ye False deta hai, koi scan nahi hota.
-    """
     mcol = _master_col()
     if mcol is None:
         return False
     try:
         if await mcol.estimated_document_count():
-            # 🏷️ Legacy rows (sources[] se pehle deploy): ek baar tag backfill chahiye.
             return bool(await mcol.count_documents({"sources": {"$exists": False}}, limit=1))
         counts = await asyncio.gather(
             *(col.estimated_document_count() for col in source_file_collections().values())
@@ -829,17 +586,6 @@ async def master_needs_backfill():
 
 async def propagate_file_fields(file_id, set_fields=None, unset_fields=None,
                                 guard=None, skip_collections=()):
-    """Ek file ke changed fields uski SARI copies (Primary/Cloud/Archive/Master) par.
-
-    Ek file ka thumbnail/caption/meta jahan bhi index ho — sab jagah SAME rehna
-    chahiye, isliye ek copy par hua badlav har collection ki copy me apply hota hai.
-
-    • `guard`: optional extra filter jo HAR copy par lagta hai — jaise auto-fill
-      admin ke permanent thumb ko kabhi overwrite na kare.
-    • `skip_collections`: copies jo caller ne khud update ki hain (collection key,
-      collection name ya collection object — sab chalte hain).
-    • Ek copy fail ho to sirf warning — main write kabhi block nahi hota.
-    """
     upd = {}
     clean_set = {k: v for k, v in (set_fields or {}).items()}
     if clean_set:
@@ -865,13 +611,6 @@ async def propagate_file_fields(file_id, set_fields=None, unset_fields=None,
 
 async def propagate_file_edit(file_id, *, name=None, caption=None,
                               quality=None, clear_quality=False):
-    """Ek file ki rename/caption/quality edit ko uski SARI copies par le jao.
-
-    Web editor se naam badalne par Master mirror (aur doosre source copies) stale
-    reh jaate the — Master-based search purana naam dikhata tha. Ab har copy par
-    same fields update hote hain. Ye helper idempotent hai: jis copy ko caller
-    ne khud update kiya tha, uspar dobara same $set lagana harmless hai.
-    """
     set_fields = {}
     if name is not None:
         set_fields["file_name"] = name
@@ -885,16 +624,13 @@ async def propagate_file_edit(file_id, *, name=None, caption=None,
         unset_fields=["quality_override"] if clear_quality else None,
     )
 
-# ─────────────────────────────────────────────────────────
-# 🔍 REGEX BUILDER WITH SHORT-QUERY SHIELD
-# ─────────────────────────────────────────────────────────
 ALLOWED_SHORT = {"hd", "4k", "3d", "8k", "5.1", "7.1", "kg", "rr", "uhd", "hevc", "x265", "x264"}
 
 def _build_regex(query: str):
     query = query.strip()
     if not query: return None
     q_lower = query.lower()
-    
+
     if len(query) < 2 or (len(query) == 2 and q_lower not in ALLOWED_SHORT): return None
     if ' ' not in query: raw = r'(\b|[\.\+\-_])' + re.escape(query) + r'(\b|[\.\+\-_])'
     else: raw = re.escape(query).replace(r'\ ', r'.*[\s\.\+\-_]')
@@ -902,36 +638,16 @@ def _build_regex(query: str):
     try: return re.compile(raw, flags=re.IGNORECASE)
     except Exception: return re.compile(re.escape(query), flags=re.IGNORECASE)
 
-# ─────────────────────────────────────────────────────────
-# 📑 SHARED PROJECTION (previously typed out verbatim in 7 places)
-# ✅ meta bhi projection me hai — web/search API ko resolution & container
-# chahiye hoti hai (filter/dropdown ke liye), aur yeh sirf ~40 bytes/doc ka hai.
-# ─────────────────────────────────────────────────────────
 FILE_PROJECTION = {"_id": 1, "file_name": 1, "file_size": 1, "file_type": 1,
                    "file_ref": 1, "caption": 1, "thumb_url": 1, "thumb_revision": 1, "duration": 1,
                    "duration_seconds": 1, "meta": 1, "quality_override": 1, "group_id": 1, "group_auto_excluded": 1}
 FILE_PROJECTION_SCORED = {**FILE_PROJECTION, "score": {"$meta": "textScore"}}
 
-# ─────────────────────────────────────────────────────────
-# 🖼️ RESOLUTION TEXT (poster/poster-text chip ke liye)
-# User ki requirement: "jo resolution rahega wahi show karega" — isliye yahan
-# koi '720p'/'1080p' guess nahi hai. 1280×720 par "1280×720", 1245×655 par
-# "1245×655" — jaisa hai waisa.
-# ─────────────────────────────────────────────────────────
-# filename me explicit "1280x720" likha ho to (purani files ke liye fallback).
-# ⚠️ digits aur 'x' ke beech me SPACE allowed nahi — "2021 x265" (saal + codec)
-# jaisi aam filename par "2021×265" galat resolution nikal aata tha.
 _FILENAME_RES_RE = re.compile(r"\b(\d{3,4})[x×](\d{3,4})\b", re.IGNORECASE)
-# resolution ki sanity range (chhota ~320x240, bada ~8K)
 _RES_MIN_W, _RES_MAX_W = 320, 7680
 _RES_MIN_H, _RES_MAX_H = 200, 4320
 
 def get_resolution_text(width, height, file_name=""):
-    """Asli resolution '1280×720' format me deta hai; na mile to khaali string.
-
-    Resolution pata na chale (meta missing ya 0) to khaali — UI me chip banta hi
-    nahi (duration chip jaise hi null-tolerant behaviour).
-    """
     try:
         w = int(width or 0)
         h = int(height or 0)
@@ -941,7 +657,6 @@ def get_resolution_text(width, height, file_name=""):
     if w > 0 and h > 0:
         return f"{w}×{h}"
 
-    # meta khali (purani file) — filename me explicit resolution likha ho to use kalo
     if file_name:
         m = _FILENAME_RES_RE.search(str(file_name))
         if m:
@@ -951,25 +666,15 @@ def get_resolution_text(width, height, file_name=""):
     return ""
 
 def doc_resolution_text(doc):
-    """DB doc se resolution text (meta missing/None hone par bhi safe)."""
     meta = doc.get("meta") or {}
     return get_resolution_text(meta.get("w", 0), meta.get("h", 0), doc.get("file_name", ""))
 
-# ─────────────────────────────────────────────────────────
-# 🧩 QUERY → MONGO FILTER BUILDER (single source of truth)
-# ✅ DRY: this is the same logic that was written separately in both _search()
-# and get_search_results() before (clean_query → strict_query → $text, else
-# regex $or, and $and wrap when lang is set). The two copies could diverge at
-# any time — bot and web could run different filters on the same query; now it is built in one place.
-# ─────────────────────────────────────────────────────────
 def _strict_text_query(raw_query: str) -> str:
-    """Strips quotes and builds a strict $text query with each word individually quoted"""
     clean = (raw_query or "").replace('"', '').replace("'", "").strip()
     words = clean.split()
     return " ".join(f'"{w}"' for w in words)
 
 def build_query_filter(raw_query: str, regex, lang=None):
-    """Returns (mongo_filter, is_text_search); (None, False) when no match can be built"""
     strict_query = _strict_text_query(raw_query)
     if strict_query:
         flt = {"$text": {"$search": strict_query}}
@@ -987,7 +692,6 @@ def build_query_filter(raw_query: str, regex, lang=None):
     return None, False
 
 def _apply_group_filter(flt, exclude_grouped=False, grouped_only=False):
-    """Apply group membership filtering, with exclusion taking precedence."""
     if exclude_grouped:
         return {"$and": [flt, {"group_id": {"$exists": False}}]}
     if grouped_only:
@@ -996,20 +700,13 @@ def _apply_group_filter(flt, exclude_grouped=False, grouped_only=False):
 
 
 def _tag_docs(docs, col_name: str):
-    """Fills file_id/source_col on each doc (needed by both UI and JSON)"""
     for doc in docs:
         doc["file_id"] = doc["_id"]
         doc["source_col"] = col_name
     return docs
 
-# ─────────────────────────────────────────────────────────
-# 🚀 SMART SEARCH
-# ─────────────────────────────────────────────────────────
 async def _search(col, raw_query: str, regex, offset: int, limit: int, lang=None, bypass_count=False, exclude_grouped=False, grouped_only=False, cached_total=None):
-    """cached_total: caller ke paas isi query ka pehle se count ho to dobara
-    count_documents na chale (bot pagination har page par poora count karta tha)."""
     flt, is_text = build_query_filter(raw_query, regex, lang)
-    # 🌟 Group tags (actors/caption) + '#N' id search (group_tag_search_flt).
     flt, is_text = await group_tag_search_flt(raw_query, regex, flt, is_text)
     if not flt:
         return [], 0
@@ -1025,11 +722,8 @@ async def _search(col, raw_query: str, regex, offset: int, limit: int, lang=None
             _tag_docs(docs, col_name)
             count = 0 if bypass_count else (cached_total if cached_total is not None else await col.count_documents(flt))
             return docs, count
-        # An exhausted text page is not an empty text search. Falling back to a
-        # differently sorted regex stream midway would repeat or skip files.
         if offset and await col.find(flt, {"_id": 1}).limit(1).to_list(length=1):
             return [], 0
-        # text search came back empty — the regex fallback below runs
         flt, is_text = build_query_filter("", regex, lang)
         if not flt:
             return [], 0
@@ -1047,25 +741,16 @@ async def get_count(col, flt, bypass):
     if bypass: return 1000
     return await col.count_documents(flt)
 
-# ─────────────────────────────────────────────────────────
-# 🌐 PUBLIC SEARCH API (NEW UPGRADE: CROSS-COLLECTION MERGE)
-# ─────────────────────────────────────────────────────────
 async def get_search_results(query, max_results, offset=0, lang=None, collection_type="primary", bypass_count=False, cached_counts=None, counts_out=None, exclude_grouped=False, grouped_only=False):
     if collection_type == "all" and _master_col() is not None:
-        # 🌟 All = Master catalog (user rename): deduped — ek file ek baar.
-        # Master na ho (tests/legacy) to purana 3-source merge fallback chalta hai.
         collection_type = "master"
     if not query: return [], "", 0, collection_type
     raw_query  = str(query).strip()
     regex      = _build_regex(raw_query)
 
-    # ✅ DRY: query-cleaning used to be written inline here a second time; now the
-    # shared build_query_filter() is used — the same one _search() uses.
     flt, is_text = build_query_filter(raw_query, regex, lang)
     if not flt:
         return [], "", 0, collection_type
-    # 🌟 Group tags + '#N' id — sirf 'all' branches yeh flt use karti hain;
-    # single-collection path _search() me wrap hota hai (double-work avoid).
     if collection_type == "all":
         flt, is_text = await group_tag_search_flt(raw_query, regex, flt, is_text)
     flt = _apply_group_filter(flt, exclude_grouped, grouped_only)
@@ -1073,9 +758,6 @@ async def get_search_results(query, max_results, offset=0, lang=None, collection
     results, total, actual_src = [], 0, collection_type
 
     if collection_type == "all" and bypass_count:
-        # A made-up count per collection makes offsets jump or repeat as soon as
-        # the primary collection has fewer than that many matches. Only count a
-        # collection when an offset has actually passed its end.
         remaining, skip = max_results, max(0, offset)
         projection = FILE_PROJECTION_SCORED if is_text else FILE_PROJECTION
         sources = []
@@ -1100,10 +782,6 @@ async def get_search_results(query, max_results, offset=0, lang=None, collection
 
     if collection_type == "all":
 
-        # ✅ FIX: filter.py (bot side) sends pre-computed counts (cached_counts)
-        # so changing pages does not count_documents all three collections again
-        # (fast pagination). bypass_count is always False here (the bot always
-        # wants the real count; web sends bypass_count=True separately).
         if cached_counts and all(k in cached_counts for k in ("primary", "cloud", "archive")):
             cnt_p, cnt_c, cnt_a = cached_counts["primary"], cached_counts["cloud"], cached_counts["archive"]
         else:
@@ -1113,8 +791,6 @@ async def get_search_results(query, max_results, offset=0, lang=None, collection
                 get_count(archive, flt, bypass_count)
             )
 
-        # ✅ FIX: return real breakdown counts to the caller (bot) so the UI can
-        # show them and send them back as cached_counts next time
         if counts_out is not None:
             counts_out["primary"], counts_out["cloud"], counts_out["archive"] = cnt_p, cnt_c, cnt_a
 
@@ -1155,15 +831,12 @@ async def get_search_results(query, max_results, offset=0, lang=None, collection
 
     else:
         col = COLLECTIONS.get(collection_type, primary)
-        # ⚡ cached_counts ab single/master path par bhi — page change par
-        # dobara count_documents na chale (key = counts_out jaisi hi: "master").
         cached_total = (cached_counts or {}).get(collection_type)
         results, total = await _search(col, raw_query, regex, offset, max_results, lang, bypass_count=bypass_count,
                                        exclude_grouped=exclude_grouped, grouped_only=grouped_only,
                                        cached_total=cached_total)
         actual_src = "All" if collection_type == "master" else collection_type.capitalize()
         if not results: total = 0
-        # ✅ FIX: also fill counts_out for single-collection tabs (primary/cloud/archive)
         if counts_out is not None:
             counts_out[collection_type] = total
 
@@ -1178,9 +851,6 @@ async def get_search_results(query, max_results, offset=0, lang=None, collection
     return results, next_offset, total, actual_src
 
 
-# ─────────────────────────────────────────────────────────
-# Database-only, bounded spelling suggestions for bot PM and group search
-# ─────────────────────────────────────────────────────────
 _SPELL_CANDIDATES_PER_COLLECTION = 50
 _SPELL_MAX_VERIFICATIONS = 12
 _SPELL_MAX_TIME_MS = 1200
@@ -1188,8 +858,6 @@ _SPELL_LOOKUP_GATES = weakref.WeakKeyDictionary()
 
 
 def _spell_words(text, max_words):
-    # Preserve combining marks in scripts such as Hindi. Limit work for both
-    # arbitrary user input and unusually long filenames.
     text = unicodedata.normalize("NFKC", text[:512]).casefold()
     chars = (c if c.isalnum() or unicodedata.category(c).startswith("M") else " " for c in text)
     return [word[:40] for word in "".join(chars).split()[:max_words]]
@@ -1203,8 +871,6 @@ def _spell_score(words, title):
     for word in words:
         best = max(SequenceMatcher(None, word, token, autojunk=False).ratio()
                    for token in title_words)
-        # A shared word like "the" alone should not make an unrelated movie
-        # a recommendation. Stop scoring obvious non-matches early.
         if best < 0.65:
             return 0.0
         scores.append(best)
@@ -1213,9 +879,6 @@ def _spell_score(words, title):
 
 
 def _spell_fragments(words):
-    # Adjacent 3-character fragments catch many single-character typos,
-    # including mistakes near the start. Restrict query size and never
-    # interpolate unescaped regex input. Short tokens use $text only.
     fragments = []
     for word in sorted((w for w in words if len(w) >= 4), key=len, reverse=True)[:3]:
         for start in (0, (len(word) - 3) // 2, len(word) - 3):
@@ -1227,10 +890,7 @@ def _spell_fragments(words):
 
 async def get_db_spell_suggestions(query, limit=5, collection_type="all"):
     if collection_type == "all" and _master_col() is not None:
-        # 🌟 All = Master catalog (user rename) — spell bhi deduped catalog se.
         collection_type = "master"
-    # Bound expensive fuzzy scans per bot instance. Under load, fail closed
-    # rather than accumulating an unbounded queue of pending searches.
     loop = asyncio.get_running_loop()
     gate = _SPELL_LOOKUP_GATES.get(loop)
     if gate is None:
@@ -1267,8 +927,6 @@ async def _find_db_spell_suggestions(query, limit, collection_type):
             return await cursor.limit(_SPELL_CANDIDATES_PER_COLLECTION).max_time_ms(_SPELL_MAX_TIME_MS).to_list(
                 length=_SPELL_CANDIDATES_PER_COLLECTION)
         except Exception as exc:
-            # A broken index or a timeout should not send the query to a third
-            # party or turn unrelated matches into suggestions.
             logger.warning("Spell candidate lookup failed in %s: %s", col.name, exc)
             return []
 
@@ -1282,8 +940,6 @@ async def _find_db_spell_suggestions(query, limit, collection_type):
         for doc in row:
             examined += 1
             if examined % 5 == 0:
-                # Do not monopolize the bot's event loop during fuzzy ranking;
-                # this also lets the overall lookup timeout cancel CPU work.
                 await asyncio.sleep(0)
             name = doc.get("file_name")
             if not isinstance(name, str):
@@ -1298,10 +954,6 @@ async def _find_db_spell_suggestions(query, limit, collection_type):
                 ranked.append((score, title))
     ranked.sort(key=lambda item: (-item[0], item[1].casefold()))
 
-    # A database filename alone does not guarantee the bot's normal search
-    # will find it (tokenization and punctuation differ). Verify with exactly
-    # the same all/single-collection search path the button will later use.
-    # Do not display unverifiable candidates on database errors.
     async def searchable(title):
         try:
             files, _, _, _ = await get_search_results(title, 1, 0, collection_type=collection_type, bypass_count=True)
@@ -1321,18 +973,13 @@ async def _find_db_spell_suggestions(query, limit, collection_type):
     return verified[:limit]
 
 
-# ─────────────────────────────────────────────────────────
-# 🆕 RECENT FILES (shown on the dashboard when there is no query
-# — the newest uploaded files, so the page never looks empty)
-# ─────────────────────────────────────────────────────────
 async def get_recent_files(max_results, offset=0, collection_type="all"):
     if collection_type == "all" and _master_col() is not None:
-        # 🌟 All = Master catalog (user rename) — deduped recent list.
         collection_type = "master"
     proj = {**FILE_PROJECTION, "added_on": 1}
 
     if collection_type == "all":
-        take = offset + max_results + 1  # +1 so has_more can be detected
+        take = offset + max_results + 1
         merged = []
         for col in (primary, cloud, archive):
             cursor = col.find({}, proj).sort([('added_on', -1), ('_id', -1)]).limit(take)
@@ -1359,24 +1006,14 @@ async def get_recent_files(max_results, offset=0, collection_type="all"):
     return docs, next_offset
 
 
-# ─────────────────────────────────────────────────────────
-# 🗑 DELETE FILES  (✅ DELETE_CHANNEL backup engine)
-# Before a delete via /delete (regex targeted delete) or web /api/delete, the
-# file is forwarded to DELETE_CHANNEL. /delete_all (full collection wipe)
-# deliberately skips the backup.
-# ─────────────────────────────────────────────────────────
 async def _backup_before_delete(doc):
-    """Backs up a file document to DELETE_CHANNEL before deleting it.
-    A failed backup never blocks the delete — it just logs a warning and moves on
-    (so a Telegram flood or network hiccup never stalls an admin's delete operation)."""
     if not DELETE_CHANNEL or not getattr(temp, "BOT", None):
         return
     file_ref = doc.get("file_ref")
     if not file_ref:
         return
-    # Only the real caption (if any), else the file name — no extra text/emoji
     caption = doc.get("caption") or doc.get("file_name") or ""
-    for _attempt in range(2):  # 1 real try + 1 retry after FloodWait
+    for _attempt in range(2):
         try:
             await temp.BOT.send_cached_media(chat_id=DELETE_CHANNEL, file_id=file_ref, caption=caption)
             return
@@ -1388,12 +1025,6 @@ async def _backup_before_delete(doc):
 
 
 async def _move_to_recycle(source_col, docs, deleted_by=None, group_snapshot=None):
-    """Move complete file documents into the admin-only RecycleBin collection.
-
-    The active collection still owns search; removing a file from it is what
-    hides the item everywhere. The RecycleBin keeps the full document so an
-    admin can put it back without depending on a Telegram backup channel.
-    """
     if not docs:
         return []
     now = int(time.time())
@@ -1416,8 +1047,6 @@ async def _move_to_recycle(source_col, docs, deleted_by=None, group_snapshot=Non
         return []
     keys = [payload["file_id"] for payload in payloads]
     try:
-        # Replace any older bin entry for the same source+file, then bulk-insert
-        # this batch. This is one write pair per batch instead of one per file.
         await recycle_bin.delete_many({"source_col": source_col, "file_id": {"$in": keys}})
         await recycle_bin.insert_many(payloads, ordered=False)
         return ids
@@ -1432,19 +1061,12 @@ async def _move_to_recycle(source_col, docs, deleted_by=None, group_snapshot=Non
                 moved.append(payload["original"].get("_id"))
             return [fid for fid in moved if fid is not None]
         except Exception as e2:
-            # Do not delete active copies if their recycle entry could not be
-            # written; a failed move must never become an unrecoverable delete.
             logger.error(f"Recycle Bin write failed for {source_col}: {e2}")
             return []
 
 
 async def _recycle_and_delete(source_col, col, flt, *, backup=False,
                               deleted_by=None, batch_size=200, collect_ids=None):
-    """Stream matching docs into the RecycleBin, then delete them by exact ID.
-
-    `collect_ids` (optional list) me actually-deleted file_ids collect hote hain
-    — caller inhe Master orphan-prune ke liye use karta hai.
-    """
     deleted = 0
     batch = []
 
@@ -1474,22 +1096,15 @@ async def _recycle_and_delete(source_col, col, flt, *, backup=False,
 async def delete_files(query, collection_type="all", deleted_by=None):
     deleted = 0
     try:
-        # Master-only delete = hide (user rule): file catalog (search/groups) se
-        # gayab, par Primary/Cloud/Archive ki copies mehfooz. Undo: Recycle Bin.
         if collection_type == "master":
             return await hide_matching_files(query, deleted_by=deleted_by)
 
-        # Master kabhi Recycle Bin me nahi jaata (derived mirror hai): recycle
-        # sirf source copies ka hota hai, Master mirror neeche prune ho jaata hai.
         cols = [(name, col) for name, col in source_file_collections().items()
                 if collection_type == "all" or name == collection_type]
 
         collected = []
 
         if query == "*":
-            # /delete_all is also recoverable now. Telegram backup is skipped
-            # for a whole-collection move (thousands of files would flood and
-            # stall the bot); the full database documents still go to the bin.
             for name, col in cols:
                 deleted += await _recycle_and_delete(name, col, {}, backup=False,
                                                      deleted_by=deleted_by,
@@ -1503,11 +1118,9 @@ async def delete_files(query, collection_type="all", deleted_by=None):
         flt = {"file_name": regex}
 
         for name, col in cols:
-            # Keep the existing DELETE_CHANNEL media backup for targeted deletes.
             deleted += await _recycle_and_delete(name, col, flt, backup=True,
                                                  deleted_by=deleted_by,
                                                  collect_ids=collected)
-        # Jin files ka koi source copy na bache, unke Master mirrors bhi hata do.
         await prune_master_orphans(collected)
         return deleted
     except Exception as e:
@@ -1516,14 +1129,6 @@ async def delete_files(query, collection_type="all", deleted_by=None):
 
 
 async def hide_from_master(file_id, deleted_by=None):
-    """Sirf Master catalog se hatao (hide); source copies mehfooz rehti hain.
-
-    User rule: "delete sirf Master se" = file search/groups se gayab, par
-    Primary/Cloud/Archive me har copy safe. Sync/backfill dobara mirror na
-    laaye isliye har source copy par `master_hidden` flag lagta hai.
-    Undo: Recycle Bin (source_col "master") se restore par flag hat-ta hai
-    aur mirror wapas aata hai.
-    """
     try:
         mcol = _master_col()
         master_doc = await mcol.find_one({"_id": file_id}) if mcol is not None else None
@@ -1537,10 +1142,8 @@ async def hide_from_master(file_id, deleted_by=None):
         if not original:
             return False
         group_snapshot = await groups.find_one({"members": file_id})
-        # Flag har source copy par: re-mirror rokne ke liye.
         await propagate_file_fields(file_id, set_fields={"master_hidden": True},
                                     skip_collections=["master"])
-        # Undo ke liye Recycle Bin entry (Master ki ek hi entry rehti hai).
         await _move_to_recycle("master", [original], deleted_by,
                                group_snapshot=group_snapshot)
         if mcol is not None and master_doc is not None:
@@ -1552,7 +1155,6 @@ async def hide_from_master(file_id, deleted_by=None):
 
 
 async def hide_matching_files(query, deleted_by=None):
-    """Bulk Master-only delete (hide): name/`*` se match karke har file hide karo."""
     ids = []
     try:
         if query == "*":
@@ -1576,20 +1178,8 @@ async def hide_matching_files(query, deleted_by=None):
 
 
 async def delete_single_file(file_id, collection_type="primary", deleted_by=None):
-    """Move one file to the RecycleBin and remove it from its active collection.
-
-    The web /api/delete endpoint calls this. Non-file collections keep their
-    previous hard-delete behaviour because Actor documents are not media files.
-
-    🌟 Master semantics: Master se delete = file hi delete (har source copy
-    Recycle Bin me, mirror drop). Source se delete = sirf wo copy; Master mirror
-    tab tak rehta hai jab tak koi aur source copy zinda ho.
-    """
     try:
         if collection_type == "master":
-            # Master is the canonical deduped view of the file itself: recycle
-            # every live source copy (each keeps its own restore entry) and drop
-            # the derived mirror. Restore re-creates the mirror automatically.
             deleted_any = False
             for name in list(source_file_collections()):
                 if await delete_single_file(file_id, name, deleted_by=deleted_by):
@@ -1608,8 +1198,6 @@ async def delete_single_file(file_id, collection_type="primary", deleted_by=None
             return False
         await _backup_before_delete(doc)
         if collection_type in FILE_COLLECTIONS:
-            # Keep the group document before the web cleanup below can dissolve
-            # a two-member group. A restore can then rebuild that group.
             group_snapshot = await groups.find_one({"members": file_id})
             ids = await _move_to_recycle(collection_type, [doc], deleted_by,
                                          group_snapshot=group_snapshot)
@@ -1617,7 +1205,6 @@ async def delete_single_file(file_id, collection_type="primary", deleted_by=None
                 return False
         res = await col.delete_one({"_id": file_id})
         if res.deleted_count and collection_type in source_file_collections():
-            # 🏷️ Tag hatao, phir last source copy gayi to stale mirror bhi hata do.
             await _pull_master_tags([file_id], collection_type)
             await prune_master_orphans([file_id])
         return bool(res.deleted_count)
@@ -1627,7 +1214,6 @@ async def delete_single_file(file_id, collection_type="primary", deleted_by=None
 
 
 async def list_recycle_files(query="", offset=0, limit=24, collection="all"):
-    """Admin Recycle Bin listing. Recycle documents are never in search paths."""
     limit = max(1, min(int(limit), 100))
     offset = max(0, int(offset))
     flt = {}
@@ -1661,7 +1247,6 @@ async def recycle_file_count():
 
 
 async def _restore_group_membership(snapshot, original, fid):
-    """Re-add a restored file to its group and rebuild a dissolved group."""
     gid = (snapshot or {}).get("_id") or original.get("group_id")
     if gid in (None, ""):
         return
@@ -1679,9 +1264,6 @@ async def _restore_group_membership(snapshot, original, fid):
     if not snapshot:
         return
 
-    # Only rebuild with members that are still live somewhere. A group with
-    # fewer than two live files would not be a useful group.
-    # (Master mirror ko "live" nahi maante — liveness ka jawab sources dete hain.)
     live = {str(fid)}
     for member in snapshot.get("members") or []:
         mid = str(member)
@@ -1718,9 +1300,6 @@ async def _restore_group_membership(snapshot, original, fid):
                                 {"$addToSet": {"members": str(fid)}})
         return
 
-    # The survivor may have had its sparse group_id cleared during cleanup.
-    # Har copy (sources + Master mirror) par mark lagao taaki group filters
-    # kisi bhi collection se search ho, sab jagah consistent rahe.
     for member in live:
         for col in FILE_COLLECTIONS.values():
             try:
@@ -1730,7 +1309,6 @@ async def _restore_group_membership(snapshot, original, fid):
 
 
 async def get_recycle_original(recycle_id):
-    """Return the original file document for one Recycle Bin record."""
     try:
         rid = ObjectId(str(recycle_id))
     except Exception:
@@ -1744,7 +1322,6 @@ async def get_recycle_original(recycle_id):
 
 
 async def restore_recycle_file(recycle_id):
-    """Restore one file to its original collection, avoiding duplicate copies."""
     try:
         rid = ObjectId(str(recycle_id))
     except Exception:
@@ -1758,8 +1335,6 @@ async def restore_recycle_file(recycle_id):
         fid = original.get("_id")
         if fid is None:
             return {"ok": False, "error": "The stored file record is incomplete."}
-        # 🌟 Master-only delete (hide) ka undo: sources zinda hain — sirf unhide
-        # karo, mirror wapas lao, group wapas jodo.
         if source_col == "master":
             await propagate_file_fields(fid, unset_fields=["master_hidden"],
                                         skip_collections=["master"])
@@ -1775,9 +1350,6 @@ async def restore_recycle_file(recycle_id):
         if source_col not in FILE_COLLECTIONS:
             return {"ok": False, "error": "The original collection is no longer valid."}
 
-        # A second copy may still be live in another collection. In that case
-        # the file is already searchable; just clear the stale bin entry.
-        # (Master mirror ko "live copy" nahi maante — wo sirf derived mirror hai.)
         for name, col in source_file_collections().items():
             if await col.find_one({"_id": fid}, {"_id": 1}):
                 await recycle_bin.delete_one({"_id": rid})
@@ -1793,12 +1365,8 @@ async def restore_recycle_file(recycle_id):
 
         await recycle_bin.delete_one({"_id": rid})
 
-        # 🌟 Restore = mirror bhi wapas: Master me agar ye file nahi hai to ab aa jayegi.
         await _insert_missing_into_master([restored])
 
-        # Re-join a surviving group, or rebuild one that was dissolved when a
-        # two-member group lost this file. A failed group repair never rolls
-        # back the file restore.
         try:
             await _restore_group_membership(item.get("group_snapshot"), original, fid)
         except Exception as e:
@@ -1810,7 +1378,6 @@ async def restore_recycle_file(recycle_id):
 
 
 async def purge_recycle_file(recycle_id):
-    """Permanently remove one Recycle Bin record (never touches active files)."""
     try:
         rid = ObjectId(str(recycle_id))
     except Exception:
@@ -1828,10 +1395,8 @@ async def get_file_details(file_id):
         for col in [primary, cloud, archive]:
             doc = await col.find_one({"_id": file_id}, FILE_PROJECTION)
             if doc:
-                doc["file_id"] = doc["_id"]  
+                doc["file_id"] = doc["_id"]
                 return doc
-        # 🌟 Safety net: Master mirror (source copies already checked above —
-        # normal me Master me file tab tak hai jab tak source copy zinda hai).
         mcol = _master_col()
         if mcol is not None:
             doc = await mcol.find_one({"_id": file_id}, FILE_PROJECTION)
@@ -1852,23 +1417,15 @@ GROUP_PROJECTION = {"name": 1, "num": 1, "members": 1, "auto_keys": 1, "excluded
 
 _GROUP_ID_QUERY = re.compile(r"^(?:\s*#\d+\s*[,;]?\s*)+$")
 
-# 🌟 Group-tag lookup cache: har search par 2-3 extra (unindexed) queries bachao —
-# pagination/prefetch/dobara search par turant. Group edits par invalidate.
 _GROUP_TAG_CACHE = {}
-_GROUP_TAG_CACHE_TTL = 300  # 5 min — page flips par tag lookups dobara na chalein; edits par invalidate_group_tag_cache
+_GROUP_TAG_CACHE_TTL = 300
 
 
 def invalidate_group_tag_cache():
-    """group_tag_gids ka cache — group save/update/ungroup ke turant baad."""
     _GROUP_TAG_CACHE.clear()
 
 
 async def group_tag_gids(raw_query, regex=None, limit=400):
-    """🌟 Group-level tags se match karne wale group ids (str): group.caption +
-    group.actors (Actor list ke naam) + Actor list ke naam/tags ka expansion.
-    Yeh sirf NAYE tag fields dekhta hai — group-name matching purana tareeka hai.
-    Semantics (user-confirmed): tag match = us group ke SAARE files search me.
-    🌟 "#12" / "#12 #26" = seedha group-id search (user: number ka group show karo)."""
     raw = str(raw_query or "").strip()
     if not raw:
         return []
@@ -1885,7 +1442,6 @@ async def group_tag_gids(raw_query, regex=None, limit=400):
         return list(out)
 
     try:
-        # 0) Pure #N id query — seedha group number se (num ya _id dono se).
         if _GROUP_ID_QUERY.match(raw):
             out, seen = [], set()
             for num_s in re.findall(r"#(\d+)", raw):
@@ -1911,11 +1467,9 @@ async def group_tag_gids(raw_query, regex=None, limit=400):
                 seen.add(gid)
                 out.append(gid)
 
-        # 1) direct: group.caption / group.actors per regex
         cur = groups.find({"$or": [{"caption": regex}, {"actors": regex}]}, {"_id": 1})
         for d in await cur.to_list(length=limit):
             _add(d)
-        # 2) Actor list expansion: query actor naam/tags se mile -> un naam wali groups
         try:
             acur = actors.find({"$or": [{"name": regex}, {"tags": regex}]}, {"name": 1})
             names = [a.get("name") for a in await acur.to_list(length=200) if a.get("name")]
@@ -1932,22 +1486,15 @@ async def group_tag_gids(raw_query, regex=None, limit=400):
 
 
 async def group_tag_or_clause(raw_query, regex=None):
-    """File-search filter me jodne wala OR-branch: tag-matched groups ke saare files."""
     gids = await group_tag_gids(raw_query, regex)
     return {"group_id": {"$in": gids}} if gids else None
 
 
 def is_group_id_query(raw_query) -> bool:
-    """'#12' / '#12 #26' jaisa pure group-id query?"""
     return bool(_GROUP_ID_QUERY.match(str(raw_query or "").strip()))
 
 
 async def group_tag_search_flt(raw_query, regex, flt, is_text):
-    """Search filter ko group smarthi do:
-    - pure '#N' query -> flt = SIRF group-id clause (na mile to khali result);
-      $text '#12' me '12' bach jata hai (Mongo # ko todta hai) — isliye replace.
-    - warna tag match (caption/actors/actor-tags) ho to base flt ko OR-wrap.
-    - kuch na ho to original (flt, is_text)."""
     if is_group_id_query(raw_query):
         gids = await group_tag_gids(raw_query, regex)
         return ({"group_id": {"$in": gids}} if gids else {"group_id": {"$in": []}}), False
@@ -1958,13 +1505,10 @@ async def group_tag_search_flt(raw_query, regex, flt, is_text):
 
 
 async def search_groups(query, limit=600):
-    """GROUP-FIRST search ka pehla step: QualityGroups me naam/files ke naam se search
-    (file-search wale hi query-rules: _strict_text_query / regex). Fail ho to None."""
     raw = str(query or "").strip()
     if not raw:
         return []
     if is_group_id_query(raw):
-        # 🌟 '#12' = sirf group #12 — naam me '12' wale groups NAHI.
         try:
             ids = await group_tag_gids(raw)
             if not ids:
@@ -1984,15 +1528,12 @@ async def search_groups(query, limit=600):
                 cur = cur.sort([("score", {"$meta": "textScore"})]).limit(limit)
                 docs = await cur.to_list(length=limit)
             except Exception as exc:
-                # text index na ho (tests/legacy) to regex chalega — fail nahi.
                 logger.warning(f"search_groups text search unavailable, using regex: {exc}")
                 docs = []
         if not docs and regex:
             docs = await groups.find({"$or": [{"name": regex}, {"files.name": regex},
                                              {"caption": regex}, {"actors": regex}]},
                                      GROUP_PROJECTION).limit(limit).to_list(length=limit)
-        # 🌟 Tag fields (caption/actors + Actor-list expansion + #N id) text-index
-        # me nahi hote — unhe alag se milao; fail-safe.
         try:
             tag_ids = await group_tag_gids(raw, regex)
             if tag_ids:
@@ -2012,7 +1553,6 @@ async def search_groups(query, limit=600):
 
 
 async def get_groups_by_ids(ids):
-    """Group docs, diye gaye ids ke order me."""
     ids = [i for i in ids if i]
     if not ids:
         return []
@@ -2026,12 +1566,6 @@ async def get_groups_by_ids(ids):
 
 
 async def get_group_for_file(file_id, group_id=None):
-    """Return the live QualityGroup that contains *file_id*, if any.
-
-    ``group_id`` is a loose mark written by the scanner; membership in the
-    saved ``members`` array is authoritative, so verify it and fall back to a
-    member lookup for legacy/stale marks.
-    """
     fid = str(file_id or "")
     gid = str(group_id or "").strip()
     if not fid:
@@ -2048,12 +1582,6 @@ async def get_group_for_file(file_id, group_id=None):
 
 
 async def get_files_by_ids(ids):
-    """Quality-group ki files: Master se pehle (1 lookup), phir sources se fallback.
-
-    🌟 Group Master ke files se bante hain, isliye members aksar Master me milte
-    hi hain — pehle wahi dekho (fast), jo na mile unke liye Primary/Cloud/Archive
-    (legacy groups/backfill se pehle wale docs). source_col tag ke saath.
-    """
     remaining = {i for i in ids if i}
     out = []
     mcol = _master_col()
@@ -2071,10 +1599,6 @@ async def get_files_by_ids(ids):
             remaining.discard(d["_id"])
         out.extend(docs)
     if out:
-        # 🌟 Copies: file kis-kis collection me hai — Source filter ko tag se
-        # nahi, asli maujudgi se match karna chahiye (Master mirror hone par
-        # har row "master" tag hoti thi, isliye Primary/Cloud/Archive filter
-        # kuch nahi dikhata tha). Cheap _id-only lookups, per call.
         presence = {}
         wanted = [d["_id"] for d in out]
         for name, col in source_file_collections().items():
@@ -2089,8 +1613,6 @@ async def get_files_by_ids(ids):
             d["copies"] = sorted(copies)
     return out
 
-# MongoDB's default English text index omits these words. Do not pick one as
-# the sole indexed anchor when another title word is available.
 _MONGO_ENGLISH_STOP_WORDS = frozenset("""
 a about above after again against all am an and any are as at be because been
 before being below between both but by cannot could did do does doing down during
@@ -2104,14 +1626,6 @@ which while who whom why with would you your yours yourself yourselves
 
 
 async def find_phrase_files(phrase, limit=100):
-    """Find bounded title candidates across collections for grouping.
-
-    A normalized title may have release tags between its words in the original
-    filename, so an exact Mongo text phrase misses valid siblings. Use one
-    indexed non-stop-word plus independent literal lookaheads for the title;
-    the caller applies the full normalized-title/episode checks afterwards.
-    All-stop-word titles use the bounded regex query instead.
-    """
     words = str(phrase or "").split()[:12]
     if not words:
         return []
@@ -2155,11 +1669,7 @@ def unpack_new_file_id(new_file_id: str):
         logger.error(f"unpack_new_file_id error: {e}")
         return None
 
-# ─────────────────────────────────────────────────────────
-# 🎭 ACTOR TAGS MULTI-PIPELINE SEARCH ENGINE (100% ISOLATED & DOUBLE CHECKED)
-# ─────────────────────────────────────────────────────────
 def build_actor_search_filter(actor_name, tags_list=None):
-    """Build a safe compiled regex and Mongo filter from an actor query and tag list."""
     all_terms = []
     if actor_name and str(actor_name).strip():
         all_terms.append(str(actor_name).strip())
@@ -2184,18 +1694,16 @@ def build_actor_search_filter(actor_name, tags_list=None):
 
 
 async def get_actor_search_results(actor_name, tags_list, max_results, offset=0, collection_type="all"):
-    """Syncs the name with all customized tags so wildcards never crash."""
     _, reg_flt, _ = build_actor_search_filter(actor_name, tags_list)
     if not reg_flt:
         return [], ""
 
     if collection_type == "all" and _master_col() is not None:
-        # 🌟 All = Master catalog (user rename) — sab search paths par yahi rule.
         collection_type = "master"
 
     results = []
     cols = [primary, cloud, archive] if collection_type == "all" else [COLLECTIONS.get(collection_type, primary)]
-    
+
     for col in cols:
         cursor = col.find(reg_flt, FILE_PROJECTION).sort('_id', -1)
         cursor.skip(offset).limit(max_results)
@@ -2213,11 +1721,7 @@ async def get_actor_search_results(actor_name, tags_list, max_results, offset=0,
     next_offset = offset + max_results if has_more else ""
     return results, next_offset
 
-# ─────────────────────────────────────────────────────────
-# 🗑️ ACTOR PROFILE & GALLERY ELEMENT PURGE PIPELINE (NEW UPGRADE)
-# ─────────────────────────────────────────────────────────
 async def delete_actor_profile(actor_id):
-    """Deletes an actor's full profile from the database."""
     try:
         res = await actors.delete_one({"_id": ObjectId(actor_id)})
         return bool(res.deleted_count)
@@ -2226,11 +1730,6 @@ async def delete_actor_profile(actor_id):
         return False
 
 async def delete_gallery_image_by_index(actor_id, index: int):
-    """Remove exactly one gallery position and atomically change its URL revision.
-
-    Duplicate Telegram IDs must stay distinct. Compare the observed array when
-    writing so a concurrent upload/delete cannot silently remove the wrong item.
-    """
     try:
         oid = ObjectId(actor_id)
         doc = await actors.find_one({"_id": oid}, {"gallery": 1})

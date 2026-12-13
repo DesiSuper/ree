@@ -1,9 +1,3 @@
-"""Callback buttons must be acknowledged before slow database work.
-
-Telegram keeps the button spinner until answerCallbackQuery arrives.  A
-pagination callback that waits for Mongo before answering therefore looks
-broken even when the query itself succeeds.
-"""
 import os
 import unittest
 from types import SimpleNamespace

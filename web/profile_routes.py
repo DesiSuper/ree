@@ -62,7 +62,6 @@ async def profile_page(req):
 
     user = await web_db.col.find_one({"tg_id": tg_id}, {"email": 1})
     email = user.get('email', '') if user else ''
-    # 🌟 Admin-only app (premium removed) — every logged-in user is a bot admin.
     st_txt, exp_txt, st_clr = "👑 Admin (Lifetime Access)", "Never (Lifetime)", "#e50914"
     err_h = f'<div class="err-box">{html.escape(req.query.get("err", ""))}</div>' if req.query.get('err') else ''
     msg_h = f'<div class="success-box">{html.escape(req.query.get("msg", ""))}</div>' if req.query.get('msg') else ''

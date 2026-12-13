@@ -1,4 +1,3 @@
-"""Web admin buttons must stay readable in both themes."""
 import os
 import unittest
 

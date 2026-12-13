@@ -1,5 +1,3 @@
-"""Shared browser-side file card renderer and view-mode preference."""
-
 MEDIA_CARD_JS = r'''
 // One preference for media and catalogue views; adapters keep existing API values.
 var MediaView = {

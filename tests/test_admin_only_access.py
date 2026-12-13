@@ -1,9 +1,3 @@
-"""Task 17: web is admin-only — sirf bot admin account bana sakta hai aur login kar sakta hai.
-
-Premium system poora hata diya gaya hai; ye tests dono guarantees karte hain:
-1. Non-admin register/login/forgot-password reject hota hai (koi OTP/session nahi banta).
-2. get_auth non-admin session ko (None, None) lauta hai — poori app band.
-"""
 import os
 import time
 import unittest
@@ -54,7 +48,6 @@ class AdminOnlyAuthTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(temp.REG_PENDING, {})
 
     async def test_register_step2_rejects_non_admin_even_with_pending_otp(self):
-        # Attacker ke paas OTP bhi ho to bhi account nahi banega.
         temp.REG_PENDING[999] = {'email': 'x@example.com', 'password': 'password',
                                  'otp': '123456', 'expiry': time.time() + 300}
         create = AsyncMock(return_value=(True, 'created'))

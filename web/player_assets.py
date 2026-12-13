@@ -1,5 +1,3 @@
-"""Unified video player UI shared by the web app, mini app, and watch page."""
-
 PLAYER_CSS = r'''
 .inline-player-backdrop{position:fixed;inset:0;z-index:100000;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(0,0,0,.78);backdrop-filter:blur(10px)}
 .inline-player-backdrop[hidden]{display:none}
@@ -57,7 +55,6 @@ body.light .inline-player-chip[aria-current="true"],html.light .inline-player-ch
 
 
 def build_player_card_html(mode="modal", title="", src="", mime_type="video/mp4"):
-    """Build the unified player card markup for either modal or watch-page mode."""
     is_watch = mode == "watch"
     card_cls = "inline-player-card watch-card" if is_watch else "inline-player-card"
     head_cls = "inline-player-head watch-head" if is_watch else "inline-player-head"

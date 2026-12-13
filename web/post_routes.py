@@ -6,12 +6,7 @@ from aiohttp import web
 from bson.objectid import ObjectId
 from utils import temp
 from info import MEDIA_STORAGE_CHANNEL
-# ✅ DRY: the Posts collection handle now comes from ia_filterdb — before, a separate
-# `motor_db.db[\"Posts\"]` was created here, while ia_filterdb.py already had the same collection
-# (and it even has a text index on it). Keeping two handles to one collection
-# had no benefit.
 from database.ia_filterdb import posts as posts_col
-# ✅ DRY: fast_json + DIRECTORY_CSS now come from web_assets (both used to be copied here)
 from web.web_assets import build_page, get_auth, fast_json, DIRECTORY_CSS, DEFAULT_CATALOG_MODE
 from web.post_editor import build_post_editor, post_image_src
 from web.catalog_cards import render_catalog_card
@@ -19,14 +14,9 @@ from web.catalog_search import CATALOG_PAGE_SIZE, catalog_page
 
 post_routes = web.RouteTableDef()
 
-# ─────────────────────────────────────────────────────────
-# 🛠️ ImgBB Auto-Converter Helper Functions
-# ─────────────────────────────────────────────────────────
 async def fetch_direct_ibb_url(session, url):
     url = url.strip()
     if not url: return None
-    # Only visit genuine ImgBB pages. Substring matching accepts URLs such as
-    # http://127.0.0.1/?ibb.co or https://ibb.co@internal-host/ (SSRF).
     try:
         parsed = urlsplit(url)
         is_ibb_page = (parsed.scheme.lower() == "https" and
@@ -37,7 +27,6 @@ async def fetch_direct_ibb_url(session, url):
         is_ibb_page = False
     if is_ibb_page:
         try:
-            # Never follow redirects to untrusted/internal destinations.
             async with session.get(url, timeout=10, allow_redirects=False) as resp:
                 if resp.status == 200:
                     html_content = await resp.text()
@@ -52,9 +41,6 @@ async def convert_all_ibb_links(urls):
         results = await asyncio.gather(*tasks)
         return [r for r in results if r]
 
-# ─────────────────────────────────────────────────────────
-# 📝 ADMIN: shared create/edit studio
-# ─────────────────────────────────────────────────────────
 @post_routes.get('/admin/create_post')
 async def create_post_page(req):
     role, _ = await get_auth(req)
@@ -80,34 +66,31 @@ async def edit_post_page(req):
     return build_page("Edit Post", body, "", "posts", role)
 
 
-# ─────────────────────────────────────────────────────────
-# ⚙️ 3. API: PUBLISH & UPDATE POSTS
-# ─────────────────────────────────────────────────────────
 async def process_multipart_post(req, action="publish"):
     reader = await req.multipart()
     post_data = {"title": "", "description": "", "cover_image": "", "category": "Movies", "screenshots": [], "videos": [], "tags": []}
     if action == "publish": post_data["created_at"] = int(time.time())
-    
+
     screenshot_urls_raw = ""
     uploaded_screenshots = []
     temp_v_ids, temp_v_headings, temp_v_names = [], [], []
     post_id = None
-    
+
     while True:
         part = await reader.next()
         if part is None: break
         p_name = part.name
-        
+
         if p_name == 'post_id': post_id = (await part.read()).decode().strip()
         elif p_name == 'title': post_data["title"] = (await part.read()).decode().strip()
         elif p_name == 'description': post_data["description"] = (await part.read()).decode().strip()
         elif p_name == 'category': post_data["category"] = (await part.read()).decode().strip()
         elif p_name == 'tags': post_data["tags"] = [t.strip() for t in (await part.read()).decode().strip().split(",") if t.strip()]
-        
+
         elif p_name == 'video_id': temp_v_ids.append((await part.read()).decode().strip())
         elif p_name == 'video_heading': temp_v_headings.append((await part.read()).decode().strip())
         elif p_name == 'video_name': temp_v_names.append((await part.read()).decode().strip())
-        
+
         elif p_name == 'cover_url':
             url = (await part.read()).decode().strip()
             if url: post_data["cover_image"] = url
@@ -143,7 +126,7 @@ async def process_multipart_post(req, action="publish"):
     if screenshot_urls_raw:
         raw_urls = [u.strip() for u in screenshot_urls_raw.split('\n') if u.strip()]
         tasks.append(convert_all_ibb_links(raw_urls))
-        
+
     if tasks:
         all_results = await asyncio.gather(*tasks)
         if len(tasks) == 1 and screenshot_urls_raw:
@@ -167,7 +150,6 @@ async def process_multipart_post(req, action="publish"):
     return post_data, post_id
 
 def _post_result(req, destination, error=None, status=400):
-    """Keep regular form redirects, while the editor can display errors in place."""
     if 'application/json' in req.headers.get('Accept', ''):
         return web.json_response({'error': error} if error else {'success': True, 'redirect': destination},
                                  status=status if error else 200, dumps=fast_json)
@@ -220,9 +202,6 @@ async def api_delete_post(req):
         return web.json_response({"success": True})
     except: return web.json_response({"success": False})
 
-# ─────────────────────────────────────────────────────────
-# 🖼️ 4. API: SERVE TELEGRAM IMAGES FOR POSTS
-# ─────────────────────────────────────────────────────────
 @post_routes.get('/api/post/photo')
 async def get_post_photo(req):
     tg_id = req.query.get("id")
@@ -235,18 +214,15 @@ async def get_post_photo(req):
         return web.Response(body=body_bytes, content_type="image/jpeg", headers={"Cache-Control": "public, max-age=31536000"})
     except: return web.Response(status=500)
 
-# ─────────────────────────────────────────────────────────
-# 🌐 5. PUBLIC ROUTE: POSTS DIRECTORY GRID (UPDATE SEARCH UI)
-# ─────────────────────────────────────────────────────────
 @post_routes.get('/posts')
 async def posts_directory_page(req):
     role, tg_id = await get_auth(req)
     if not role: return web.HTTPFound('/login')
-    
+
     all_posts, has_next_init = await catalog_page(posts_col, {})
-    
+
     admin_btn = '''<button onclick="window.location.href='/admin/create_post'" style="background:var(--accent); color:#fff; border:none; padding:10px 15px; border-radius:8px; font-weight:800; cursor:pointer; font-size:13px; flex:1; min-width:130px; box-shadow:0 4px 15px rgba(229,9,20,0.3); transition:0.2s;">➕ Create</button>''' if role == 'admin' else ""
-    
+
     search_ui = f'''
     {DIRECTORY_CSS}
     
@@ -406,52 +382,47 @@ async def api_posts_search(req):
         return web.json_response({"error": "Access denied."}, status=403, dumps=fast_json)
     q = req.query.get("q", "").strip()
     category = req.query.get("category", "All").strip()
-    
+
     offset = req.query.get("offset", 0)
-    
+
     query = {}
-    if q: 
+    if q:
         safe_q = re.escape(q)
         query["$or"] = [{"title": {"$regex": safe_q, "$options": "i"}}, {"tags": {"$regex": safe_q, "$options": "i"}}]
-    
+
     if category and category != "All":
         query["category"] = category
-        
+
     try:
         docs, has_next = await catalog_page(posts_col, query, offset)
     except Exception:
         return web.json_response({"error": "Post search temporarily unavailable."}, status=503, dumps=fast_json)
-    
+
     if not docs: return web.json_response({"html": '<div style="grid-column:1/-1; text-align:center; color:var(--muted); padding:40px;">No posts matching your search.</div>', "has_next": False}, dumps=fast_json)
-        
+
     html_out = ''.join(render_catalog_card(p, 'post') for p in docs)
 
     return web.json_response({"html": html_out, "has_next": has_next}, dumps=fast_json)
 
-# ─────────────────────────────────────────────────────────
-# 🍿 6. PUBLIC ROUTE: SINGLE POST VIEW
-# ─────────────────────────────────────────────────────────
 @post_routes.get('/post/{id}')
 async def single_post_display(req):
     role, tg_id = await get_auth(req)
     if not role: return web.HTTPFound('/login')
-    
+
     try:
         post = await posts_col.find_one({"_id": ObjectId(req.match_info['id'])})
         if not post: return web.Response(text="Post Not Found", status=404)
     except: return web.Response(text="Invalid ID", status=400)
-    
+
     cover = post.get("cover_image", "")
     img_src = html.escape(post_image_src(cover), quote=True)
-    
-    # 📌 Show Category along with tags
+
     cat = post.get("category", "")
     cat_html = f'<span style="background:var(--accent); border:1px solid var(--accent); color:#fff; font-size:12px; padding:5px 12px; border-radius:6px; font-weight:800; letter-spacing:0.5px;">📁 {html.escape(cat)}</span>' if cat else ""
-    
+
     tags_html = "".join([f'<span style="background:var(--bg4); border:1px solid var(--border); color:var(--text); font-size:12px; padding:5px 12px; border-radius:6px; font-weight:700;">#{html.escape(t)}</span>' for t in post.get("tags", [])])
     tags_div = f'<div style="display:flex; flex-wrap:wrap; gap:10px; background:var(--bg); padding:15px; border-radius:8px; margin-top:15px; margin-bottom:15px;">{cat_html}{tags_html}</div>' if (tags_html or cat_html) else ""
-    
-    # 🍿 Premium Netflix Style Episodes Layout
+
     video_buttons = ""
     videos = post.get("videos", [])
     if not videos:
@@ -462,7 +433,7 @@ async def single_post_display(req):
             h = v.get("heading", "Download Links")
             if h not in grouped_vids: grouped_vids[h] = []
             grouped_vids[h].append(v)
-            
+
         for heading, v_list in grouped_vids.items():
             video_buttons += f'''
             <div style="margin-bottom:20px; background:var(--bg2); border:1px solid var(--border); border-radius:10px; padding:15px; box-shadow:0 4px 12px rgba(0,0,0,0.1);">
@@ -471,21 +442,20 @@ async def single_post_display(req):
                     {html.escape(heading)}
                 </div>
                 <div style="display:flex; flex-wrap:wrap; gap:10px; padding-left:15px;">'''
-            
+
             for v in v_list:
                 vid_id = html.escape(str(v.get('file_id') or ''), quote=True)
                 v_name = html.escape(v.get('custom_name', 'Play'))
                 player_title = html.escape(f"{heading} · {v.get('custom_name', 'Play')}", quote=True)
                 video_buttons += f'<button type="button" class="ep-btn" data-fid="{vid_id}" data-title="{player_title}" onclick="openInlinePlayer(this.dataset.fid,this.dataset.title)">▶ {v_name}</button>'
-            
+
             video_buttons += '</div></div>'
-    
+
     ss_html = ""
     for ss in post.get("screenshots", []):
         s_src = html.escape(post_image_src(ss), quote=True)
         ss_html += f'<div style="border:1px solid var(--border); border-radius:8px; overflow:hidden; aspect-ratio:16/9; background:var(--bg3); box-shadow:0 4px 15px rgba(0,0,0,0.2);"><img src="{s_src}" style="width:100%; height:100%; object-fit:cover; cursor:pointer; transition:0.3s;" onmouseover="this.style.transform=\'scale(1.03)\'" onmouseout="this.style.transform=\'scale(1)\'" onclick="window.open(this.src, \'_blank\')"></div>'
-    
-    # 📸 Screenshots Grid (No Box)
+
     gallery_section = f'''
     <h3 style="font-size:20px; font-weight:800; color:var(--text); border-bottom:1px solid var(--border); padding-bottom:12px; margin-bottom:20px; margin-top:40px; display:flex; align-items:center; gap:10px;">📸 Screenshots</h3>
     <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:20px;">{ss_html}</div>

@@ -1,4 +1,3 @@
-"""Settings from info.py must have a real effect, not just a DB default."""
 import asyncio
 import os
 import subprocess

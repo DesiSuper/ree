@@ -2,7 +2,6 @@ from pathlib import Path
 
 class script(object):
 
-    # 🍿 Start text per your live features and premium model (DM locked logic ready)
     START_TXT = """<blockquote><b><i>Hey {}, {}</i></b></blockquote>
 <blockquote><b><i>I am a powerful & smart auto filter bot! I can provide movies and series with direct stream & download links. 🚀</i></b></blockquote>
 
@@ -14,7 +13,6 @@ class script(object):
 <blockquote><b><i>⚡ Superfast Direct Download Links</i></b></blockquote>
 <blockquote><b><i>🛡️ Auto Delete Queue (Restart Proof)</i></b></blockquote>"""
 
-    # 📊 ✅ NEW PREMIUM UI: brand-new modern look including the Directory (Admin Only)
     STATUS_TXT = """<b>🤖 Fast Finder System Telemetry</b>
 
 <b>👥 <u>Network Dynamics:</u></b>
@@ -42,7 +40,6 @@ class script(object):
 <blockquote><b>🖼️ Global Thumbs:</b> <code>{}</code>
 <b>⏱️ Uptime:</b> <code>{}</code></blockquote>"""
 
-    # ✅ Global library stats only for premium/normal users
     USER_STATUS_TXT = """<b>📊 Fast Finder Global Library</b>
 
 <b>🗄️ <u>Content Vault:</u></b>

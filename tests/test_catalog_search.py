@@ -1,4 +1,3 @@
-"""Catalogue pagination, filtering and access regressions (mock MongoDB)."""
 import os
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -80,7 +79,6 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await self.client.get(path)).status, 503)
 
     async def test_actor_files_access_and_invalid_id(self):
-        # Route name and parameters follow the profile page's AJAX call.
         path = '/api/actor/search?id=bad'
         response = await self.client.get(path)
         self.assertEqual(response.status, 400)
@@ -216,7 +214,6 @@ class ActorSearchSyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(needle, html)
         self.assertNotIn('@media(max-width:600px){.actor-page{padding:20px 14px 50px}.actor-header-wrap{flex-direction:column;align-items:stretch;gap:18px;padding:17px;margin-bottom:20px}.avatar-box-master{width:100%;max-width:260px', html)
 
-        # Gallery badge renders count when gallery items exist
         await self.actors.update_one({'_id': ObjectId(self.actor_id)}, {'$set': {'gallery': ['TG_ID:g1', 'TG_ID:g2']}})
         resp2 = await self.client.get(f'/actor/{self.actor_id}')
         self.assertIn('<span class="actor-tab-badge">2</span>', await resp2.text())
@@ -224,7 +221,6 @@ class ActorSearchSyncTests(unittest.IsolatedAsyncioTestCase):
     async def test_actor_search_group_filters_and_collections(self):
         await self._seed_media()
 
-        # gf=all: saved group #9 + auto-group (a1,a2,a3) + standalone files (s1, s2)
         r = await self.client.get('/api/actor/search', params={
             'id': self.actor_id, 'gf': 'all', 'col': 'all', 'mode': 'tg', 'group': '1',
         })
@@ -237,7 +233,6 @@ class ActorSearchSyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({x['file_id'] for x in singles}, {'s1', 's2'})
         self.assertTrue(any(x.get('tg_thumb') for x in singles))
 
-        # gf=group: only groups, no standalone files
         r = await self.client.get('/api/actor/search', params={
             'id': self.actor_id, 'gf': 'group', 'col': 'all', 'mode': 'none', 'group': '1',
         })
@@ -247,7 +242,6 @@ class ActorSearchSyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(data['results']), 2)
         self.assertTrue(all(not v.get('tg_thumb') for g in data['results'] for v in g['variants']))
 
-        # gf=group + col=primary: only saved group #9 has a member in primary
         r = await self.client.get('/api/actor/search', params={
             'id': self.actor_id, 'gf': 'group', 'col': 'primary', 'mode': 'none', 'group': '1',
         })
@@ -255,8 +249,6 @@ class ActorSearchSyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status, 200, data)
         self.assertEqual([g['gid'] for g in data['results']], ['9'])
 
-        # gf=single (UnGroup): returns individual matching files ungrouped across collections
-        # (g2 does not mention Maya/Lin in its own file_name/caption, only in its group name)
         r = await self.client.get('/api/actor/search', params={
             'id': self.actor_id, 'gf': 'single', 'col': 'all', 'mode': 'none', 'group': '0',
         })
@@ -265,7 +257,6 @@ class ActorSearchSyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(not x.get('group') for x in data['results']))
         self.assertEqual({x['file_id'] for x in data['results']}, {'g1', 's1', 'a1', 'a2', 'a3', 's2'})
 
-        # gf=single + col=archive: only archive files
         r = await self.client.get('/api/actor/search', params={
             'id': self.actor_id, 'gf': 'single', 'col': 'archive', 'mode': 'none', 'group': '0',
         })
@@ -276,7 +267,6 @@ class ActorSearchSyncTests(unittest.IsolatedAsyncioTestCase):
     async def test_actor_search_pagination_for_grouped_and_single(self):
         await self._seed_media()
         with patch.object(actor_routes, 'MAX_WEB_RESULTS', 1):
-            # Grouped pagination via opaque cursors
             collected, offset, first_cursor = [], '0', None
             for _ in range(8):
                 r = await self.client.get('/api/actor/search', params={
@@ -295,14 +285,12 @@ class ActorSearchSyncTests(unittest.IsolatedAsyncioTestCase):
                 self.fail('actor grouped cursor did not terminate')
             self.assertEqual(len(collected), 2)
             self.assertTrue(first_cursor)
-            # Cursor bound to actor/col/gf rejects mismatched filter
             bad = await self.client.get('/api/actor/search', params={
                 'id': self.actor_id, 'gf': 'all', 'col': 'all', 'mode': 'none',
                 'group': '1', 'offset': first_cursor,
             })
             self.assertEqual(bad.status, 400)
 
-            # Single (UnGroup) numeric pagination
             single_ids, off = [], '0'
             for _ in range(10):
                 r = await self.client.get('/api/actor/search', params={
@@ -321,9 +309,7 @@ class ActorSearchSyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(single_ids), 6)
 
 
-
 class AllMeansMasterTests(unittest.IsolatedAsyncioTestCase):
-    """'All' = Master catalog — har search/suggest path sirf Master se pade (user rule)."""
 
     async def asyncSetUp(self):
         self.mongo = AsyncMongoMockClient()
@@ -337,7 +323,6 @@ class AllMeansMasterTests(unittest.IsolatedAsyncioTestCase):
             return {'_id': fid, 'file_ref': fid, 'file_name': name, 'caption': '',
                     'file_size': 100, 'file_type': 'video', 'duration': 60}
 
-        # Master = deduped catalog; sources me extra/aliased copies padi hain.
         await self.primary.insert_one(doc('p1', 'Zebra One.mkv'))
         await self.cloud.insert_one(doc('c1', 'Yak Two.mkv'))
         await self.master.insert_one(doc('m1', 'Zebra One.mkv'))
@@ -345,8 +330,6 @@ class AllMeansMasterTests(unittest.IsolatedAsyncioTestCase):
                 'archive': self.archive, 'master': self.master}
 
         def _regex_only_filter(raw_query, regex, lang=None):
-            # Harness: mongomock $text nahi jaanta — regex plan force karo;
-            # test ka maqsad collection-routing hai, text-vs-regex nahi.
             if not regex:
                 return None, False
             flt = ({'$or': [{'file_name': regex}, {'caption': regex}]}
@@ -368,40 +351,31 @@ class AllMeansMasterTests(unittest.IsolatedAsyncioTestCase):
             self.addCleanup(p.stop)
 
     async def test_all_results_and_spell_come_from_master_only(self):
-        # get_search_results('all') — sirf master (primary/cloud ke copies nahi)
         docs, _, _, _ = await db.get_search_results('Zebra', 10, 0, collection_type='all', bypass_count=True)
         self.assertEqual({d['_id'] for d in docs}, {'m1'})
 
-        # get_recent_files('all') — sirf master
         docs, _ = await db.get_recent_files(10, collection_type='all')
         self.assertEqual({d['_id'] for d in docs}, {'m1'})
 
-        # get_actor_search_results('all') — sirf master
         docs, _ = await db.get_actor_search_results('Zebra', [], 10, 0, collection_type='all')
         self.assertEqual({d['_id'] for d in docs}, {'m1'})
 
-        # Spell suggestions ('all') — candidates bhi master catalog se hi
         names = await db.get_db_spell_suggestions('zebra on', 5, collection_type='all')
         self.assertIn('Zebra One.mkv', names)
         names2 = await db.get_db_spell_suggestions('yak two', 5, collection_type='all')
         self.assertNotIn('Yak Two.mkv', names2)
 
     async def test_cached_counts_stop_recount_on_page_change(self):
-        """Bot pagination bug: 'all'→Master remap ke baad cached_counts ignore ho
-        the the — har page change par count_documents dobara chalta tha."""
         counts_out = {}
         _, _, total, _ = await db.get_search_results('Zebra', 10, 0, collection_type='all', counts_out=counts_out)
         self.assertEqual(total, 1)
-        self.assertIn('master', counts_out)  # key 'master' — Master branch ka cache
+        self.assertIn('master', counts_out)
 
-        # Page change: cached {'master': 42} wapas bhejo — total 42 aaye
-        # (yani count_documents dobara NAHI chala; chalta to 1 hota).
         _, _, total2, _ = await db.get_search_results(
             'Zebra', 10, 0, collection_type='all',
             cached_counts={'master': 42}, counts_out={})
         self.assertEqual(total2, 42)
 
-        # Single-collection tab (primary) par bhi cache maane.
         _, _, total3, _ = await db.get_search_results(
             'Zebra', 10, 0, collection_type='primary',
             cached_counts={'primary': 7}, counts_out={})

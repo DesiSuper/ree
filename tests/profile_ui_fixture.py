@@ -1,4 +1,3 @@
-"""Test-only in-memory profile server for profile_ui_check.cjs; never deploy."""
 import io
 import os
 import sys

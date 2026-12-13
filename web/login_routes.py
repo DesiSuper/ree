@@ -6,13 +6,13 @@ from aiohttp import web
 from web.web_assets import build_page, form_wrapper, get_auth, get_client_ip
 from utils import temp
 from info import ADMINS
-from database.users_chats_db import web_db, get_local_now, OTPRateLimited  # <-- imported for time sync
+from database.users_chats_db import web_db, get_local_now, OTPRateLimited
 
 logger = logging.getLogger(__name__)
 login_routes = web.RouteTableDef()
 
 MIN_PASSWORD_LEN = 6
-_AUTH_BUCKETS = {}  # key -> deque[timestamps]
+_AUTH_BUCKETS = {}
 _client_ip = get_client_ip
 
 
@@ -47,14 +47,13 @@ def _record_hit(key, window):
 
 
 def _is_https(req):
-    # behind a proxy like Koyeb, the real scheme arrives in X-Forwarded-Proto
     return req.secure or req.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower() == "https"
 
 
 @login_routes.get('/login')
 async def login_user(req):
     role, _ = await get_auth(req)
-    if role:                                   # already logged in → go straight to the dashboard
+    if role:
         return web.HTTPFound('/dashboard')
     content = '<form action="/api/login" method="post"><input type="email" name="email" placeholder="Email Address" required><input type="password" name="password" placeholder="Password" required><button class="submit-btn" type="submit">Sign In</button></form><div style="margin-top:20px; display:flex; justify-content:space-between; font-size:14px;"><a href="/forgot_password" style="color:var(--muted); text-decoration:none;">Forgot Password?</a><a href="/register" style="color:var(--text); text-decoration:none; font-weight:700;">New? Join Now</a></div>'
     return build_page("Sign In", form_wrapper("Sign In", content, req.query.get('err',''), req.query.get('msg','')), "login-bg")
@@ -68,13 +67,11 @@ async def api_login_user(req):
         return web.HTTPFound('/login?err=Too many login attempts. Please try again later.')
     user = await web_db.verify_login(d.get('email'), d.get('password'))
     if user:
-        # 🌟 Admin-only (premium removed) — only a bot admin can log in.
         if int(user['tg_id']) not in ADMINS:
             return web.HTTPFound('/login?err=Sirf bot admin hi login kar sakta hai.')
         if int(user['tg_id']) in temp.BANNED_USERS:
             return web.HTTPFound('/login?err=This account is suspended.')
         _AUTH_BUCKETS.pop(f"login:{ip}:{email}", None)
-        # ✅ LOGIN TRACK ENGINE: set the user's last-login timestamp in the database to now
         await web_db.col.update_one(
             {"tg_id": user['tg_id']},
             {"$set": {"last_login": get_local_now()}}
@@ -83,11 +80,11 @@ async def api_login_user(req):
         s = secrets.token_urlsafe(32)
         expiry = time.time() + 86400 * 7
         temp.USER_SESSIONS[s] = {'tg_id': user['tg_id'], 'expiry': expiry}
-        if len(temp.USER_SESSIONS) > 5000:     # clean old expired sessions from RAM
+        if len(temp.USER_SESSIONS) > 5000:
             now = time.time()
             for k in [k for k, v in temp.USER_SESSIONS.items() if v.get('expiry', 0) <= now]:
                 temp.USER_SESSIONS.pop(k, None)
-        await web_db.create_session(s, user['tg_id'], expiry)     # also in DB — survives restarts
+        await web_db.create_session(s, user['tg_id'], expiry)
         res = web.HTTPFound('/dashboard')
         res.set_cookie('user_session', s, max_age=86400 * 7, path='/',
                        httponly=True, secure=_is_https(req), samesite='Lax')
@@ -111,7 +108,6 @@ async def api_register_step1(req):
             raise ValueError
     except (TypeError, ValueError):
         return web.HTTPFound('/register?err=Invalid Telegram ID')
-    # 🌟 Admin-only: only a bot admin account can be created.
     if tg_id not in ADMINS:
         return web.HTTPFound('/register?err=Sirf bot admin hi account bana sakta hai.')
     ip = _client_ip(req)
@@ -122,25 +118,21 @@ async def api_register_step1(req):
     email, password = d.get('email'), d.get('password')
     if not password or len(password) < MIN_PASSWORD_LEN:
         return web.HTTPFound(f'/register?err=Password must be at least {MIN_PASSWORD_LEN} characters')
-    
-    if await web_db.col.find_one({"$or": [{"tg_id": tg_id}, {"email": email}]}, {"_id": 1}): 
+
+    if await web_db.col.find_one({"$or": [{"tg_id": tg_id}, {"email": email}]}, {"_id": 1}):
         return web.HTTPFound('/register?err=Unable to register with these details. If you already have an account, please sign in or reset your password.')
-        
+
     otp = str(secrets.randbelow(900000) + 100000)
     now = time.time()
-    # Discard expired registrations so abandoned OTPs and passwords do not
-    # stay in memory indefinitely when new users register.
     for key, pending in list(temp.REG_PENDING.items()):
         if pending.get('expiry', 0) <= now:
             temp.REG_PENDING.pop(key, None)
     if len(temp.REG_PENDING) >= 2000 and tg_id not in temp.REG_PENDING:
         return web.HTTPFound('/register?err=Too many pending registrations. Please try again later.')
     temp.REG_PENDING[tg_id] = {'email': email, 'password': password, 'otp': otp, 'expiry': now + 300}
-    try: 
+    try:
         await temp.BOT.send_message(tg_id, f"🔐 **Web Registration Verification**\n\nSomeone is trying to link your Telegram ID to this email: `{email}`\n\n**Your OTP is:** `{otp}`\n\n_Valid for 5 mins._")
     except Exception:
-        # Do not retain plaintext password/OTP if delivery failed. Preserve a
-        # newer registration that may have started during the send.
         if temp.REG_PENDING.get(tg_id, {}).get('otp') == otp:
             temp.REG_PENDING.pop(tg_id, None)
         return web.HTTPFound('/register?err=Failed to send OTP. Please start the Bot first in Telegram PM.')
@@ -166,7 +158,6 @@ async def api_register_step2(req):
             raise ValueError
     except (TypeError, ValueError):
         return web.HTTPFound('/register?err=Invalid Request')
-    # 🌟 Admin-only: only a bot admin account can be created.
     if tg_id not in ADMINS:
         return web.HTTPFound('/register?err=Sirf bot admin hi account bana sakta hai.')
     otp = str(d.get('otp') or '').strip()
@@ -176,12 +167,10 @@ async def api_register_step2(req):
         del temp.REG_PENDING[tg_id]
         return web.HTTPFound('/register?err=OTP Expired. Please restart registration.')
     pending['tries'] = pending.get('tries', 0) + 1
-    if pending['tries'] > 5:                   # too many wrong attempts → cancel this registration
+    if pending['tries'] > 5:
         temp.REG_PENDING.pop(tg_id, None)
         return web.HTTPFound('/register?err=Too many wrong attempts. Please start again.')
     if not secrets.compare_digest(str(pending['otp']).encode(), otp.encode()): return web.HTTPFound(f'/verify_registration?tg_id={tg_id}&err=Invalid OTP')
-    # Consume before awaiting the database so parallel correct submissions
-    # cannot both create an account or delete a newer pending registration.
     temp.REG_PENDING.pop(tg_id, None)
     try:
         success, msg = await web_db.create_user(tg_id, pending['email'], pending['password'])
@@ -204,7 +193,6 @@ async def api_forgot_password(req):
             raise ValueError
     except (TypeError, ValueError):
         return web.HTTPFound('/forgot_password?err=Invalid Telegram ID')
-    # 🌟 Admin-only: password reset is also just for the bot admin.
     if tg_id not in ADMINS:
         return web.HTTPFound('/forgot_password?err=Sirf bot admin hi account use kar sakta hai.')
     ip = _client_ip(req)
@@ -237,7 +225,6 @@ async def api_reset_password(req):
     if len(new_password) < MIN_PASSWORD_LEN:
         return web.HTTPFound(f'/forgot_password?err=Password must be at least {MIN_PASSWORD_LEN} characters')
     if await web_db.verify_otp_and_reset(tg_id, d.get('otp'), new_password):
-        # if the password was changed, close all old login sessions (RAM + DB)
         for k in [k for k, v in temp.USER_SESSIONS.items() if v.get('tg_id') == tg_id]:
             temp.USER_SESSIONS.pop(k, None)
         try:

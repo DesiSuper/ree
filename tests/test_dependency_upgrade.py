@@ -1,4 +1,3 @@
-"""Wire-level MongoDB driver and Kurigram one-shot input checks."""
 import importlib.util
 import os
 import unittest
@@ -25,7 +24,6 @@ if HAS_CHECK_DB_TEMP:
 
 class DriverUpgradeTests(unittest.IsolatedAsyncioTestCase):
     async def test_native_async_driver_find_update_and_aggregate(self):
-        # A wire-protocol stub exercises the real PyMongo async client, not Motor's mock.
         server = MockupDB(auto_ismaster=True, max_wire_version=25)
         server.run()
         commands = []

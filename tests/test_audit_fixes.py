@@ -582,7 +582,7 @@ class IndexQueueTests(unittest.IsolatedAsyncioTestCase):
         save.assert_awaited_once()
         self.assertIn('Index stopped due to an error', m1.edit.await_args.args[0])
         self.assertIn('&lt;unavailable&gt;', m1.edit.await_args.args[0])
-        self.assertEqual(m1.edit.await_args.kwargs['reply_markup'].inline_keyboard, [])
+        self.assertIsNone(m1.edit.await_args.kwargs['reply_markup'])
         m1.reply.assert_not_awaited()
         self.assertIn('Successfully Indexed', m2.edit.await_args.args[0])
         self.assertFalse(index.is_indexing_active())
@@ -604,7 +604,71 @@ class IndexQueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(save.await_args_list[0].args[0]), 1)
         self.assertEqual(len(save.await_args_list[1].args[0]), 1)
         self.assertIn('Index stopped due to an error', msg.edit.await_args.args[0])
-        self.assertEqual(msg.edit.await_args.kwargs['reply_markup'].inline_keyboard, [])
+        self.assertIsNone(msg.edit.await_args.kwargs['reply_markup'])
+
+    async def test_finished_status_does_not_send_empty_inline_keyboard(self):
+        # Some Telegram clients reject empty inline markups. A completed status
+        # must not depend on sending one, either for edit or fallback.
+        async def edit(text, *, reply_markup):
+            self.assertIsNone(reply_markup)
+            self.assertIn('Successfully Indexed', text)
+        async def iterate(*_args):
+            yield SimpleNamespace(empty=True, media=None)
+        msg = SimpleNamespace(id=1, chat=SimpleNamespace(id=99), edit=AsyncMock(side_effect=edit),
+                              edit_text=AsyncMock(), edit_reply_markup=AsyncMock())
+        bot = SimpleNamespace(get_chat=AsyncMock(return_value=SimpleNamespace(title='Chan', id=-1)),
+                              iter_messages=iterate, send_message=AsyncMock())
+        with patch.object(index, 'LOG_CHANNEL', 0), patch.object(temp, 'CANCEL', False):
+            await index.index_files_to_db(1, 'chan', msg, bot, 0, 'cloud')
+        msg.edit.assert_awaited_once()
+        bot.send_message.assert_not_awaited()
+
+    async def test_failed_terminal_edit_sends_admin_fallback_before_channel_report(self):
+        async def iterate(*_args):
+            yield SimpleNamespace(empty=True, media=None)
+        msg = SimpleNamespace(id=1, chat=SimpleNamespace(id=99),
+                              edit=AsyncMock(side_effect=RuntimeError('edit rejected')),
+                              edit_text=AsyncMock(), edit_reply_markup=AsyncMock())
+        replacement = SimpleNamespace(id=2, chat=SimpleNamespace(id=99))
+        async def send(chat_id, _text, **kwargs):
+            if chat_id == 99:
+                self.assertIsNone(kwargs['reply_markup'])
+            return replacement
+        bot = SimpleNamespace(get_chat=AsyncMock(return_value=SimpleNamespace(title='Chan', id=-1)),
+                              iter_messages=iterate, send_message=AsyncMock(side_effect=send))
+        with patch.object(index, 'LOG_CHANNEL', -1002), patch.object(temp, 'CANCEL', False), \
+             patch.object(index.asyncio, 'sleep', AsyncMock()), self.assertLogs('plugins.index', level='WARNING'):
+            await index.index_files_to_db(1, 'chan', msg, bot, 0, 'cloud')
+        self.assertEqual(msg.edit.await_count, 2)
+        msg.edit_reply_markup.assert_awaited_once_with(reply_markup=None)
+        calls = bot.send_message.await_args_list
+        self.assertEqual([call.args[0] for call in calls], [99, -1002])
+        self.assertIn('Successfully Indexed', calls[0].args[1])
+
+    async def test_hung_status_edits_timeout_and_send_fallback(self):
+        never = asyncio.Event()
+        async def hung_edit(*_args, **_kwargs):
+            await never.wait()
+        msg = SimpleNamespace(chat=SimpleNamespace(id=99), edit=AsyncMock(side_effect=hung_edit),
+                              edit_reply_markup=AsyncMock())
+        replacement = SimpleNamespace(id=2, chat=SimpleNamespace(id=99))
+        bot = SimpleNamespace(send_message=AsyncMock(return_value=replacement))
+        with patch.object(index, 'STATUS_IO_TIMEOUT', 0.01), patch.object(index.asyncio, 'sleep', AsyncMock()), \
+             self.assertLogs('plugins.index', level='WARNING'):
+            result = await index._safe_edit(msg, bot, 'Finished')
+        self.assertIs(result, replacement)
+        self.assertEqual(msg.edit.await_count, 2)
+        bot.send_message.assert_awaited_once_with(99, 'Finished', reply_markup=None)
+
+    async def test_failures_on_both_status_paths_are_visible_in_logs(self):
+        msg = SimpleNamespace(chat=SimpleNamespace(id=99), edit=AsyncMock(side_effect=RuntimeError('edit down')),
+                              edit_reply_markup=AsyncMock(side_effect=RuntimeError('clear down')))
+        bot = SimpleNamespace(send_message=AsyncMock(side_effect=RuntimeError('send down')))
+        with patch.object(index.asyncio, 'sleep', AsyncMock()), self.assertLogs('plugins.index', level='WARNING') as logs:
+            result = await index._safe_edit(msg, bot, 'Finished')
+        self.assertIs(result, msg)
+        self.assertTrue(any('Could not deliver index status to the admin' in line for line in logs.output))
+        self.assertTrue(any('Could not clear stale index controls' in line for line in logs.output))
 
     async def test_status_fallback_tries_to_remove_stale_cancel_button(self):
         old = SimpleNamespace(chat=SimpleNamespace(id=99), edit=AsyncMock(side_effect=RuntimeError('edit failed')),
@@ -614,7 +678,7 @@ class IndexQueueTests(unittest.IsolatedAsyncioTestCase):
         result = await index._safe_edit(old, bot, 'Finished')
         self.assertIs(result, replacement)
         old.edit_reply_markup.assert_awaited_once()
-        self.assertEqual(old.edit_reply_markup.await_args.kwargs['reply_markup'].inline_keyboard, [])
+        self.assertIsNone(old.edit_reply_markup.await_args.kwargs['reply_markup'])
         bot.send_message.assert_awaited_once()
 
     async def test_delayed_cancel_ack_does_not_cancel_next_queued_job(self):

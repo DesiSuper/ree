@@ -60,6 +60,13 @@ restored or previewed record still depends on Telegram access; if the original
 media/file reference is no longer valid, the database record is restored but playback
 can still fail.
 
+Indexing's final PM status and cancel/error statuses use a bounded status-edit
+retry and fall back to a separate admin message if editing fails. Terminal status
+updates do not send an empty inline keyboard; failures to update either the old card
+or the fallback are logged rather than silently hidden. Tests simulate edit errors,
+timeouts, fallback delivery and a stale Cancel control. Actual Telegram behavior
+still requires a live test.
+
 Indexing fetches up to 100 IDs per batch without reply chains and waits at least
 four seconds between batches, including consecutive queued jobs within the same
 process. Set `INDEX_REQUEST_INTERVAL` (seconds, 0.1–60; recommended 3–5) to change

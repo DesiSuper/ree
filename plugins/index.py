@@ -33,34 +33,50 @@ def _msg_key(msg):
     return (chat_id, msg_id) if (chat_id is not None and msg_id is not None) else None
 
 
+# Do not let an unresponsive status update hold up the queue indefinitely.
+STATUS_IO_TIMEOUT = 15
+
+
 async def _safe_edit(msg, bot, text, reply_markup=None):
-    if reply_markup is None:
-        reply_markup = ui_keyboard([])
+    # Pass None when clearing the keyboard rather than sending an empty inline
+    # markup. The latter can be rejected, including by the fallback send.
     kwargs = {"reply_markup": reply_markup}
     for attempt in range(2):
         try:
-            await msg.edit(text, **kwargs)
+            await asyncio.wait_for(msg.edit(text, **kwargs), timeout=STATUS_IO_TIMEOUT)
             return msg
         except FloodWait as e:
+            logger.warning("Index status edit rate-limited for %ss", e.value)
             if attempt == 0:
                 await asyncio.sleep(e.value)
                 continue
         except Exception as e:
             if "MESSAGE_NOT_MODIFIED" in str(e).upper():
                 return msg
-            break
-    # Do not leave an apparently active Cancel button on a stale progress card.
+            logger.warning("Index status edit failed (attempt %s/2): %s: %s", attempt + 1, type(e).__name__, e)
+            if attempt == 0:
+                await asyncio.sleep(1)
+                continue
+
+    # Avoid leaving an apparently active Cancel button on a stale progress card.
     try:
-        await msg.edit_reply_markup(reply_markup=ui_keyboard([]))
-    except Exception:
-        logger.debug("Could not clear stale index controls", exc_info=True)
+        await asyncio.wait_for(msg.edit_reply_markup(reply_markup=None), timeout=STATUS_IO_TIMEOUT)
+    except Exception as e:
+        if "MESSAGE_NOT_MODIFIED" not in str(e).upper():
+            logger.warning("Could not clear stale index controls: %s: %s", type(e).__name__, e)
     chat_target = getattr(getattr(msg, "chat", None), "id", None)
     if chat_target is not None and bot is not None:
         try:
-            return await bot.send_message(chat_target, text, **kwargs)
-        except Exception:
-            logger.debug("Could not send fallback index status message", exc_info=True)
+            fallback = await asyncio.wait_for(bot.send_message(chat_target, text, **kwargs),
+                                              timeout=STATUS_IO_TIMEOUT)
+            if fallback is not None:
+                return fallback
+        except Exception as e:
+            logger.error("Could not deliver index status to the admin: %s: %s", type(e).__name__, e)
+    else:
+        logger.error("Could not deliver index status: missing chat or bot")
     return msg
+
 
 def collection_picker_markup(chat, lst_msg_id, skip):
     return ui_keyboard([
@@ -452,8 +468,9 @@ async def index_files_to_db(lst_msg_id, chat, msg, bot, skip, collection_type="p
                         )
                     except FloodWait as e:
                         await asyncio.sleep(e.value)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        if "MESSAGE_NOT_MODIFIED" not in str(exc).upper():
+                            logger.warning("Could not update indexing progress: %s", exc)
 
                 if message.empty:
                     deleted += 1

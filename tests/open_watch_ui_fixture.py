@@ -1,4 +1,4 @@
-"""Local browser fixture for the signed PM browser handoff; no Telegram required."""
+"""Local browser fixture for signed PM player links; no Telegram required."""
 import os
 import sys
 from pathlib import Path

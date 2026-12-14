@@ -57,12 +57,10 @@ def _is_private_chat(chat) -> bool:
     return isinstance(cid, int) and cid > 0
 
 
-def _watch_button(label: str, msg_id: int, query_str: str, chat=None, external_pm=False):
+def _watch_button(label: str, msg_id: int, query_str: str, chat=None):
     watch_url = f"{URL}watch/{msg_id}?{query_str}"
     if _is_private_chat(chat):
-        # Telegram requires a tap inside the Mini App before openLink can be used.
-        target = f"{URL}open-watch/{msg_id}?{query_str}" if external_pm else watch_url
-        return ui_button(label, web_app=WebAppInfo(url=_to_https_url(target)))
+        return ui_button(label, web_app=WebAppInfo(url=_to_https_url(watch_url)))
     return ui_button(label, url=watch_url)
 
 
@@ -705,8 +703,7 @@ async def stream_cb(client, query):
         q = sign_params(msg.id, STREAM_TTL)
         btn = [
             [
-                _watch_button("🎬 Stream Online", msg.id, q, getattr(query, "message", None) and query.message.chat,
-                              external_pm=True),
+                _watch_button("🎬 Stream Online", msg.id, q, getattr(query, "message", None) and query.message.chat),
                 ui_button("⚡ Download File", url=f"{URL}download/{msg.id}?{q}")
             ],
             [ui_button("❌ Close Panel", callback_data=f"close_{query.from_user.id}")]

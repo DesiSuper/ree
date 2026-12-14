@@ -495,7 +495,7 @@ assert.ok(s5.calls.includes('video.pause'));
             await commands.stream_cb(pm_client, pm_query)
         pm_btn = pm_msg.edit_reply_markup.await_args.args[0].inline_keyboard[0][0]
         self.assertIsNotNone(pm_btn.web_app)
-        self.assertIn("/open-watch/99?", pm_btn.web_app.url)
+        self.assertIn("/watch/99?", pm_btn.web_app.url)
         self.assertTrue(pm_btn.web_app.url.startswith("https://"))
 
         grp_status = SimpleNamespace(edit_text=AsyncMock())

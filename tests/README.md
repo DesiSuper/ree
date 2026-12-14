@@ -60,16 +60,12 @@ restored or previewed record still depends on Telegram access; if the original
 media/file reference is no longer valid, the database record is restored but playback
 can still fail.
 
-The PM search Stream Online button launches a signed `/open-watch/{message_id}`
-Mini App handoff instead of starting the player in Telegram. An explicit tap on
-Open in browser calls Telegram WebApp `openLink` with the same signed watch URL;
-there is also a copy-link fallback. Expired or invalid signatures are rejected,
-the handoff never accepts an arbitrary target URL, and media is not fetched on
-the handoff page. Normal browser navigation falls back to the signed watch page.
-The group-chat button and `/link` watch button are unchanged. Endpoint tests and
-`tests/open_watch_ui_check.cjs` exercise the handoff with a mocked Telegram API;
-actual external-browser launch depends on the Telegram client and device and
-still requires a real-device test.
+The PM search Stream Online button opens the signed `/watch/{message_id}` player
+in Telegram's Mini App directly. Previously sent `/open-watch/{message_id}` links
+validate the same signature and redirect to that local player; invalid and expired
+links are rejected and arbitrary redirect targets are ignored. The group-chat button
+and `/link` watch button are unchanged. Endpoint and Chromium fixture tests cover the
+button and redirect; actual Telegram playback still requires a real-device test.
 
 Opening a file in the web player lists its saved group below the video, with a chip
 for the file being played. `/api/file/switches` requires an authenticated web

@@ -1,4 +1,4 @@
-import math, os, secrets, mimetypes, logging, gc, ctypes, asyncio, time, html
+import math, os, secrets, mimetypes, logging, gc, ctypes, asyncio, time
 from urllib.parse import quote, urlencode
 from aiohttp import web
 from utils import temp
@@ -106,57 +106,8 @@ document.getElementById('searchInput').addEventListener('keydown',e=>{
     return web.Response(text=html_content, content_type='text/html')
 
 
-# This handoff page is only used by the PM search stream button. It does not
-# fetch or start media in Telegram's webview. A user gesture is required by
-# Telegram's openLink API, so the user explicitly taps Open in browser.
-_OPEN_WATCH_PAGE = """<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer">
-<title>Open video in browser</title>
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
-<style>
-*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;
-background:#0b0b10;color:#fff;font-family:system-ui,-apple-system,sans-serif;padding:20px}
-main{width:100%;max-width:420px;background:#17171f;border:1px solid #30303b;
-border-radius:18px;padding:28px 22px;text-align:center}h1{font-size:22px;margin:0 0 12px}
-p{color:#c0c0cb;line-height:1.5;font-size:14px}a,button{display:block;width:100%;
-border:0;border-radius:10px;padding:14px;margin-top:12px;font:700 15px system-ui;
-text-align:center;cursor:pointer;text-decoration:none}a{background:#e50914;color:white}
-button{background:#292935;color:#fff}#status{min-height:1.5em;font-size:13px;margin-bottom:0}
-</style></head><body><main>
-<h1>Open video in browser</h1>
-<p>Open this secure watch link in your browser to play the video outside Telegram.</p>
-<a id="open-browser" href="__WATCH_PATH__">Open in browser</a>
-<button id="copy-link" type="button">Copy watch link</button>
-<p id="status" role="status" aria-live="polite"></p>
-</main><script>
-(function(){
-  var link=document.getElementById('open-browser'), status=document.getElementById('status');
-  function watchUrl(){return new URL(link.getAttribute('href'),window.location.origin).href;}
-  var tg=window.Telegram&&window.Telegram.WebApp;
-  if(tg&&typeof tg.initData==='string'&&tg.initData.length){
-    try{if(typeof tg.ready==='function')tg.ready();}catch(_){}
-    link.addEventListener('click',function(event){
-      // Never silently start the player inside Telegram if the API is missing.
-      event.preventDefault();
-      if(typeof tg.openLink!=='function'){
-        status.textContent='External browser is not available here. Copy the link below instead.';return;
-      }
-      try{tg.openLink(watchUrl());
-          status.textContent='Opening your browser. If it did not open, copy the link below.';}
-      catch(_){status.textContent='Could not open the browser. Copy the link below instead.';}
-    });
-  }
-  document.getElementById('copy-link').addEventListener('click',async function(){
-    try{if(!navigator.clipboard||!navigator.clipboard.writeText)throw new Error('Clipboard unavailable');
-        await navigator.clipboard.writeText(watchUrl());status.textContent='Link copied. Paste it into your browser.';}
-    catch(_){status.textContent='Could not copy the link. Press and hold Open in browser to copy it.';}
-  });
-})();
-</script></body></html>"""
-
-
+# Previously sent PM buttons may still use this path. Validate their existing
+# signatures and navigate directly to the local player without a handoff page.
 @routes.get("/open-watch/{message_id}")
 async def open_watch_handler(request):
     try:
@@ -166,9 +117,8 @@ async def open_watch_handler(request):
             return web.Response(status=403, text="Link expired or invalid", content_type="text/plain",
                                 headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
         query = urlencode({"e": str(int(exp)), "s": signature})
-        path = html.escape(f"/watch/{mid}?{query}", quote=True)
-        return web.Response(text=_OPEN_WATCH_PAGE.replace("__WATCH_PATH__", path), content_type="text/html",
-                            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+        raise web.HTTPFound(f"/watch/{mid}?{query}", headers={"Cache-Control": "no-store",
+                                                               "Referrer-Policy": "no-referrer"})
     except ValueError:
         return web.Response(status=400, text="Invalid Message ID", content_type="text/plain")
 

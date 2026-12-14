@@ -60,6 +60,15 @@ restored or previewed record still depends on Telegram access; if the original
 media/file reference is no longer valid, the database record is restored but playback
 can still fail.
 
+The temporary `/wipe_library` tool refuses confirmation while indexing (including
+queued jobs), a group scan, or Master sync is active. While a confirmed wipe is in
+progress, new jobs of those kinds are rejected; it also waits for in-flight group
+writes. Expired confirmations do not start deletion, partial failures are reported,
+and counts explicitly distinguish source and Master copies. This coordination is
+process-local and does not stop other bot replicas, external database writers, or
+guarantee an atomic wipe across collections. Stop other writers before using it.
+Mock-based tests cover the indexing/wipe race and failed confirmations.
+
 Indexing's final PM status and cancel/error statuses use a bounded status-edit
 retry and fall back to a separate admin message if editing fails. Terminal status
 updates do not send an empty inline keyboard; failures to update either the old card

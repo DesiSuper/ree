@@ -22,6 +22,7 @@ from aiohttp import web
 from pymongo import ReturnDocument, UpdateMany
 
 from utils import temp, get_size, get_duration_str
+import library_maintenance
 from stream_security import sign_params, STREAM_TTL, verify
 from info import BIN_CHANNEL, ADMINS, BOT_TOKEN, MAX_WEB_RESULTS, MAX_THUMB_CACHE, MEDIA_STORAGE_CHANNEL
 from database.ia_filterdb import COLLECTIONS, FILE_COLLECTIONS, groups, group_seq, group_search_cursors, get_files_by_ids, find_phrase_files, search_groups, get_groups_by_ids, get_search_results, get_recent_files, db as filter_db, delete_single_file, build_media_meta, doc_resolution_text, msg_media, FILE_PROJECTION, FILE_PROJECTION_SCORED, GROUP_PROJECTION, _build_regex, _strict_text_query, build_query_filter, build_actor_search_filter, actors, group_tag_gids, group_tag_or_clause, is_group_id_query, invalidate_group_tag_cache, unpack_new_file_id, propagate_file_edit, propagate_file_fields, hide_from_master
@@ -2408,7 +2409,7 @@ _SCAN_TASK = None
 
 def start_group_scan():
     global _SCAN_TASK
-    if SCAN_STATE.get("running"):
+    if SCAN_STATE.get("running") or library_maintenance.is_wiping():
         return None
     SCAN_STATE.update(running=True, phase="starting", scanned=0, total=0, created=0,
                       added=0, skipped_big=0, skipped_keys=[], fixed_marks=0, existing_groups=0,
@@ -2649,6 +2650,8 @@ async def api_group_scan_all(req):
     role, _ = await get_user_role(req)
     if role != "admin":
         return web.json_response({"error": "Core Admin Authorization Required!"}, status=403, dumps=fast_json)
+    if library_maintenance.is_wiping():
+        return web.json_response({"error": "Library wipe in progress"}, status=409, dumps=fast_json)
     if not start_group_scan():
         return web.json_response({"started": False, "running": True}, dumps=fast_json)
     return web.json_response({"started": True}, dumps=fast_json)

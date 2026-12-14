@@ -269,11 +269,15 @@ class IndexQueueTests(unittest.IsolatedAsyncioTestCase):
         index.INDEX_QUEUE.clear()
         index._QUEUE_ACTIVE = False
         index._ACTIVE_MSG_KEY = None
+        index._ACTIVE_JOB_KEY = None
+        temp.CANCEL = False
 
     async def asyncTearDown(self):
         index.INDEX_QUEUE.clear()
         index._QUEUE_ACTIVE = False
         index._ACTIVE_MSG_KEY = None
+        index._ACTIVE_JOB_KEY = None
+        temp.CANCEL = False
 
     async def test_queued_jobs_auto_start_in_fifo_order_and_support_removal(self):
         from pyrogram import enums
@@ -336,6 +340,307 @@ class IndexQueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(order, [('chan1', 100, 0, 'primary'), ('chan3', 300, 0, 'archive')])
         self.assertFalse(index.is_indexing_active())
         self.assertEqual(len(index.INDEX_QUEUE), 0)
+
+    async def test_start_order_is_reserved_before_telegram_acknowledgement(self):
+        ack_started, release_ack = asyncio.Event(), asyncio.Event()
+        started = []
+        async def delayed_answer(*_args, **_kwargs):
+            ack_started.set()
+            await release_ack.wait()
+        async def run(_last, chat, *_args):
+            started.append(chat)
+        m1 = SimpleNamespace(id=1, chat=SimpleNamespace(id=99), edit=AsyncMock())
+        m2 = SimpleNamespace(id=2, chat=SimpleNamespace(id=99), edit=AsyncMock())
+        user = SimpleNamespace(id=1)
+        q1 = SimpleNamespace(data='index#start#one#1#0#primary', from_user=user, answer=AsyncMock(side_effect=delayed_answer), message=m1)
+        q2 = SimpleNamespace(data='index#start#two#1#0#cloud', from_user=user, answer=AsyncMock(), message=m2)
+        with patch.object(index, 'ADMINS', [1]), patch.object(index, 'index_files_to_db', side_effect=run):
+            first = asyncio.create_task(index.index_files(None, q1))
+            await asyncio.wait_for(ack_started.wait(), 2)
+            await index.index_files(None, q2)
+            self.assertEqual(started, [])
+            self.assertEqual(len(index.INDEX_QUEUE), 1)
+            self.assertIn('Added to Indexing Queue (#1)', m2.edit.await_args.args[0])
+            release_ack.set()
+            await asyncio.wait_for(first, 2)
+        self.assertEqual(started, ['one', 'two'])
+
+    async def test_real_indexing_runs_only_one_channel_at_a_time(self):
+        from pyrogram import enums
+        started, release = asyncio.Event(), asyncio.Event()
+        active, max_active, order = 0, 0, []
+
+        async def iterate(chat, _limit, _skip):
+            nonlocal active, max_active
+            active += 1
+            max_active = max(max_active, active)
+            order.append(('start', chat))
+            try:
+                if chat == 'one':
+                    started.set()
+                    await release.wait()
+                yield SimpleNamespace(empty=True, media=None)
+            finally:
+                order.append(('end', chat))
+                active -= 1
+
+        bot = SimpleNamespace(get_chat=AsyncMock(return_value=SimpleNamespace(title='Channel', id=-1001)),
+                              iter_messages=iterate, send_message=AsyncMock())
+        m1 = SimpleNamespace(id=1, chat=SimpleNamespace(id=99), edit=AsyncMock(), edit_text=AsyncMock())
+        m2 = SimpleNamespace(id=2, chat=SimpleNamespace(id=99), edit=AsyncMock(), edit_text=AsyncMock())
+        q1 = SimpleNamespace(data='index#start#one#1#0#primary', from_user=SimpleNamespace(id=1), answer=AsyncMock(), message=m1)
+        q2 = SimpleNamespace(data='index#start#two#1#0#archive', from_user=SimpleNamespace(id=1), answer=AsyncMock(), message=m2)
+        with patch.object(index, 'ADMINS', [1]), patch.object(index, 'LOG_CHANNEL', 0):
+            first = asyncio.create_task(index.index_files(bot, q1))
+            await asyncio.wait_for(started.wait(), 2)
+            await index.index_files(bot, q2)
+            self.assertEqual(order, [('start', 'one')])
+            self.assertIn('Added to Indexing Queue (#1)', m2.edit.await_args.args[0])
+            release.set()
+            await asyncio.wait_for(first, 2)
+        self.assertEqual(max_active, 1)
+        self.assertEqual(order, [('start', 'one'), ('end', 'one'), ('start', 'two'), ('end', 'two')])
+        self.assertIn('Successfully Indexed', m1.edit.await_args.args[0])
+        self.assertIn('Successfully Indexed', m2.edit.await_args.args[0])
+        self.assertFalse(index.is_indexing_active())
+
+    async def test_cancel_before_indexer_starts_is_not_lost(self):
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def edit(text, **_kwargs):
+            if text.startswith('Starting Indexing'):
+                entered.set()
+                await release.wait()
+        async def iterate(*_args):
+            raise AssertionError('cancelled before start: should not fetch channel messages')
+            yield
+        msg = SimpleNamespace(id=11, chat=SimpleNamespace(id=99), edit=AsyncMock(side_effect=edit))
+        user = SimpleNamespace(id=1)
+        start = SimpleNamespace(data='index#start#chan#5#0#primary', from_user=user, answer=AsyncMock(), message=msg)
+        cancel = SimpleNamespace(data='index#cancel#chan#5#0', from_user=user, answer=AsyncMock(), message=msg)
+        bot = SimpleNamespace(get_chat=AsyncMock(return_value=SimpleNamespace(title='Chan', id=-1)),
+                              iter_messages=iterate, send_message=AsyncMock())
+        with patch.object(index, 'ADMINS', [1]), patch.object(index, 'LOG_CHANNEL', 0):
+            task = asyncio.create_task(index.index_files(bot, start))
+            await asyncio.wait_for(entered.wait(), 2)
+            await index.index_files(bot, cancel)
+            self.assertTrue(temp.CANCEL)
+            release.set()
+            await asyncio.wait_for(task, 2)
+        self.assertIn('Successfully Cancelled', msg.edit.await_args.args[0])
+        self.assertFalse(index.is_indexing_active())
+
+    async def test_cancel_during_final_batch_flush_is_not_reported_as_success(self):
+        from pyrogram import enums
+        flushing, release = asyncio.Event(), asyncio.Event()
+        async def save(batch, collection_type):
+            flushing.set()
+            await release.wait()
+            return (len(batch), 0, 0)
+        async def iterate(*_args):
+            media = SimpleNamespace(file_name='Clip.mp4', file_size=5000000)
+            yield SimpleNamespace(empty=False, media=enums.MessageMediaType.VIDEO, video=media, caption=None)
+        msg = SimpleNamespace(id=30, chat=SimpleNamespace(id=99), edit=AsyncMock(), edit_text=AsyncMock())
+        user = SimpleNamespace(id=1)
+        start = SimpleNamespace(data='index#start#chan#1#0#primary', from_user=user, answer=AsyncMock(), message=msg)
+        cancel = SimpleNamespace(data='index#cancel#chan#1#0', from_user=user, answer=AsyncMock(), message=msg)
+        bot = SimpleNamespace(get_chat=AsyncMock(return_value=SimpleNamespace(title='Chan', id=-1)),
+                              iter_messages=iterate, send_message=AsyncMock())
+        with patch.object(index, 'ADMINS', [1]), patch.object(index, 'LOG_CHANNEL', 0), \
+             patch.object(index, 'save_files_batch', AsyncMock(side_effect=save)) as batch:
+            task = asyncio.create_task(index.index_files(bot, start))
+            await asyncio.wait_for(flushing.wait(), 2)
+            await index.index_files(bot, cancel)
+            release.set()
+            await asyncio.wait_for(task, 2)
+        batch.assert_awaited_once()
+        self.assertIn('Successfully Cancelled', msg.edit.await_args.args[0])
+        self.assertIn('Saved Files: <code>1</code>', msg.edit.await_args.args[0])
+        self.assertFalse(index.is_indexing_active())
+
+    async def test_failure_replaces_old_progress_and_next_queued_job_runs(self):
+        from pyrogram import enums
+        started, release = asyncio.Event(), asyncio.Event()
+        async def iterate(chat, *_args):
+            if chat == 'one':
+                started.set()
+                await release.wait()
+                media = SimpleNamespace(file_name='Clip.mp4', file_size=5000000)
+                yield SimpleNamespace(empty=False, media=enums.MessageMediaType.VIDEO, video=media, caption=None)
+                raise RuntimeError('channel <unavailable>')
+            yield SimpleNamespace(empty=True, media=None)
+        bot = SimpleNamespace(get_chat=AsyncMock(return_value=SimpleNamespace(title='Chan', id=-1)),
+                              iter_messages=iterate, send_message=AsyncMock())
+        m1 = SimpleNamespace(id=1, chat=SimpleNamespace(id=99), edit=AsyncMock(), edit_text=AsyncMock(), reply=AsyncMock())
+        m2 = SimpleNamespace(id=2, chat=SimpleNamespace(id=99), edit=AsyncMock(), edit_text=AsyncMock(), reply=AsyncMock())
+        user = SimpleNamespace(id=1)
+        q1 = SimpleNamespace(data='index#start#one#1#0#primary', from_user=user, answer=AsyncMock(), message=m1)
+        q2 = SimpleNamespace(data='index#start#two#1#0#archive', from_user=user, answer=AsyncMock(), message=m2)
+        with patch.object(index, 'ADMINS', [1]), patch.object(index, 'LOG_CHANNEL', 0), \
+             patch.object(index, 'save_files_batch', AsyncMock(return_value=(1, 0, 0))) as save, \
+             self.assertLogs('plugins.index', level='ERROR'):
+            first = asyncio.create_task(index.index_files(bot, q1))
+            await asyncio.wait_for(started.wait(), 2)
+            await index.index_files(bot, q2)
+            release.set()
+            await asyncio.wait_for(first, 2)
+        save.assert_awaited_once()
+        self.assertIn('Index stopped due to an error', m1.edit.await_args.args[0])
+        self.assertIn('&lt;unavailable&gt;', m1.edit.await_args.args[0])
+        self.assertEqual(m1.edit.await_args.kwargs['reply_markup'].inline_keyboard, [])
+        m1.reply.assert_not_awaited()
+        self.assertIn('Successfully Indexed', m2.edit.await_args.args[0])
+        self.assertFalse(index.is_indexing_active())
+
+    async def test_failed_final_batch_is_retried_and_error_is_visible(self):
+        from pyrogram import enums
+        async def iterate(*_args):
+            media = SimpleNamespace(file_name='Clip.mp4', file_size=5000000)
+            yield SimpleNamespace(empty=False, media=enums.MessageMediaType.VIDEO, video=media, caption=None)
+        msg = SimpleNamespace(id=30, chat=SimpleNamespace(id=99), edit=AsyncMock(), edit_text=AsyncMock())
+        bot = SimpleNamespace(get_chat=AsyncMock(return_value=SimpleNamespace(title='Chan', id=-1)),
+                              iter_messages=iterate, send_message=AsyncMock())
+        temp.CANCEL = False
+        with patch.object(index, 'LOG_CHANNEL', 0), \
+             patch.object(index, 'save_files_batch', AsyncMock(side_effect=[RuntimeError('DB down'), (1, 0, 0)])) as save, \
+             self.assertLogs('plugins.index', level='ERROR'):
+            await index.index_files_to_db(1, 'chan', msg, bot, 0, 'primary')
+        self.assertEqual(save.await_count, 2)
+        self.assertEqual(len(save.await_args_list[0].args[0]), 1)
+        self.assertEqual(len(save.await_args_list[1].args[0]), 1)
+        self.assertIn('Index stopped due to an error', msg.edit.await_args.args[0])
+        self.assertEqual(msg.edit.await_args.kwargs['reply_markup'].inline_keyboard, [])
+
+    async def test_status_fallback_tries_to_remove_stale_cancel_button(self):
+        old = SimpleNamespace(chat=SimpleNamespace(id=99), edit=AsyncMock(side_effect=RuntimeError('edit failed')),
+                              edit_reply_markup=AsyncMock())
+        replacement = SimpleNamespace(id=7, chat=SimpleNamespace(id=99), edit=AsyncMock())
+        bot = SimpleNamespace(send_message=AsyncMock(return_value=replacement))
+        result = await index._safe_edit(old, bot, 'Finished')
+        self.assertIs(result, replacement)
+        old.edit_reply_markup.assert_awaited_once()
+        self.assertEqual(old.edit_reply_markup.await_args.kwargs['reply_markup'].inline_keyboard, [])
+        bot.send_message.assert_awaited_once()
+
+    async def test_delayed_cancel_ack_does_not_cancel_next_queued_job(self):
+        first_started, release_first = asyncio.Event(), asyncio.Event()
+        second_started, release_second = asyncio.Event(), asyncio.Event()
+        ack_started, release_ack = asyncio.Event(), asyncio.Event()
+        async def run(_last, chat, *_args):
+            if chat == 'one':
+                first_started.set()
+                await release_first.wait()
+            else:
+                second_started.set()
+                await release_second.wait()
+        async def delayed_answer(*_args, **_kwargs):
+            ack_started.set()
+            await release_ack.wait()
+        m1 = SimpleNamespace(id=1, chat=SimpleNamespace(id=99), edit=AsyncMock())
+        m2 = SimpleNamespace(id=2, chat=SimpleNamespace(id=99), edit=AsyncMock())
+        user = SimpleNamespace(id=1)
+        q1 = SimpleNamespace(data='index#start#one#1#0#primary', from_user=user, answer=AsyncMock(), message=m1)
+        q2 = SimpleNamespace(data='index#start#two#1#0#cloud', from_user=user, answer=AsyncMock(), message=m2)
+        cancel = SimpleNamespace(data='index#cancel#one#1#0', from_user=user, answer=AsyncMock(side_effect=delayed_answer), message=m1)
+        with patch.object(index, 'ADMINS', [1]), patch.object(index, 'index_files_to_db', side_effect=run):
+            first = asyncio.create_task(index.index_files(None, q1))
+            await asyncio.wait_for(first_started.wait(), 2)
+            await index.index_files(None, q2)
+            cancel_task = asyncio.create_task(index.index_files(None, cancel))
+            await asyncio.wait_for(ack_started.wait(), 2)
+            self.assertTrue(temp.CANCEL)
+            release_first.set()
+            await asyncio.wait_for(second_started.wait(), 2)
+            self.assertFalse(temp.CANCEL)
+            release_ack.set()
+            await asyncio.wait_for(cancel_task, 2)
+            self.assertFalse(temp.CANCEL)
+            release_second.set()
+            await asyncio.wait_for(first, 2)
+
+    async def test_stale_cancel_cannot_stop_a_different_active_job(self):
+        started, release = asyncio.Event(), asyncio.Event()
+        async def run(*_args):
+            started.set()
+            await release.wait()
+        current = SimpleNamespace(id=22, chat=SimpleNamespace(id=99), edit=AsyncMock())
+        stale = SimpleNamespace(id=21, chat=SimpleNamespace(id=99), edit=AsyncMock())
+        user = SimpleNamespace(id=1)
+        start = SimpleNamespace(data='index#start#chan#5#0#archive', from_user=user, answer=AsyncMock(), message=current)
+        cancel = SimpleNamespace(data='index#cancel#chan#5#0', from_user=user, answer=AsyncMock(), message=stale)
+        with patch.object(index, 'ADMINS', [1]), patch.object(index, 'index_files_to_db', side_effect=run):
+            task = asyncio.create_task(index.index_files(None, start))
+            await asyncio.wait_for(started.wait(), 2)
+            await index.index_files(None, cancel)
+            self.assertFalse(temp.CANCEL)
+            self.assertIn('no longer active', stale.edit.await_args.args[0])
+            release.set()
+            await asyncio.wait_for(task, 2)
+
+    async def test_queued_status_finishes_before_next_job_starts(self):
+        first_started, release_first = asyncio.Event(), asyncio.Event()
+        queue_edit_started, release_queue_edit = asyncio.Event(), asyncio.Event()
+        order = []
+        async def run(_last, chat, *_args):
+            order.append(chat)
+            if chat == 'one':
+                first_started.set()
+                await release_first.wait()
+        async def queue_edit(text, **_kwargs):
+            if 'Added to Indexing Queue' in text:
+                queue_edit_started.set()
+                await release_queue_edit.wait()
+        m1 = SimpleNamespace(id=1, chat=SimpleNamespace(id=99), edit=AsyncMock())
+        m2 = SimpleNamespace(id=2, chat=SimpleNamespace(id=99), edit=AsyncMock(side_effect=queue_edit))
+        user = SimpleNamespace(id=1)
+        q1 = SimpleNamespace(data='index#start#one#1#0#primary', from_user=user, answer=AsyncMock(), message=m1)
+        q2 = SimpleNamespace(data='index#start#two#1#0#cloud', from_user=user, answer=AsyncMock(), message=m2)
+        with patch.object(index, 'ADMINS', [1]), patch.object(index, 'index_files_to_db', side_effect=run):
+            first = asyncio.create_task(index.index_files(None, q1))
+            await asyncio.wait_for(first_started.wait(), 2)
+            second = asyncio.create_task(index.index_files(None, q2))
+            await asyncio.wait_for(queue_edit_started.wait(), 2)
+            release_first.set()
+            await asyncio.sleep(0)
+            self.assertEqual(order, ['one'])
+            release_queue_edit.set()
+            await asyncio.wait_for(asyncio.gather(first, second), 2)
+        self.assertEqual(order, ['one', 'two'])
+        texts = [call.args[0] for call in m2.edit.await_args_list]
+        self.assertIn('Added to Indexing Queue', texts[0])
+        self.assertIn('Queue turn reached', texts[-1])
+
+    async def test_removing_queue_entry_waits_for_inflight_announcement(self):
+        started, release_first = asyncio.Event(), asyncio.Event()
+        editing, release_edit = asyncio.Event(), asyncio.Event()
+        ran = []
+        async def run(_last, chat, *_args):
+            ran.append(chat)
+            started.set()
+            await release_first.wait()
+        async def edit(text, **_kwargs):
+            if 'Added to Indexing Queue' in text:
+                editing.set()
+                await release_edit.wait()
+        m1 = SimpleNamespace(id=1, chat=SimpleNamespace(id=99), edit=AsyncMock())
+        m2 = SimpleNamespace(id=2, chat=SimpleNamespace(id=99), edit=AsyncMock(side_effect=edit))
+        user = SimpleNamespace(id=1)
+        q1 = SimpleNamespace(data='index#start#one#1#0#primary', from_user=user, answer=AsyncMock(), message=m1)
+        q2 = SimpleNamespace(data='index#start#two#1#0#cloud', from_user=user, answer=AsyncMock(), message=m2)
+        with patch.object(index, 'ADMINS', [1]), patch.object(index, 'index_files_to_db', side_effect=run):
+            first = asyncio.create_task(index.index_files(None, q1))
+            await asyncio.wait_for(started.wait(), 2)
+            second = asyncio.create_task(index.index_files(None, q2))
+            await asyncio.wait_for(editing.wait(), 2)
+            job_id = index.INDEX_QUEUE[0]['id']
+            remove = SimpleNamespace(data=f'index#qdel#{job_id}', from_user=user, answer=AsyncMock(), message=m2)
+            cancel = asyncio.create_task(index.index_files(None, remove))
+            await asyncio.sleep(0)
+            self.assertEqual(len(index.INDEX_QUEUE), 0)
+            release_first.set()
+            release_edit.set()
+            await asyncio.wait_for(asyncio.gather(first, second, cancel), 2)
+        self.assertEqual(ran, ['one'])
+        self.assertIn('Removed from Indexing Queue', m2.edit.await_args.args[0])
 
     async def test_failed_first_job_still_runs_queued_next_job_and_parses_query_link(self):
         from pyrogram import enums

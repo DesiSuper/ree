@@ -60,6 +60,17 @@ restored or previewed record still depends on Telegram access; if the original
 media/file reference is no longer valid, the database record is restored but playback
 can still fail.
 
+The PM search Stream Online button launches a signed `/open-watch/{message_id}`
+Mini App handoff instead of starting the player in Telegram. An explicit tap on
+Open in browser calls Telegram WebApp `openLink` with the same signed watch URL;
+there is also a copy-link fallback. Expired or invalid signatures are rejected,
+the handoff never accepts an arbitrary target URL, and media is not fetched on
+the handoff page. Normal browser navigation falls back to the signed watch page.
+The group-chat button and `/link` watch button are unchanged. Endpoint tests and
+`tests/open_watch_ui_check.cjs` exercise the handoff with a mocked Telegram API;
+actual external-browser launch depends on the Telegram client and device and
+still requires a real-device test.
+
 Opening a file in the web player lists its saved group below the video, with a chip
 for the file being played. `/api/file/switches` requires an authenticated web
 session and resolves the live saved group that owns that database file ID. Series
@@ -167,6 +178,15 @@ Audit regressions cover indexing authorization, inclusive message ranges and
 fetch failures, timer cleanup, HTML escaping, ImgBB URL restrictions, OTP
 races and send limits, and registration/password handling. They use mocks; live
 Telegram and MongoDB behavior still needs integration testing.
+
+Index requests in one bot process use a FIFO queue across all collections. A
+queue status update must finish before that job starts, and Cancel only affects
+the matching active status message; delayed acknowledgements and cancellation
+at startup or during batch flush are tested. If a status edit fails, removing
+its stale controls is best-effort. This queue is in memory: a restart loses
+queued work, and separate bot processes or deployments do not share a queue.
+Run a single bot instance for serialized indexing; real Telegram scheduling
+still needs live verification.
 
 New or changed web passwords use salted PBKDF2-SHA256 (600,000 iterations).
 Legacy SHA-256 passwords continue to work and are upgraded after a successful

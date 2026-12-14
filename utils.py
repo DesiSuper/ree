@@ -1,11 +1,9 @@
 import logging
-import random
 import re
 import time
 from zoneinfo import ZoneInfo
 from datetime import datetime
 from pyrogram import enums
-from pyrogram.errors import FloodWait
 
 from info import TIME_ZONE
 from database.users_chats_db import db
@@ -23,30 +21,6 @@ class temp(object):
     FILES, PM_FILES = {}, {}
     USER_SESSIONS = {}
     REG_PENDING = {}
-
-_reaction_warnings = set()
-
-async def react_to_message(message, reactions, big=False):
-    if not reactions or message is None:
-        return False
-    choices = reactions.split() if isinstance(reactions, str) else list(reactions)
-    choices = [str(item) for item in choices if str(item).strip()]
-    react = getattr(message, "react", None)
-    if not choices or not callable(react):
-        return False
-    try:
-        await react(random.choice(choices), big=big)
-        return True
-    except FloodWait as e:
-        logger.warning("Reaction skipped: FloodWait %ss", getattr(e, "value", "?"))
-    except Exception as e:
-        signature = f"{type(e).__name__}: {e}"
-        if signature not in _reaction_warnings:
-            _reaction_warnings.add(signature)
-            logger.warning("Reaction skipped (%s): %s", type(e).__name__, e)
-        else:
-            logger.debug("Reaction skipped: %s", e)
-    return False
 
 
 _rate_limits = {}

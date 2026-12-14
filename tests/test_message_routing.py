@@ -70,7 +70,6 @@ class AdminStartRoutingTests(unittest.IsolatedAsyncioTestCase):
         temp.U_NAME = 'testbot'
 
         message = _message('/start', ['start'])
-        message.react = AsyncMock()
         message.reply = AsyncMock()
 
         fake_db = SimpleNamespace(
@@ -78,8 +77,7 @@ class AdminStartRoutingTests(unittest.IsolatedAsyncioTestCase):
             add_user=AsyncMock(),
             get_chat=AsyncMock(return_value=True),
         )
-        with patch.object(commands, 'db', fake_db), \
-                patch.object(commands, 'REACTIONS', []):
+        with patch.object(commands, 'db', fake_db):
             for handler in client.dispatcher.groups[0]:
                 if not isinstance(handler, MessageHandler):
                     continue

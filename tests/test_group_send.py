@@ -92,7 +92,6 @@ class GroupSendTests(unittest.IsolatedAsyncioTestCase):
         file = {'_id': 'a', 'file_name': 'Film 720p.mkv', 'file_size': 10,
                 'file_ref': 'ref-a', 'group_id': '7'}
         with patch.object(commands, 'db', SimpleNamespace(is_user_exist=AsyncMock(return_value=True))), \
-                patch.object(commands, 'REACTIONS', []), \
                 patch.object(commands, 'PM_FILE_DELETE_TIME', 0), \
                 patch.object(commands, 'get_file_details', AsyncMock(return_value=file)), \
                 patch.object(commands, 'get_group_for_file',
@@ -138,7 +137,6 @@ class GroupSendTests(unittest.IsolatedAsyncioTestCase):
         file = {'_id': 'a', 'file_name': 'Film 720p.mkv', 'file_size': 10,
                 'file_ref': 'ref-a', 'group_id': '7'}
         with patch.object(commands, 'db', SimpleNamespace(is_user_exist=AsyncMock(return_value=True))), \
-                patch.object(commands, 'REACTIONS', []), \
                 patch.object(commands, 'PM_FILE_DELETE_TIME', 0), \
                 patch.object(commands, 'get_file_details', AsyncMock(return_value=file)), \
                 patch.object(commands, 'get_settings', AsyncMock(return_value={'caption': '{file_name}'})):

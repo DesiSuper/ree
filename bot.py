@@ -3,6 +3,7 @@ import asyncio
 import signal
 import os
 import time
+import math
 from typing import Union, AsyncGenerator
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -90,7 +91,18 @@ async def auto_delete_worker(bot):
 # Space out indexing batches across consecutive jobs in this process. Telegram
 # does not publish a fixed limit, so this reduces load rather than guaranteeing
 # that FloodWait will never occur.
-INDEX_REQUEST_INTERVAL = 2.0
+def _index_request_interval():
+    try:
+        value = float(os.environ.get("INDEX_REQUEST_INTERVAL", "4"))
+        if not math.isfinite(value) or not 0.1 <= value <= 60:
+            raise ValueError
+        return value
+    except ValueError:
+        logger.warning("Invalid INDEX_REQUEST_INTERVAL; using 4 seconds")
+        return 4.0
+
+
+INDEX_REQUEST_INTERVAL = _index_request_interval()
 INDEX_FETCH_SIZE = 100
 
 
@@ -98,9 +110,12 @@ async def _pace_index_requests(client):
     loop = asyncio.get_running_loop()
     last = getattr(client, "_index_last_request_at", None)
     if last is not None:
-        delay = INDEX_REQUEST_INTERVAL - (loop.time() - last)
-        if delay > 0:
-            await asyncio.sleep(delay)
+        while not temp.CANCEL:
+            delay = INDEX_REQUEST_INTERVAL - (loop.time() - last)
+            if delay <= 0:
+                break
+            # Check cancellation regularly instead of waiting the full interval.
+            await asyncio.sleep(min(delay, 1.0))
     client._index_last_request_at = loop.time()
 
 

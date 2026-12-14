@@ -60,9 +60,13 @@ restored or previewed record still depends on Telegram access; if the original
 media/file reference is no longer valid, the database record is restored but playback
 can still fail.
 
-Indexing fetches up to 200 IDs per batch without reply chains and waits at least
-two seconds between batches, including consecutive queued jobs within the same
-process. Streaming defaults to two prefetched chunks and two concurrent Telegram
+Indexing fetches up to 100 IDs per batch without reply chains and waits at least
+four seconds between batches, including consecutive queued jobs within the same
+process. Set `INDEX_REQUEST_INTERVAL` (seconds, 0.1–60; recommended 3–5) to change
+the gap; invalid values use the four-second default. Cancellation is checked during
+the gap, but a Telegram request already in progress can still take time to finish.
+The interval is fixed, not adaptive; Kurigram waits and retries on a Telegram
+FloodWait. There is no persistent indexing checkpoint. Streaming defaults to two prefetched chunks and two concurrent Telegram
 file requests (`STREAM_PREFETCH` and `STREAM_FETCH_CONCURRENCY` can override these);
 a Telegram file FloodWait pauses new in-process file requests for the shared cooldown.
 These measures trade throughput for reduced request pressure. Telegram controls

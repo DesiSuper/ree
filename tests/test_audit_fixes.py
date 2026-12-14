@@ -158,14 +158,15 @@ class IndexIteratorTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(replies, 0)
             return [SimpleNamespace(id=i, empty=(i == 50)) for i in ids]
         fake = SimpleNamespace(get_messages=AsyncMock(side_effect=get_messages))
-        messages = [m async for m in Bot.iter_messages(fake, 'channel', 201, 0)]
-        self.assertEqual([m.id for m in messages], list(range(1, 202)))
-        self.assertTrue(messages[49].empty)
-        self.assertEqual(fake.get_messages.await_args_list[0].args[1], list(range(1, 201)))
-        self.assertEqual(fake.get_messages.await_args_list[1].args[1], [201])
-        fake.get_messages.reset_mock()
-        messages = [m async for m in Bot.iter_messages(fake, 'channel', 10, 8)]
-        self.assertEqual([m.id for m in messages], [9, 10])
+        with patch('bot.INDEX_REQUEST_INTERVAL', 0), patch.object(temp, 'CANCEL', False):
+            messages = [m async for m in Bot.iter_messages(fake, 'channel', 201, 0)]
+            self.assertEqual([m.id for m in messages], list(range(1, 202)))
+            self.assertTrue(messages[49].empty)
+            self.assertEqual([call.args[1] for call in fake.get_messages.await_args_list],
+                             [list(range(1, 101)), list(range(101, 201)), [201]])
+            fake.get_messages.reset_mock()
+            messages = [m async for m in Bot.iter_messages(fake, 'channel', 10, 8)]
+            self.assertEqual([m.id for m in messages], [9, 10])
 
     async def test_paces_batches_and_consecutive_jobs_without_fetching_replies(self):
         import bot as bot_module
@@ -178,9 +179,30 @@ class IndexIteratorTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(bot_module, 'INDEX_REQUEST_INTERVAL', 0.03), patch.object(temp, 'CANCEL', False):
             self.assertEqual(len([m async for m in bot_module.Bot.iter_messages(fake, 'a', 201)]), 201)
             self.assertEqual(len([m async for m in bot_module.Bot.iter_messages(fake, 'b', 1)]), 1)
-        self.assertEqual(len(times), 3)
-        self.assertGreaterEqual(times[1] - times[0], 0.025)
-        self.assertGreaterEqual(times[2] - times[1], 0.025)
+        self.assertEqual(len(times), 4)
+        for i in range(1, len(times)):
+            self.assertGreaterEqual(times[i] - times[i - 1], 0.025)
+
+    async def test_interval_configuration_and_invalid_values(self):
+        import bot as bot_module
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(bot_module._index_request_interval(), 4.0)
+        with patch.dict(os.environ, {'INDEX_REQUEST_INTERVAL': '3.5'}):
+            self.assertEqual(bot_module._index_request_interval(), 3.5)
+        for value in ('nan', 'inf', '-1', '0', '61', 'invalid'):
+            with self.subTest(value=value), patch.dict(os.environ, {'INDEX_REQUEST_INTERVAL': value}), \
+                 self.assertLogs('bot', level='WARNING'):
+                self.assertEqual(bot_module._index_request_interval(), 4.0)
+
+    async def test_cancel_during_actual_pacing_stops_before_fetch(self):
+        import bot as bot_module
+        client = SimpleNamespace(get_messages=AsyncMock(), _index_last_request_at=asyncio.get_running_loop().time())
+        async def sleep(_delay):
+            temp.CANCEL = True
+        with patch.object(temp, 'CANCEL', False), patch.object(bot_module, 'INDEX_REQUEST_INTERVAL', 4), \
+             patch.object(bot_module.asyncio, 'sleep', side_effect=sleep):
+            self.assertEqual([m async for m in bot_module.Bot.iter_messages(client, 'channel', 100)], [])
+        client.get_messages.assert_not_awaited()
 
     async def test_cancel_during_pacing_does_not_fetch_another_batch(self):
         import bot as bot_module
@@ -243,6 +265,28 @@ class BatchIndexingTests(unittest.IsolatedAsyncioTestCase):
             await ia_filterdb.save_files_batch([m_new1], collection_type='cloud')
         self.assertEqual(await cloud.count_documents({}), 1)
         self.assertEqual(await master.count_documents({}), 2)
+
+    async def test_index_media_writes_batches_of_100_without_losing_tail(self):
+        from pyrogram import enums
+        async def iterate(_chat, _limit, _skip):
+            for i in range(205):
+                media = SimpleNamespace(file_id=str(i), file_name=f'Clip.{i}.mp4', file_size=5000000)
+                yield SimpleNamespace(empty=False, media=enums.MessageMediaType.VIDEO,
+                                      video=media, caption=None)
+        async def save(batch, collection_type):
+            self.assertEqual(collection_type, 'primary')
+            return len(batch), 0, 0
+        bot = SimpleNamespace(get_chat=AsyncMock(return_value=SimpleNamespace(title='Chan', id=-1001)),
+                              iter_messages=iterate, send_message=AsyncMock())
+        msg = SimpleNamespace(edit=AsyncMock(), edit_text=AsyncMock())
+        with patch.object(index, 'save_files_batch', AsyncMock(side_effect=save)) as batch_save, \
+             patch.object(index, 'LOG_CHANNEL', 0), patch.object(temp, 'CANCEL', False):
+            await index.index_files_to_db(205, -1001, msg, bot, 0, 'primary')
+        batches = [call.args[0] for call in batch_save.await_args_list]
+        self.assertEqual([len(batch) for batch in batches], [100, 100, 5])
+        self.assertEqual([media.file_id for batch in batches for media in batch],
+                         [str(i) for i in range(205)])
+        self.assertIn('Saved Files: <code>205</code>', msg.edit.await_args.args[0])
 
     async def test_index_files_to_db_batches_and_counts_accurately(self):
         from pyrogram import enums

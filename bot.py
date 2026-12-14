@@ -91,6 +91,7 @@ async def auto_delete_worker(bot):
 # does not publish a fixed limit, so this reduces load rather than guaranteeing
 # that FloodWait will never occur.
 INDEX_REQUEST_INTERVAL = 2.0
+INDEX_FETCH_SIZE = 100
 
 
 async def _pace_index_requests(client):
@@ -375,7 +376,7 @@ class Bot(Client):
         while current < limit:
             if temp.CANCEL:
                 return
-            diff = min(200, limit - current)
+            diff = min(INDEX_FETCH_SIZE, limit - current)
             try:
                 await _pace_index_requests(self)
                 if temp.CANCEL:

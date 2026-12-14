@@ -62,12 +62,15 @@ class CatchAllHelperTests(unittest.IsolatedAsyncioTestCase):
         msg = _message('Original caption')
         msg.forward_origin = MessageOriginChannel(chat=channel, message_id=123)
         msg.reply = AsyncMock()
-        bot = SimpleNamespace(get_chat=AsyncMock(return_value=channel))
+        bot = SimpleNamespace(get_chat=AsyncMock(return_value=channel), send_message=AsyncMock())
         with self.assertNoLogs(level='WARNING'):
             await index.auto_index(bot, msg)
         bot.get_chat.assert_awaited_once_with('films')
-        self.assertIn('Total Messages: <code>123</code>', msg.reply.await_args.args[0])
-        buttons = msg.reply.await_args.kwargs['reply_markup'].inline_keyboard
+        msg.reply.assert_not_awaited()
+        self.assertEqual(bot.send_message.await_args.args[0], msg.chat.id)
+        self.assertIn('Total Messages: <code>123</code>', bot.send_message.await_args.args[1])
+        self.assertNotIn('reply_to_message_id', bot.send_message.await_args.kwargs)
+        buttons = bot.send_message.await_args.kwargs['reply_markup'].inline_keyboard
         self.assertEqual(buttons[0][0].callback_data, 'index#yes#films#123#0')
 
     async def test_private_channel_forward_uses_chat_id_and_missing_id_is_reported(self):
@@ -75,10 +78,10 @@ class CatchAllHelperTests(unittest.IsolatedAsyncioTestCase):
         msg = _message(None)
         msg.forward_origin = MessageOriginChannel(chat=channel, message_id=44)
         msg.reply = AsyncMock()
-        bot = SimpleNamespace(get_chat=AsyncMock(return_value=channel))
+        bot = SimpleNamespace(get_chat=AsyncMock(return_value=channel), send_message=AsyncMock())
         await index.auto_index(bot, msg)
         bot.get_chat.assert_awaited_once_with(-100123)
-        self.assertEqual(msg.reply.await_args.kwargs['reply_markup'].inline_keyboard[0][0].callback_data,
+        self.assertEqual(bot.send_message.await_args.kwargs['reply_markup'].inline_keyboard[0][0].callback_data,
                          'index#yes#-100123#44#0')
         msg.forward_origin = MessageOriginChannel(chat=channel, message_id=None)
         await index.auto_index(bot, msg)

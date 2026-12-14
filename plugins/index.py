@@ -217,7 +217,12 @@ async def index_files(bot, query):
                 await query.answer()
             except Exception:
                 logger.debug("Could not acknowledge index request", exc_info=True)
-            msg = await _safe_edit(msg, bot, f"Starting Indexing to <b>{collection.upper()}</b> collection...")
+            cancel_markup = ui_keyboard([[ui_button('CANCEL', callback_data=f'index#cancel#{chat}#{lst_msg_id}#{skip}')]])
+            msg = await _safe_edit(
+                msg, bot, f"Starting Indexing to <b>{collection.upper()}</b> collection...\n"
+                          "Telegram may temporarily pause requests; indexing will continue after the wait.",
+                reply_markup=cancel_markup,
+            )
             _ACTIVE_MSG_KEY = _msg_key(msg) or mkey
             try:
                 await index_files_to_db(lst_msg_id, chat, msg, bot, skip, collection)
@@ -241,7 +246,11 @@ async def index_files(bot, query):
                     n_msg,
                     next_job["bot"],
                     f"▶️ <b>Queue turn reached!</b>\n"
-                    f"Starting Indexing to <b>{n_col.upper()}</b> collection...",
+                    f"Starting Indexing to <b>{n_col.upper()}</b> collection...\n"
+                    "Telegram may temporarily pause requests; indexing will continue after the wait.",
+                    reply_markup=ui_keyboard([[ui_button(
+                        'CANCEL', callback_data=f'index#cancel#{next_job["chat"]}#{next_job["lst_msg_id"]}#{next_job["skip"]}'
+                    )]]),
                 )
                 _ACTIVE_MSG_KEY = _msg_key(n_msg) or _ACTIVE_MSG_KEY
                 try:
@@ -343,7 +352,11 @@ async def auto_index(bot, message):
             f"\n\n⏳ <i>Another index is running — selecting a collection will add this "
             f"to Queue (#{q_pos}) and auto-start next.</i>"
         )
-    await message.reply(
+    # A standalone control card has no reply chain. Kurigram can otherwise
+    # fetch replied-to messages while parsing edits to a reply card; a Telegram
+    # FloodWait on that fetch can stall the collection-selection callback.
+    await bot.send_message(
+        message.chat.id,
         f'🗂️ <b>Ready to Index:</b>\n\n'
         f'📢 Channel: <b>{chat.title}</b>\n'
         f'📨 Total Messages: <code>{last_msg_id}</code>{queue_note}\n\n'

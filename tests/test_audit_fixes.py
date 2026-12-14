@@ -337,10 +337,11 @@ class IndexQueueTests(unittest.IsolatedAsyncioTestCase):
             pm = SimpleNamespace(
                 text='https://t.me/chan2/200',
                 forward_from_chat=None,
+                chat=SimpleNamespace(id=99),
                 reply=AsyncMock(),
             )
             await index.auto_index(bot, pm)
-            self.assertIn('Queue (#1)', pm.reply.await_args.args[0])
+            self.assertIn('Queue (#1)', bot.send_message.await_args.args[1])
 
             await index.index_files(bot, q2)
             await index.index_files(bot, q3)
@@ -389,6 +390,32 @@ class IndexQueueTests(unittest.IsolatedAsyncioTestCase):
             release_ack.set()
             await asyncio.wait_for(first, 2)
         self.assertEqual(started, ['one', 'two'])
+
+    async def test_collection_buttons_ack_and_show_cancel_before_telegram_wait(self):
+        for collection in ('primary', 'cloud', 'archive'):
+            entered, release = asyncio.Event(), asyncio.Event()
+            async def iterate(*_args):
+                entered.set()
+                await release.wait()  # Simulate a Telegram GetMessages FloodWait.
+                yield SimpleNamespace(empty=True, media=None)
+            bot = SimpleNamespace(get_chat=AsyncMock(return_value=SimpleNamespace(title='Channel', id=-1001)),
+                                  iter_messages=iterate, send_message=AsyncMock())
+            msg = SimpleNamespace(id=1, chat=SimpleNamespace(id=99), edit=AsyncMock(), edit_text=AsyncMock())
+            query = SimpleNamespace(data=f'index#start#chan#1#0#{collection}',
+                                    from_user=SimpleNamespace(id=1), answer=AsyncMock(), message=msg)
+            with patch.object(index, 'ADMINS', [1]), patch.object(index, 'LOG_CHANNEL', 0):
+                task = asyncio.create_task(index.index_files(bot, query))
+                try:
+                    await asyncio.wait_for(entered.wait(), 2)
+                    query.answer.assert_awaited_once()
+                    self.assertIn(collection.upper(), msg.edit.await_args.args[0])
+                    self.assertIn('Telegram may temporarily pause', msg.edit.await_args.args[0])
+                    cancel = msg.edit.await_args.kwargs['reply_markup'].inline_keyboard[0][0]
+                    self.assertEqual(cancel.callback_data, 'index#cancel#chan#1#0')
+                finally:
+                    release.set()
+                    await asyncio.wait_for(task, 2)
+            self.assertFalse(index.is_indexing_active())
 
     async def test_real_indexing_runs_only_one_channel_at_a_time(self):
         from pyrogram import enums
@@ -696,9 +723,10 @@ class IndexQueueTests(unittest.IsolatedAsyncioTestCase):
             t1 = asyncio.create_task(index.index_files(bot, q1))
             await started.wait()
 
-            pm = SimpleNamespace(text='https://t.me/chan2/60?single', forward_from_chat=None, reply=AsyncMock())
+            pm = SimpleNamespace(text='https://t.me/chan2/60?single', forward_from_chat=None,
+                                 chat=SimpleNamespace(id=99), reply=AsyncMock())
             await index.auto_index(bot, pm)
-            self.assertIn('Queue (#1)', pm.reply.await_args.args[0])
+            self.assertIn('Queue (#1)', bot.send_message.await_args.args[1])
 
             await index.index_files(bot, q2)
             release_first.set()

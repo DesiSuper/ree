@@ -18,12 +18,12 @@ from database.users_chats_db import db
 
 from info import (
     URL, BIN_CHANNEL, ADMINS,
-    LOG_CHANNEL, IS_STREAM, REACTIONS, PM_FILE_DELETE_TIME,
+    LOG_CHANNEL, IS_STREAM, PM_FILE_DELETE_TIME,
     PROTECT_CONTENT
 )
 from utils import (
     get_settings, get_size, temp,
-    get_readable_time, get_wish, get_seconds, react_to_message
+    get_readable_time, get_wish, get_seconds
 )
 from stream_security import sign_params, USER_LINK_TTL, STREAM_TTL, MAX_ADMIN_TTL
 from web.utils.custom_dl import TGCustomYield
@@ -166,8 +166,6 @@ async def build_stats_texts():
 
 @Client.on_message(filters.command("start") & filters.incoming)
 async def start(client, message):
-    await react_to_message(message, REACTIONS, big=True)
-
     if message.chat.type in [enums.ChatType.GROUP, enums.ChatType.SUPERGROUP]:
         if not await db.get_chat(message.chat.id):
             total = await client.get_chat_members_count(message.chat.id)

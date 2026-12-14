@@ -27,11 +27,6 @@ def is_valid_ip(ip):
     )
     return re.match(ip_pattern, ip) is not None
 
-def parse_reactions(raw=None, default="👍 ❤️ 🔥 😍 🤝"):
-    source = environ.get("REACTIONS", default) if raw is None else raw
-    tokens = str(source or "").replace(",", " ").split()
-    return list(dict.fromkeys(token for token in tokens if token))
-
 API_ID = int((environ.get("API_ID") or "0").strip())
 API_HASH = (environ.get("API_HASH") or "").strip()
 BOT_TOKEN = (environ.get("BOT_TOKEN") or "").strip()
@@ -136,4 +131,3 @@ else:
         logger.error("❌ Invalid URL - must start with https:// for Telegram Mini App support")
         exit(1)
 
-REACTIONS = parse_reactions()

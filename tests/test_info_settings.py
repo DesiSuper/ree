@@ -84,7 +84,6 @@ class ProtectContentTests(unittest.IsolatedAsyncioTestCase):
         message = _start_message()
         with patch.object(commands, "db", SimpleNamespace(
                     is_user_exist=AsyncMock(return_value=True))), \
-                patch.object(commands, "REACTIONS", []), \
                 patch.object(commands, "PM_FILE_DELETE_TIME", 0), \
                 patch.object(commands, "get_file_details", AsyncMock(return_value=_file())), \
                 patch.object(commands, "get_group_for_file", AsyncMock(return_value=None)), \
@@ -122,11 +121,10 @@ class ProtectContentTests(unittest.IsolatedAsyncioTestCase):
 class AutoDeleteSettingTests(unittest.IsolatedAsyncioTestCase):
     async def _run(self, enabled):
         message = SimpleNamespace(
-            text="Avengers", react=AsyncMock(), chat=SimpleNamespace(id=55),
+            text="Avengers", chat=SimpleNamespace(id=55),
             from_user=SimpleNamespace(mention="User"), reply=AsyncMock())
         timer = AsyncMock()
-        with patch.object(bot_filter, "REACTIONS", []), \
-                patch.object(bot_filter, "get_search_results",
+        with patch.object(bot_filter, "get_search_results",
                              AsyncMock(return_value=([], 0, 0, "all"))), \
                 patch.object(bot_filter, "start_auto_delete_timer", timer):
             await bot_filter.auto_filter(

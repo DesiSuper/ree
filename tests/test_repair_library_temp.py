@@ -15,6 +15,8 @@ for key, value in {
 
 from pyrogram.errors import BadRequest, FloodWait
 from mongomock_motor import AsyncMongoMockClient
+from database import ia_filterdb
+import library_maintenance
 
 HAS_PLUGIN = importlib.util.find_spec('plugins.temp.repair_library_TEMP') is not None
 if HAS_PLUGIN:
@@ -50,6 +52,7 @@ class CombinedRepairTests(unittest.IsolatedAsyncioTestCase):
         self.patches = [patch.object(repair, 'groups', self.groups),
                         patch.object(repair, '_invalidate_search_caches'),
                         patch.object(repair, 'FILE_COLLECTIONS', {'primary': self.col}),
+                        patch.object(ia_filterdb, 'FILE_COLLECTIONS', {'primary': self.col}),
                         patch.object(repair, '_pause', AsyncMock()),
                         patch.object(repair, 'should_probe_media', return_value=True),
                         patch.object(repair, 'probe_telegram_file', AsyncMock(return_value={'w': 1920, 'h': 1080, 'duration': 95}))]
@@ -59,6 +62,8 @@ class CombinedRepairTests(unittest.IsolatedAsyncioTestCase):
         for p in reversed(self.patches): p.stop()
         self.mongo.close()
         repair._active_run = None
+        library_maintenance.end_repair()
+        library_maintenance.end_wipe()
 
     async def add(self, ident, **fields):
         await self.col.insert_one({'_id': ident, 'file_ref': f'file-{ident}', 'file_name': 'Movie.mp4',
@@ -66,10 +71,10 @@ class CombinedRepairTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_one_scan_repairs_both_and_preserves_web_posters(self):
         await self.add('both')
-        await self.add('only_thumb', meta={'v': 2, 'mime': 'video/mp4'})
+        await self.add('only_thumb', meta={'v': 2, 'mime': 'video/mp4', 'resolution_probe_v': 1})
         await self.add('only_meta', thumb_url='TG_ID:existing')
         await self.add('web', thumb_url='https://example.com/image.jpg', thumb_source='web')
-        await self.add('done', thumb_url='NO_THUMB', meta={'v': 2})
+        await self.add('done', thumb_url='NO_THUMB', meta={'v': 2, 'resolution_probe_v': 1})
         await self.col.update_one({'_id': 'only_thumb'}, {'$set': {'file_type': 'video'}})
         await self.col.update_one({'_id': 'done'}, {'$set': {'file_type': 'video'}})
         await repair.run_repair(self.client, self.run)
@@ -117,6 +122,121 @@ class CombinedRepairTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(again.total, 0)
         self.assertEqual(self.client.send_cached_media.await_count, 1)
 
+    async def test_failed_probe_preserves_dimensions_and_retries_until_success(self):
+        await self.add('retry', file_name='Movie 1080p mp4', file_type='video',
+                       meta={'v': 2, 'w': 640, 'h': 360, 'mime': 'video/mp4'},
+                       quality_override='custom', thumb_url='NO_THUMB')
+        with patch.object(repair, 'probe_telegram_file', AsyncMock(return_value={})), \
+             self.assertLogs('plugins.temp.repair_library_TEMP', level='WARNING'):
+            await repair.run_repair(self.client, self.run)
+        doc = await self.col.find_one({'_id': 'retry'})
+        self.assertEqual((doc['meta']['w'], doc['meta']['h']), (640, 360))
+        self.assertNotIn('resolution_probe_v', doc['meta'])
+        self.assertEqual((self.run.meta, self.run.probe_failed), (0, 1))
+        self.assertIn('Resolution probe failed (retry): <code>1</code>', self.status.edit.await_args.args[0])
+        self.assertIn('finished with errors', self.status.edit.await_args.args[0])
+        again = repair.RepairRun(status=self.status)
+        await repair.run_repair(self.client, again)
+        doc = await self.col.find_one({'_id': 'retry'})
+        self.assertEqual((doc['meta']['w'], doc['meta']['h']), (1920, 1080))
+        self.assertEqual(doc['meta']['resolution_probe_v'], 1)
+        self.assertEqual(doc['quality_override'], 'custom')
+        self.assertEqual((again.meta, again.probed, again.probe_failed), (1, 1, 0))
+        final = repair.RepairRun(status=self.status)
+        await repair.run_repair(self.client, final)
+        self.assertEqual(final.total, 0)
+
+    async def test_real_mp4_bytes_change_wrong_360p_chip_to_probed_1080p(self):
+        import media_probe
+        from web import search_api
+        def box(kind, payload):
+            return (len(payload) + 8).to_bytes(4, 'big') + kind + payload
+        tkhd = bytearray(84)
+        tkhd[76:80] = (1920 * 65536).to_bytes(4, 'big')
+        tkhd[80:84] = (1080 * 65536).to_bytes(4, 'big')
+        hdlr = bytearray(12)
+        hdlr[8:12] = b'vide'
+        mp4 = box(b'ftyp', b'isom' + b'\0' * 4) + box(b'moov', box(b'trak', box(b'tkhd', tkhd) + box(b'mdia', box(b'hdlr', hdlr))))
+        await self.add('clip', file_name='Movie 1080p mp4', file_type='video',
+                       meta={'v': 1, 'w': 640, 'h': 360}, thumb_url='NO_THUMB')
+        before = await self.col.find_one({'_id': 'clip'})
+        self.assertEqual(search_api._build_results_list([before], 'none')[0]['res'], '360p')
+        with patch.object(repair, 'probe_telegram_file', media_probe.probe_telegram_file), \
+             patch.object(media_probe, 'fetch_file_range', AsyncMock(return_value=mp4)):
+            await repair.run_repair(self.client, self.run)
+        after = await self.col.find_one({'_id': 'clip'})
+        self.assertEqual(search_api._build_results_list([after], 'none')[0]['res'], '1080p')
+        self.assertEqual((self.run.probed, self.run.probe_failed), (1, 0))
+
+    async def test_video_filename_with_normalized_extension_is_selected(self):
+        await self.add('normalized', file_name='Some Video 1440p MP4', file_type='document',
+                       meta={'v': 2, 'w': 640, 'h': 360}, thumb_url='NO_THUMB')
+        await repair.run_repair(self.client, self.run)
+        doc = await self.col.find_one({'_id': 'normalized'})
+        self.assertEqual((doc['meta']['w'], doc['meta']['h']), (1920, 1080))
+        self.assertEqual(self.run.probed, 1)
+
+    async def test_failed_probe_with_old_metadata_keeps_old_version_and_repairs_thumbnail(self):
+        await self.add('old', meta={'v': 1, 'w': 640, 'h': 360})
+        with patch.object(repair, 'probe_telegram_file', AsyncMock(return_value={'w': 0, 'h': 1080})), \
+             self.assertLogs('plugins.temp.repair_library_TEMP', level='WARNING'):
+            await repair.run_repair(self.client, self.run)
+        doc = await self.col.find_one({'_id': 'old'})
+        self.assertEqual(doc['meta'], {'v': 1, 'w': 640, 'h': 360})
+        self.assertTrue(doc['thumb_url'].startswith('TG_ID:'))
+        self.assertEqual((self.run.probe_failed, self.run.thumbs), (1, 1))
+
+    async def test_source_and_master_copies_receive_successful_probe(self):
+        master = self.mongo.test.Master
+        await self.add('shared', file_type='video', meta={'v': 2, 'w': 640, 'h': 360}, thumb_url='NO_THUMB')
+        await master.insert_one(await self.col.find_one({'_id': 'shared'}))
+        cols = {'primary': self.col, 'master': master}
+        with patch.object(repair, 'FILE_COLLECTIONS', cols), patch.object(ia_filterdb, 'FILE_COLLECTIONS', cols):
+            await repair.run_repair(self.client, self.run)
+        for col in cols.values():
+            doc = await col.find_one({'_id': 'shared'})
+            self.assertEqual((doc['meta']['w'], doc['meta']['h'], doc['meta']['resolution_probe_v']), (1920, 1080, 1))
+        self.assertEqual(self.client.send_cached_media.await_count, 1)
+
+    async def test_failed_probe_still_retryable_if_thumbnail_floodwaits(self):
+        await self.add('flood-probe', meta={'v': 1, 'w': 640, 'h': 360})
+        self.client.send_photo.side_effect = [FloodWait(1), self.photo]
+        with patch.object(repair, 'probe_telegram_file', AsyncMock(return_value={})) as probe, \
+             self.assertLogs('plugins.temp.repair_library_TEMP', level='WARNING'):
+            await repair.run_repair(self.client, self.run)
+        self.assertEqual(probe.await_count, 1)
+        self.assertEqual(self.run.probe_failed, 1)
+        self.assertEqual((await self.col.find_one({'_id': 'flood-probe'}))['meta']['v'], 1)
+        self.assertEqual(self.run.thumbs, 1)
+
+    async def test_wipe_and_repair_cannot_run_together(self):
+        self.assertTrue(library_maintenance.try_begin_wipe())
+        msg = SimpleNamespace(from_user=SimpleNamespace(id=1), reply=AsyncMock())
+        with patch.object(repair, 'run_repair', AsyncMock()) as runner:
+            await repair.repair_library_cmd(self.client, msg)
+        runner.assert_not_awaited()
+        self.assertIn('wipe or repair', msg.reply.await_args.args[0])
+        library_maintenance.end_wipe()
+        self.assertTrue(library_maintenance.try_begin_repair())
+        self.assertFalse(library_maintenance.try_begin_wipe())
+        from plugins.temp import wipe_library_TEMP as wipe
+        self.assertIn('Library repair is active', wipe._busy_reason())
+
+    async def test_interrupted_repair_releases_reservation(self):
+        entered = asyncio.Event()
+        async def hang(*args):
+            entered.set()
+            await asyncio.Event().wait()
+        msg = SimpleNamespace(from_user=SimpleNamespace(id=1), reply=AsyncMock(return_value=self.status))
+        with patch.object(repair, 'run_repair', side_effect=hang):
+            task = asyncio.create_task(repair.repair_library_cmd(self.client, msg))
+            await asyncio.wait_for(entered.wait(), 2)
+            self.assertTrue(library_maintenance.is_repairing())
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertFalse(library_maintenance.is_repairing())
+
     async def test_missing_media_is_not_marked_as_no_thumbnail(self):
         await self.add('missing-media')
         self.client.send_cached_media.side_effect = None
@@ -156,7 +276,7 @@ class CombinedRepairTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('meta', await actors.find_one({'_id': 'Actors'}))
 
     async def test_web_poster_changed_during_upload_is_not_overwritten(self):
-        await self.add('race', meta={'v': 2}, thumb_url='old')
+        await self.add('race', meta={'v': 2, 'resolution_probe_v': 1}, thumb_url='old')
         await self.col.update_one({'_id': 'race'}, {'$set': {'file_type': 'video'}})
         async def upload(**kwargs):
             await self.col.update_one({'_id': 'race'}, {'$set': {'thumb_source': 'web', 'thumb_url': 'web-new'}})

@@ -332,9 +332,11 @@ def build_meta_migration_query():
         ],
     }
 
-async def apply_media_meta_update(col, file_id, media, current_type=None, probed=None):
+async def apply_media_meta_update(col, file_id, media, current_type=None, probed=None, *, extra_meta=None):
     meta = build_media_meta(media, probed)
     set_payload = {f"meta.{k}": v for k, v in meta.items()}
+    if extra_meta:
+        set_payload.update({f"meta.{k}": v for k, v in extra_meta.items()})
 
     probed_dur = 0
     if probed:

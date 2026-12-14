@@ -5,6 +5,7 @@ external coordination before performing a destructive wipe.
 """
 
 _wiping = False
+_repairing = False
 
 
 def is_wiping():
@@ -13,7 +14,7 @@ def is_wiping():
 
 def try_begin_wipe():
     global _wiping
-    if _wiping:
+    if _wiping or _repairing:
         return False
     _wiping = True
     return True
@@ -22,3 +23,20 @@ def try_begin_wipe():
 def end_wipe():
     global _wiping
     _wiping = False
+
+
+def is_repairing():
+    return _repairing
+
+
+def try_begin_repair():
+    global _repairing
+    if _repairing or _wiping:
+        return False
+    _repairing = True
+    return True
+
+
+def end_repair():
+    global _repairing
+    _repairing = False

@@ -329,20 +329,29 @@ limits must be measured in the deployment environment.
 (grouped with `plugins/temp/check_db_TEMP.py` so the whole `plugins/temp/`
 folder can be removed cleanly at any time).
 After deploying and restarting the bot, run `/repair_library` in Telegram. It
-combines metadata migration and thumbnail warmup in a single scan of Primary,
-Cloud and Archive. Existing `TG_ID:`, `NO_THUMB`, and web-custom posters are
-preserved; metadata still gets migrated when needed. It reads Telegram media,
-probes eligible video bytes, writes MongoDB, and may upload posters to the
-configured thumbnail storage channel. Back up the database before running it.
+scans Primary, Cloud, Archive and Master for pending metadata, video-resolution
+probes and thumbnails. Existing `TG_ID:`, `NO_THUMB`, web-custom posters and
+manual quality overrides are preserved. Backup the database before running it.
+Stop indexing and other database writers first; only a wipe in the same bot
+process is automatically excluded. Multiple bot instances need external coordination.
 
-Use the run's Cancel button to stop after the current operation. A restart,
-cancellation or individual failure can leave pending work; rerun the command
-and inspect its error/cleanup counts before considering the job finished. Broken
-or inaccessible references are left unchanged so they can be retried. A group
+Video records are selected for a one-time resolution probe even if their metadata
+schema was already current. A successful probe saves dimensions and a versioned
+probe marker to source/Master copies; a failed probe does not replace the existing
+metadata or mark it verified and is counted under `Resolution probe failed (retry)`.
+A subsequent run retries these records. Probe success means the container metadata
+was read, not an independent guarantee that it represents the visible video quality.
+An override still takes precedence. The initial pending count is records across
+collections; propagating a successful result may reduce the number processed.
+
+It reads Telegram media, probes video bytes, writes MongoDB, and may upload posters
+to the configured thumbnail storage channel. It can take a long time and encounter
+Telegram FloodWaits; use the Cancel button to stop after the current operation.
+Inspect probe failures, other errors and cleanup counts; rerun for pending work.
+Broken or inaccessible references are left unchanged so they can be retried. A group
 cover revision failure is reported separately: the thumbnail may already be saved,
 so refresh the affected group cover manually (the bot log records the file ID).
-Some probes fall back to Telegram metadata if byte probing fails. Only one repair can
-run **per bot instance**; don't run it simultaneously from multiple instances.
+Only one repair can run **per bot instance**; never run multiple instances together.
 
 After checking the results, remove `plugins/temp/repair_library_TEMP.py` (or the whole `plugins/temp/` folder) and redeploy
 or restart the bot. The admin help entry disappears on restart; indexing, search,

@@ -17,6 +17,8 @@ logger = logging.getLogger(__name__)
 
 
 def _busy_reason():
+    if library_maintenance.is_repairing():
+        return "Library repair is active. Wait for it to finish first."
     if index.is_indexing_active():
         return "Indexing/queue is active. Cancel indexing and wait for it to finish first."
     if search_api.SCAN_STATE.get("running"):

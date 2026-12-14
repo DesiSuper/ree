@@ -96,7 +96,10 @@ def filename_release_label(name):
     labels = []
     for segment in reversed(removed):
         text = _FILE_EXTENSION.sub("", segment).strip()
-        text = _RESOLUTION.sub(" ", text)
+        text = _RESOLUTION.sub(" ", text).strip()
+        # Indexing may normalize "source.mp4" to "source mp4".
+        text = re.sub(r"(?:^|\s+)(?:mkv|mp4|avi|mov|webm|m4v|wmv|flv|mpeg|mpg|m2ts|vob|3gp)\s*$",
+                      "", text, flags=re.I)
         text = re.sub(r"^[\s._\-–—]+|[\s._\-–—]+$", "", text)
         if text:
             labels.append(text)

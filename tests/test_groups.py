@@ -1,5 +1,6 @@
 import asyncio
 import copy
+import html
 import os
 import re
 import unittest
@@ -210,7 +211,7 @@ class GroupingUnitTests(unittest.TestCase):
         group = next(card for card in cards if card.get("group"))
         self.assertEqual((group["title"], group["count"]), ("Iron Man", 4))
         self.assertEqual({c["label"] for c in group["chips"]},
-                         {"720p · Sky", "1080p · UnTuch", "480p · FreeMasx", "360p"})
+                         {"720p", "1080p", "480p", "360p"})
         self.assertTrue(all(ambiguous_release(name) for name in uncertain))
         self.assertEqual(api._quality_description("", "", "Iron Man l Sky"), ("", 0))
         self.assertEqual(api._quality_description("", "1280×720", "Iron Man l Sky"), ("720p", 720))
@@ -227,7 +228,7 @@ class GroupingUnitTests(unittest.TestCase):
         card = api.group_results(api._build_results_list(rows, "none"))[0]
         self.assertEqual((card["title"], card["count"]), ("Iron Man", 4))
         self.assertEqual({chip["label"] for chip in card["chips"]},
-                         {"720p · ullu", "1080p · AnotherSource", "480p · NewService", "360p"})
+                         {"720p", "1080p", "480p", "360p"})
         self.assertEqual(api._group_title("Iron Man l"), "Iron Man")
         self.assertEqual(quality_title_key("Iron Man l 720p l 2023 l ullu"), "iron man 2023")
         self.assertNotEqual(quality_title_key("Iron Man l 720p l 2023 l ullu"),
@@ -237,9 +238,50 @@ class GroupingUnitTests(unittest.TestCase):
         self.assertEqual(series_key("Show l S01E02 l 720p l ullu l"), "show")
         self.assertEqual(episode_identity("Show l S01E02 l 720p l ullu l"), "S01E02")
         self.assertFalse(ambiguous_episode("Show l S01E02 l 720p l ullu l"))
-        self.assertEqual(api._quality_description("", "1920×1080", names[0]), ("1080p · ullu", 1080))
+        self.assertEqual(api._quality_description("", "1920×1080", names[0]), ("1080p", 1080))
         self.assertEqual(api._quality_description("Custom", "1920×1080", names[0]), ("Custom", 1080))
         self.assertEqual(quality_title_key("L.A. Story 720p"), "l a story")
+
+    def test_quality_chips_and_common_source_in_automatic_group_name(self):
+        names = ["Test l 360p l HotXVip mp4", "Test l 720p l hotxvip.mp4", "Test l 1080p l HOTXVIP MKV"]
+        rows = [doc(str(i), name) for i, name in enumerate(names)]
+        results = api._build_results_list(rows, "none")
+        card = api.group_results(results)[0]
+        self.assertEqual(card["title"], "Test l HotXVip")
+        self.assertEqual([chip["label"] for chip in card["chips"]], ["360p", "720p", "1080p"])
+        self.assertEqual([v["res"] for v in card["variants"]], ["360p", "720p", "1080p"])
+        saved = {"_id": "45", "name": "Test", "auto_created": True,
+                 "file_ids": ["0", "1", "2"],
+                 "files": [{"id": str(i), "name": name} for i, name in enumerate(names)]}
+        manual = {str(i): saved for i in range(3)}
+        self.assertEqual(api.group_results(results, manual)[0]["title"], "Test l HotXVip")
+        # Search pages may contain only part of a group. Use all saved file
+        # snapshots, not just the visible rows, to determine the common label.
+        self.assertEqual(api.group_results(results[:2], manual)[0]["title"], "Test l HotXVip")
+        mixed = dict(saved, files=saved["files"][:2] + [{"id": "2", "name": "Test l 1080p l Another mp4"}])
+        self.assertEqual(api.group_results(results[:2], {"0": mixed, "1": mixed})[0]["title"], "Test")
+        missing = dict(saved, files=saved["files"][:2])
+        self.assertEqual(api.group_results(results[:2], {"0": missing, "1": missing})[0]["title"], "Test")
+        renamed = dict(saved, name="My custom title")
+        self.assertEqual(api.group_results(results, {str(i): renamed for i in range(3)})[0]["title"], "My custom title")
+        manual_group = dict(saved, auto_created=False, name="My chosen title")
+        self.assertEqual(api.group_results(results, {str(i): manual_group for i in range(3)})[0]["title"], "My chosen title")
+        self.assertEqual(api._shared_release_label(["Test l 720p l Tag.mp4", "Test l 1080p l tag mp4"]), "Tag")
+        self.assertEqual(api._shared_release_label(["Test l 720p l Source", "Test l 1080p"]), "")
+        self.assertEqual(api._shared_release_label(["Test l 720p l A", "Test l 1080p l B"]), "")
+
+    def test_common_source_is_escaped_and_arbitrary_labels_are_conservative(self):
+        for label in ("कोई नाम", "WEB-DL", "Studio-Name", "Studio & <Name>"):
+            names = [f"Test l 720p l {label}.mp4", f"Test l 1080p l {label}.mkv"]
+            card = api.group_results(api._build_results_list([doc("a", names[0]), doc("b", names[1])], "none"))[0]
+            self.assertEqual(card["title"], html.escape(f"Test l {label}"))
+            self.assertEqual([chip["label"] for chip in card["chips"]], ["720p", "1080p"])
+        # Standalone numbers and decimal labels are deliberately preserved as
+        # potential title parts rather than inferred to be release sources.
+        for label in ("9.2", "2024", "2"):
+            names = [f"Test l 720p l {label}", f"Test l 1080p l {label}"]
+            self.assertEqual(api._shared_release_label(names), "")
+            self.assertTrue(all(label.replace(".", " ") in quality_title_key(name) for name in names))
 
     def test_filename_release_rules_preserve_years_and_numbered_titles(self):
         self.assertEqual(quality_title_key("Sky | 1080p"), "sky")
@@ -267,7 +309,7 @@ class GroupingUnitTests(unittest.TestCase):
         self.assertNotEqual(quality_title_key("Movie l Original l 720p"), quality_title_key("Movie l 1080p"))
         self.assertNotEqual(quality_title_key("Movie l [The Cut] l 720p"), quality_title_key("Movie l 1080p"))
         self.assertEqual(api._group_title(first), "Spider-Man | No Way Home")
-        self.assertEqual(api._quality_description("", "", first), ("720p · Source", 720))
+        self.assertEqual(api._quality_description("", "", first), ("720p", 720))
         rows = [doc("a", first), doc("b", same), doc("c", second)]
         plans = auto_group_plan(rows)
         self.assertEqual(len(plans), 1)
@@ -309,9 +351,9 @@ class GroupingUnitTests(unittest.TestCase):
         self.assertEqual((len(plan), len(plan[0]["items"])), (1, 5))
         card = api.group_results(api._build_results_list(rows, "none"))[0]
         self.assertEqual({c["label"] for c in card["chips"]},
-                         {"720p", "720p · NewSource", "720p · Brand99", "720p · कोई नाम", "360p"})
+                         {"720p", "360p"})
         self.assertEqual(api._quality_description("", "1920×1080", "Title Name | 720p | NewSource.mkv"),
-                         ("1080p · NewSource", 1080))
+                         ("1080p", 1080))
         self.assertEqual(auto_group_plan([rows[0], doc("other", names[1], duration=3599)]), [])
         self.assertEqual(auto_group_plan([doc("a", names[0], duration=0), doc("b", names[1], duration=0)]), [])
         self.assertNotEqual(quality_title_key("Title Name | NewSource 2023"),
@@ -528,6 +570,35 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({frozenset(group["file_ids"]) for group in groups},
                          {frozenset(("a1", "a2", "a3")), frozenset(("b1", "b2", "b3"))})
         self.assertNotIn("group_id", await self.cols["cloud"].find_one({"_id": "uncertain"}))
+
+    async def test_saved_automatic_group_displays_common_source_and_quality_only(self):
+        docs = [doc("q1", "Test l 360p l HotXVip mp4"),
+                doc("q2", "Test l 720p l HotXVip mp4", "cloud"),
+                doc("q3", "Test l 1080p l HotXVip mp4", "archive")]
+        await self.insert_files(*docs)
+        await api._scan_all_groups()
+        group = await self.groups.find_one({})
+        # Avoid rewriting stored/custom names; the shared source is derived
+        # from all current file snapshots for every relevant view.
+        self.assertEqual(group["name"], "Test")
+        self.assertTrue(group["auto_created"])
+        stored = (await db.get_groups_by_ids([group["_id"]]))[0]
+        cards = api.group_results(api._build_results_list(docs, "none"),
+                                  {d["_id"]: stored for d in docs})
+        self.assertEqual(cards[0]["title"], "Test l HotXVip")
+        self.assertEqual([c["label"] for c in cards[0]["chips"]], ["360p", "720p", "1080p"])
+        resp = await self.client.get('/api/group/preview', params={'id': group['_id']})
+        preview = (await resp.json())["group"]
+        self.assertEqual(preview["name"], "Test l HotXVip")
+        self.assertEqual([item["label"] for item in preview["files"]], ["360p", "720p", "1080p"])
+        switch = await api._switches_for("q1")
+        self.assertEqual(switch["group"]["name"], "Test l HotXVip")
+        self.assertEqual([x["label"] for x in switch["items"]], ["360p", "720p", "1080p"])
+        await self.insert_files(doc("q4", "Test l 480p l Other mp4", "cloud"))
+        await api._scan_all_groups()
+        updated = await self.groups.find_one({"_id": group["_id"]})
+        self.assertIn("q4", updated["file_ids"])
+        self.assertEqual(api._display_group_name(updated), "Test")
 
     async def test_scan_and_live_join_l_separated_quality_and_source(self):
         await self.insert_files(doc("a", "Iron Man l 720p l ullu"),

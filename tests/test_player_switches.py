@@ -189,8 +189,8 @@ class SwitchTests(unittest.IsolatedAsyncioTestCase):
         await self.groups.insert_one({"_id": "25", "group_type": "series", "file_ids": ["a", "b", "c", "d"]})
         _, data = await self.get("a")
         items = {i["file_id"]: i for e in data["episodes"] for i in e["items"]}
-        self.assertEqual((items["a"]["label"], items["a"]["quality_key"]), ("720p · SourceA", "720p"))
-        self.assertEqual((items["b"]["label"], items["b"]["quality_key"]), ("720p · SourceB", "720p"))
+        self.assertEqual((items["a"]["label"], items["a"]["quality_key"]), ("720p", "720p"))
+        self.assertEqual((items["b"]["label"], items["b"]["quality_key"]), ("720p", "720p"))
         self.assertEqual(items["c"]["quality_key"], "")
         self.assertEqual((items["d"]["label"], items["d"]["quality_key"]), ("4K HDR", "2160p"))
 
@@ -200,7 +200,7 @@ class SwitchTests(unittest.IsolatedAsyncioTestCase):
         await self.groups.insert_one({"_id": "24", "group_type": "quality", "file_ids": ["a", "b"]})
         _, data = await self.get("a")
         self.assertEqual([(item["file_id"], item["label"]) for item in data["items"]],
-                         [("a", "720p · ullu"), ("b", "1080p · Other")])
+                         [("a", "720p"), ("b", "1080p")])
 
     async def test_stale_group_mark_cannot_expose_another_group(self):
         await self.add("primary", "mine", "Mine.mkv", 720, group_id="999")

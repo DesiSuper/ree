@@ -1370,7 +1370,7 @@ async def get_file_details(file_id):
         return None
 
 # file_ids is the authoritative ordered list; files stores searchable ID/name snapshots.
-GROUP_PROJECTION = {"name": 1, "num": 1, "file_ids": 1, "auto_keys": 1, "excluded": 1,
+GROUP_PROJECTION = {"name": 1, "num": 1, "file_ids": 1, "files": 1, "auto_created": 1, "auto_keys": 1, "excluded": 1,
                     "group_type": 1, "episode_order": 1, "episode_labels": 1,
                     "actors": 1, "caption": 1,
                     "thumb_fid": 1, "thumb_col": 1, "thumb_url": 1, "thumb_revision": 1, "updated_at": 1,

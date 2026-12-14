@@ -200,6 +200,14 @@ async def actor_cards(_req):
     return build_page("Mock Actor Cards", body, "", "actors", "admin")
 
 
+async def source_card(_req):
+    rows = [{"_id": f"quality{i}", "file_ref": f"quality{i}", "file_name": name,
+             "file_size": 1000, "file_type": "video", "duration": 60}
+            for i, name in enumerate(("Test l 360p l HotXVip mp4", "Test l 720p l HotXVip.mp4",
+                                      "Test l 1080p l HotXVip mp4"))]
+    return web.json_response(api.group_results(api._build_results_list(rows, "none"))[0])
+
+
 async def thumb(_req):
     return web.Response(body=bytes.fromhex("47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b"),
                         content_type="image/gif")
@@ -216,6 +224,7 @@ app.router.add_post("/fixture/seed_auto", seed_automatic_examples)
 app.router.add_post("/fixture/seed_scan", seed_scan_examples)
 app.router.add_post("/fixture/seed_mixed_recent", seed_mixed_recent)
 app.router.add_get("/api/thumb", thumb)
+app.router.add_get("/fixture/source-card", source_card)
 app.add_routes(api.search_routes)
 app.add_routes(actor.actor_routes)
 app.add_routes(post.post_routes)

@@ -384,9 +384,7 @@ def _build_results_list(all_m, mode):
         db_id = d.get("_id")
         source_collection_name = d.get("source_col", "primary")
         detected_res = doc_resolution_text(d)
-        release_label = filename_release_label(d.get("file_name"))
-        display_res = detected_res + (" · " + release_label if detected_res and release_label else "")
-        display_res = display_res or release_label
+        display_res, _ = _quality_description(d.get("quality_override"), detected_res, d.get("file_name"))
 
         if mode == "none":
             tg_thumb = ""
@@ -402,7 +400,7 @@ def _build_results_list(all_m, mode):
             "size": get_size(d.get("file_size", 0)),
             "duration": get_duration_str(duration_seconds(d)),
             "duration_seconds": duration_seconds(d),
-            "res": str(d.get("quality_override") or display_res),
+            "res": display_res,
             "detected_res": detected_res,
             "quality_override": str(d.get("quality_override") or ""),
             "type": d.get("file_type", "document").upper(),
@@ -483,9 +481,42 @@ def _quality_description(override, detected, name):
         if not height:
             _, height = _quality_label(detected, name)
         return override, height
-    label, height = _quality_label(detected, name)
-    release = filename_release_label(name)
-    return (label + " · " + release if label and release else label or release), height
+    return _quality_label(detected, name)
+
+
+def _shared_release_label(names):
+    labels = [filename_release_label(name) for name in names]
+    if len(labels) < 2 or not all(labels):
+        return ""
+    first = " ".join(labels[0].split())
+    if all(" ".join(label.split()).casefold() == first.casefold() for label in labels[1:]):
+        return first
+    return ""
+
+
+def _automatic_group_name(base, names):
+    source = _shared_release_label(names)
+    return f"{base} l {source}" if base and source else base
+
+
+def _display_group_name(group, rows=()):
+    base = str((group or {}).get("name") or "")
+    if not group or not group.get("auto_created") or group_type(group) != "quality":
+        return base
+    ids = list(dict.fromkeys(group.get("file_ids") or []))
+    snapshots = {item.get("id"): str(item.get("name") or "") for item in (group.get("files") or [])
+                 if isinstance(item, dict) and item.get("id")}
+    for row in rows:
+        fid = _row_id(row)
+        if fid in ids:
+            snapshots[fid] = _row_name(row)
+    if len(ids) < 2 or any(not snapshots.get(fid) for fid in ids):
+        return base
+    names = [snapshots[fid] for fid in ids]
+    # Preserve administrator-edited names; only decorate the original auto name.
+    if " ".join(base.split()).casefold() != " ".join(_group_title(names[0]).split()).casefold():
+        return base
+    return _automatic_group_name(base, names)
 
 
 def _row_id(row):
@@ -698,11 +729,14 @@ def group_results(results, manual=None, blocked=None):
             elif mg.get("thumb_fid") and mg.get("thumb_col"):
                 thumb = f"/api/thumb?file_id={urllib.parse.quote(str(mg['thumb_fid']), safe='')}&col={urllib.parse.quote(str(mg['thumb_col']), safe='')}&v={revision}"
         if mg:
-            title = _html.escape(str(mg.get("name") or ""))
+            title = _html.escape(_display_group_name(mg, vlist))
             key = "m" + gid
         else:
             name = _row_name(items[0])
-            title = _html.escape((series_title(name) if gtype == "series" else _group_title(name)) or name)
+            raw_title = (series_title(name) if gtype == "series" else _group_title(name)) or name
+            if gtype == "quality":
+                raw_title = _automatic_group_name(raw_title, [_row_name(item) for item in vlist])
+            title = _html.escape(raw_title)
             identity = (gtype, plan["key"], plan.get("seconds", 0), plan.get("episode", ""))
             key = f"{zlib.crc32(repr(identity).encode('utf-8')):08x}"
         runtimes = [duration_seconds(item) for item in vlist if duration_seconds(item)]
@@ -1912,7 +1946,7 @@ async def _switches_for(fid):
 
     gtype = group_type(group)
     group_info = {"id": str(group["_id"]), "num": str(group.get("num") or group["_id"]),
-                  "name": str(group.get("name") or ""), "type": gtype, "count": len(live)}
+                  "name": _display_group_name(group, member_docs.values()), "type": gtype, "count": len(live)}
 
     if gtype == "series":
         ordered = order_series([{"file_id": member, "name": str(member_docs[member].get("file_name") or "")}
@@ -2643,7 +2677,7 @@ async def api_group_list(req):
         flt = {"name": {"$regex": re.escape(q), "$options": "i"}}
 
     def summary(g):
-        return {"id": str(g["_id"]), "num": g.get("num", ""), "name": g.get("name", ""),
+        return {"id": str(g["_id"]), "num": g.get("num", ""), "name": _display_group_name(g),
                 "group_type": group_type(g), "count": len(g.get("file_ids", []))}
 
     out = [summary(exact)] if exact else []
@@ -2762,7 +2796,7 @@ async def api_group_preview(req):
                              f"&col={urllib.parse.quote(source, safe='')}&v={urllib.parse.quote(_thumb_version(doc), safe='')}")
                     cover_label = "Sample file"
                     break
-        result = {"id": gid, "num": g.get("num") or gid, "name": str(g.get("name") or ""),
+        result = {"id": gid, "num": g.get("num") or gid, "name": _display_group_name(g),
                   "group_type": group_type(g), "count": len(members), "files": preview_members,
                   "more": max(0, len(members) - len(sample)), "cover": cover, "cover_label": cover_label,
                   "signature": _group_preview_signature(g)}

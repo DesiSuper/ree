@@ -33,6 +33,13 @@ const assert = require('node:assert/strict');
            preview:preview.variants[0].res};
  });
  assert.deepEqual(labelsAndSelection,{override:'4K',portrait:'1080p · Source',label:'720p · Source1080',preferred:'low',best:'high',conflicting:'low',preview:'720p · Uploader'});
+ const sourceCard=(await json('/fixture/source-card')).data;
+ const sourceDisplay=await page.evaluate(group=>{
+   const el=document.createElement('div');el.innerHTML=groupHtml(group);
+   return {title:el.querySelector('.grp-title-button').textContent.trim(),
+           chips:[...el.querySelectorAll('.grp-bottom .grp-chip')].map(e=>e.textContent.trim())};
+ },sourceCard);
+ assert.deepEqual(sourceDisplay,{title:'Test l HotXVip',chips:['360p','720p','1080p']});
  await page.evaluate(()=>openGroupModal({mode:'create',name:'Count test',files:[{file_id:'t1',name:'First'},{file_id:'t2',name:'Second'}]}));
  assert.equal(await page.locator('#gmFileCount').textContent(),'2 files');
  await page.locator('#gmMembers .gm-remove').first().click();

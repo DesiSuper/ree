@@ -165,7 +165,7 @@ class ActorSearchSyncTests(unittest.IsolatedAsyncioTestCase):
     async def _seed_media(self):
         await self.groups.insert_one({
             '_id': '9', 'num': 9, 'name': 'Maya Anthology',
-            'members': ['g1', 'g2'], 'group_type': 'series',
+            'file_ids': ['g1', 'g2'], 'group_type': 'series',
         })
         await self.cols['primary'].insert_many([
             {'_id': 'g1', 'file_ref': 'g1', 'file_name': 'Anthology Episode 1.mkv',

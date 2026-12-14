@@ -52,7 +52,7 @@ class GroupTagSearchTests(unittest.IsolatedAsyncioTestCase):
             })
         await self.groups.insert_one({
             "_id": "101", "num": 101, "name": "Alpha Pack",
-            "members": ["f1", "f2"],
+            "file_ids": ["f1", "f2"],
             "files": [{"id": "f1", "name": "Alpha 720p"}, {"id": "f2", "name": "Alpha 1080p"}],
             "caption": "romantic 2019 dual audio",
             "actors": ["Rajpal Yadav"],
@@ -121,11 +121,11 @@ class GroupTagSearchTests(unittest.IsolatedAsyncioTestCase):
                 doc["group_id"] = gid
             await self.cols["primary"].insert_one(doc)
         await self.groups.insert_one({
-            "_id": "101", "num": 101, "name": "Alpha Pack", "members": ["f1", "f2"],
+            "_id": "101", "num": 101, "name": "Alpha Pack", "file_ids": ["f1", "f2"],
             "files": [{"id": "f1", "name": "Alpha 720p"}, {"id": "f2", "name": "Alpha 1080p"}],
             "caption": "", "actors": [], "group_type": "quality"})
         await self.groups.insert_one({
-            "_id": "202", "num": 202, "name": "Movie #101 Special", "members": ["f3"],
+            "_id": "202", "num": 202, "name": "Movie #101 Special", "file_ids": ["f3"],
             "files": [{"id": "f3", "name": "Movie 101"}],
             "caption": "", "actors": [], "group_type": "quality"})
         with patch.object(db_layer, "build_query_filter",
@@ -141,7 +141,7 @@ class GroupTagSearchTests(unittest.IsolatedAsyncioTestCase):
         await self._seed()
         await self.groups.insert_one({
             "_id": "202", "num": 202, "name": "Movie #101 Special",
-            "members": [], "files": [], "caption": "", "actors": [], "group_type": "quality"})
+            "file_ids": [], "files": [], "caption": "", "actors": [], "group_type": "quality"})
         with patch.object(api, "groups", self.groups):
             q, proj, _sort = await api._group_records_query("#101")
             docs = await self.groups.find(q, proj).to_list(length=50)
@@ -155,7 +155,7 @@ class GroupTagSearchTests(unittest.IsolatedAsyncioTestCase):
         await self._seed()
         await self.groups.insert_one({
             "_id": "202", "num": 202, "name": "Movie #101 Special",
-            "members": [], "files": [], "caption": "", "actors": [], "group_type": "quality"})
+            "file_ids": [], "files": [], "caption": "", "actors": [], "group_type": "quality"})
 
         def text_under_or(node):
             if isinstance(node, dict):
@@ -199,12 +199,12 @@ class GroupTagSearchTests(unittest.IsolatedAsyncioTestCase):
                 n = await api._next_group_num()
                 made.append(n)
                 await self.groups.insert_one({"_id": str(n), "num": n, "name": f"G{n}",
-                                              "members": [], "files": [], "group_type": "quality"})
+                                              "file_ids": [], "files": [], "group_type": "quality"})
             self.assertEqual(made, [1, 2, 3])
             await self.groups.delete_one({"_id": "2"})
             self.assertEqual(await api._next_group_num(), 2)
             await self.groups.insert_one({"_id": "2", "num": 2, "name": "G2b",
-                                          "members": [], "files": [], "group_type": "quality"})
+                                          "file_ids": [], "files": [], "group_type": "quality"})
             self.assertEqual(await api._next_group_num(), 4)
 
     async def test_group_tag_gids_shape(self):

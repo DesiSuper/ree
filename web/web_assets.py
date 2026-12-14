@@ -421,7 +421,7 @@ function sgBuildGroup(d){
             name:it.name||'Untitled',
             size:it.size||'',
             duration:it.duration||'',
-            res:it.res||it.label||'',
+            res:it.label||it.res||'',
             raw_collection:'master',
             tg_thumb:'/api/thumb?file_id='+encodeURIComponent(fid)+'&col=master',
             gid:String(g0.id||''),
@@ -430,7 +430,7 @@ function sgBuildGroup(d){
             episode_position:r.pos
         };
     });
-    var chips={};
+    var chips=Object.create(null);
     if(isSeries){
         raws.forEach(function(r){if(r.epLabel)chips[r.epLabel]=(chips[r.epLabel]||0)+1;});
     }else{
@@ -451,7 +451,9 @@ function sgBuildGroup(d){
         duration:common,
         tg_thumb:variants.length?variants[0].tg_thumb:'',
         variants:variants,
-        manual:false
+        manual:false,
+        read_only_group:true,
+        truncated:!!g0.truncated
     };
 }
 function sgRow(it,epLabel,group){
@@ -463,7 +465,7 @@ function sgRow(it,epLabel,group){
         name:it.name||'Untitled',
         size:it.size||'',
         duration:it.duration||'',
-        res:it.res||it.label||'',
+        res:it.label||it.res||'',
         tg_thumb:'/api/thumb?file_id='+encodeURIComponent(raw)+'&col=master',
         raw_collection:'master',
         gid:(group&&group.id)||'',
@@ -706,7 +708,7 @@ async function moveFileFromEditor(){
             var current=await state.json();if(!state.ok)throw new Error('Lookup failed');
             fileEditorGroup=String(current.group_id||'');document.getElementById('emCurrentGroup').textContent=fileEditorGroup?'Current group: #'+fileEditorGroup:'Current group: None';fileGroupReady=true;
             fileGroupStatus((e.message||'Move failed.')+' Check the latest group before retrying.',true);
-        }catch(syncError){fileGroupStatus((e.message||'Move failed.')+' Could not refresh membership; close and reopen this editor before trying another move.',true);}
+        }catch(syncError){fileGroupStatus((e.message||'Move failed.')+' Could not refresh the file’s group; close and reopen this editor before trying another move.',true);}
     }
     finally{fileSaveInProgress=false;document.getElementById('emSaveBtn').disabled=false;document.getElementById('emGroupCheck').disabled=!fileGroupReady;document.getElementById('emGroupId').disabled=false;document.getElementById('emGroupConfirm').disabled=false;}
 }

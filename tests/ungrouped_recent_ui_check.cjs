@@ -9,7 +9,7 @@ const assert=require('node:assert/strict');
  page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/*',r=>r.request().url().startsWith(base+'/')?r.continue():r.abort());
  const seeded=await page.request.post(base+'/fixture/seed_mixed_recent');assert.equal(seeded.status(),200);
- const {members,singles}=await seeded.json();
+ const {file_ids:members,singles}=await seeded.json();
  await page.addInitScript(()=>localStorage.setItem('ff_view_mode','text'));
  await page.goto(base+'/dashboard');await page.locator('.grp-card').filter({hasText:'Mixed Recent Group'}).waitFor();
  assert.ok(await page.locator('#results > .file-card').count()>0);

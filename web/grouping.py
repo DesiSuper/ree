@@ -21,6 +21,62 @@ hmax hotstar prime zee sony mkv mp4 avi mov webm m4v wmv flv mpeg mpg m2ts vob
 _RESOLUTION = re.compile(r"(?<![A-Za-z0-9])(?:\d{3,4}[x×]\d{3,4}|(?:240|360|480|540|576|720|1080|1440|2160|4320)\s*p|[48]k)(?![A-Za-z0-9])", re.I)
 
 
+# A separated suffix can be a release label, but can also be a subtitle.
+# Preserve explicit years, numbered parts and episode markers instead of
+# throwing them away. Exact runtime and episode checks still apply to groups.
+_FILE_EXTENSION = re.compile(r"\.(?:mkv|mp4|avi|mov|webm|m4v|wmv|flv|mpeg|mpg|m2ts|vob|3gp)$", re.I)
+# A final separator is also valid, including immediately before an extension.
+_RELEASE_SEPARATOR = re.compile(
+    r"\s*\|\s*|\s+[lL](?=\s|$|\.(?:mkv|mp4|avi|mov|webm|m4v|wmv|flv|mpeg|mpg|m2ts|vob|3gp)\s*$)", re.I)
+
+
+def _is_release_segment(value, require_resolution=False):
+    text = unicodedata.normalize("NFKC", _FILE_EXTENSION.sub("", str(value or ""))).casefold().strip()
+    has_resolution = bool(_RESOLUTION.search(text))
+    remainder = _RESOLUTION.sub(" ", text)
+    words = re.findall(r"[^\W_]+", remainder, flags=re.UNICODE)
+    if require_resolution:
+        return has_resolution and all(word in _RELEASE_WORDS for word in words)
+    if not text or not words and not has_resolution:
+        return False
+    if len(words) > 5 or len(text) > 80:
+        return False
+    if re.search(r"(?<!\d)(?:19|20)\d{2}(?!\d)|(?<!\w)\d+(?!\w)", remainder):
+        return False
+    # Keep episode information in title segments and never discard a range.
+    if ambiguous_episode(text) or episode_identity(text):
+        return False
+    return True
+
+
+def strip_release_segments(name):
+    text = str(name or "")
+    split = _RELEASE_SEPARATOR.split(text)
+    parts = [part.strip() for part in split if part.strip() and not _FILE_EXTENSION.fullmatch(part.strip())]
+    if len(parts) < 2:
+        return (parts[0] if len(split) > 1 and parts else text), []
+    removed = []
+    # Only a resolution is unambiguous at the start: a word like "Sky" may
+    # itself be the title. Never discard the last remaining title segment.
+    while len(parts) > 1 and _is_release_segment(parts[0], require_resolution=True):
+        removed.append(parts.pop(0))
+    while len(parts) > 1 and _is_release_segment(parts[-1]):
+        removed.append(parts.pop())
+    return " | ".join(parts), removed
+
+
+def filename_release_label(name):
+    _, removed = strip_release_segments(name)
+    labels = []
+    for segment in reversed(removed):
+        text = _FILE_EXTENSION.sub("", segment).strip()
+        text = _RESOLUTION.sub(" ", text)
+        text = re.sub(r"^[\s._\-–—]+|[\s._\-–—]+$", "", text)
+        if text:
+            labels.append(text)
+    return " · ".join(labels)
+
+
 def duration_seconds(value):
     if isinstance(value, dict):
         raw = value.get("duration_seconds")
@@ -45,14 +101,22 @@ def duration_seconds(value):
 
 
 def _normalized_title(text):
-    text = unicodedata.normalize("NFKC", str(text or "")).casefold()
-    text = re.sub(r"\[([^\[\]]*)\]|\(([^()]*)\)",
-                  lambda match: " " + (match.group(1) or match.group(2) or "").strip() + " "
-                  if (match.group(1) or match.group(2) or "").strip().isdigit() else " ", text)
+    text = unicodedata.normalize("NFKC", strip_release_segments(text)[0]).casefold()
+    def bracket_metadata(match):
+        content = (match.group(1) or match.group(2) or "").strip()
+        if content.isdigit():
+            return " " + content + " "
+        # Years often share brackets with a language or release tag. Keep them
+        # so remakes are not merged just because their runtime happens to match.
+        years = re.findall(r"(?<!\d)(?:19|20)\d{2}(?!\d)", content)
+        return " " + " ".join(years) + " "
+
+    text = re.sub(r"\[([^\[\]]*)\]|\(([^()]*)\)", bracket_metadata, text)
     text = _RESOLUTION.sub(" ", text)
     chars = [ch if ch.isalnum() or unicodedata.category(ch).startswith("M") else " " for ch in text]
     words = [word for word in "".join(chars).split() if word not in _RELEASE_WORDS]
-    return " ".join(words[:12])
+    # Comparing only a prefix can merge different long titles into one group.
+    return " ".join(words)
 
 
 def group_type(group):
@@ -61,18 +125,55 @@ def group_type(group):
 
 
 _EPISODE_PATTERNS = (
-    (re.compile(r"(?<![A-Za-z0-9])s(?:eason\s*)?(\d{1,2})[\s._-]*e(?:p(?:isode)?)?[\s._-]*(\d{1,3})(?![A-Za-z0-9])", re.I), True),
+    (re.compile(r"(?<![A-Za-z0-9])s(?:eason)?[\s._-]*(\d{1,2})[\s._-]*e(?:p(?:isode)?)?[\s._-]*(\d{1,3})(?![A-Za-z0-9])", re.I), True),
     (re.compile(r"(?<![A-Za-z0-9])(\d{1,2})x(\d{2,3})(?![A-Za-z0-9])", re.I), True),
     (re.compile(r"(?<![A-Za-z0-9])(?:episode|ep|e|part|pt|chapter|ch)[\s._-]*(\d{1,3})(?![A-Za-z0-9])", re.I), False),
-    (re.compile(r"(?<![A-Za-z0-9])(\d{1,3})\s*(?:of|/)\s*\d{1,3}(?![A-Za-z0-9])", re.I), False),
+    (re.compile(r"(?<![A-Za-z0-9/])(\d{1,3})\s*(?:of|/)\s*\d{1,3}(?![A-Za-z0-9])(?!\s*/\s*\d)", re.I), False),
 )
+
+
+# A combined or ranged episode is not the same thing as its first episode.
+# Leave these files for manual grouping rather than guessing their identity.
+_MULTI_EPISODE = re.compile(
+    r"(?<![A-Za-z0-9])(?:"
+    r"s(?:eason)?[\s._-]*\d{1,2}[\s._-]*e(?:p(?:isode)?)?[\s._-]*\d{1,3}"
+    r"|\d{1,2}x\d{2,3}|(?:episode|ep|e|part|pt|chapter|ch)[\s._-]*\d{1,3}"
+    r")(?:[\s._]*(?:[-–—~&+]|/)[\s._]*(?:s(?:eason)?[\s._-]*\d{1,2}[\s._-]*)?"
+    r"(?:e(?:p(?:isode)?)?[\s._-]*)?\d{1,3}|e[\s._-]*\d{1,3})(?![A-Za-z0-9])",
+    re.I,
+)
+
+
+_SLASH_DATE = re.compile(r"(?<![A-Za-z0-9])\d{1,4}\s*/\s*\d{1,2}\s*/\s*\d{1,4}(?![A-Za-z0-9])")
+
+
+def _episode_matches(text):
+    dates = [match.span() for match in _SLASH_DATE.finditer(text)]
+    found = []
+    for index, (pattern, has_season) in enumerate(_EPISODE_PATTERNS):
+        for match in pattern.finditer(text):
+            if any(match.start() < end and match.end() > start for start, end in dates):
+                continue
+            found.append((match.start(), index, match, has_season))
+    return found
+
+
+def ambiguous_episode(name):
+    text = str(name or "")
+    if _MULTI_EPISODE.search(text):
+        return True
+    matches = []
+    for _, _, match, _ in _episode_matches(text):
+        if not any(match.start() < end and match.end() > start for start, end in matches):
+            matches.append(match.span())
+    return len(matches) > 1
 
 
 def _episode_match(name):
     text = str(name or "")
-    matches = [(match.start(), index, match, has_season)
-               for index, (pattern, has_season) in enumerate(_EPISODE_PATTERNS)
-               if (match := pattern.search(text))]
+    if ambiguous_episode(text):
+        return None
+    matches = _episode_matches(text)
     if not matches:
         return None
     _, _, match, has_season = min(matches, key=lambda item: (item[0], item[1]))
@@ -98,8 +199,10 @@ def episode_identity(name):
 
 def quality_title_key(name):
     text = str(name or "")
-    for pattern, _ in _EPISODE_PATTERNS:
-        text = pattern.sub(" ", text)
+    found = _episode_match(text)
+    if found:
+        match, _ = found
+        text = text[:match.start()] + " " + text[match.end():]
     return _normalized_title(text)
 
 
@@ -109,13 +212,13 @@ def _series_title_part(name):
     if not found:
         return ""
     match, _ = found
-    prefix = text[:match.start()]
+    prefix = re.sub(r"(?:\s*\|\s*|\s+[lL]\s*)$", " ", text[:match.start()])
     for opening, closing in (("[", "]"), ("(", ")")):
         if prefix.rfind(opening) > prefix.rfind(closing):
             prefix = prefix[:prefix.rfind(opening)]
     if _normalized_title(prefix):
         return prefix
-    return text[match.end():]
+    return re.sub(r"^(?:\s*\|\s*|\s*[lL]\s+)", " ", text[match.end():])
 
 
 def series_key(name):
@@ -123,7 +226,7 @@ def series_key(name):
 
 
 def series_title(name):
-    text = _RESOLUTION.sub(" ", _series_title_part(name))
+    text = _RESOLUTION.sub(" ", strip_release_segments(_series_title_part(name))[0])
     text = re.sub(r"\.(?:mkv|mp4|avi|mov|webm|m4v|wmv|flv|mpeg|mpg)$", "", text, flags=re.I)
     text = re.sub(r"[._]+", " ", text)
     text = re.sub(r"\s+", " ", text).strip(" \t|–-")
@@ -137,7 +240,7 @@ def auto_group_plan(rows, blocked=()):
         fid = row.get("file_id") or row.get("_id")
         if not fid:
             continue
-        if row.get("group_auto_excluded"):
+        if row.get("group_auto_excluded") or ambiguous_episode(row.get("name") or row.get("file_name")):
             blocked.add(fid)
         unique.setdefault(fid, row)
     available = {fid: row for fid, row in unique.items() if fid not in blocked}
@@ -173,7 +276,7 @@ def auto_group_plan(rows, blocked=()):
 def order_series(variants, group):
     group = group or {}
     saved_order = {fid: i for i, fid in enumerate(group.get("episode_order") or [])}
-    member_order = {fid: i for i, fid in enumerate(group.get("members") or [])}
+    member_order = {fid: i for i, fid in enumerate(group.get("file_ids") or [])}
     labels = {item.get("id"): item.get("label", "") for item in (group.get("episode_labels") or [])
               if isinstance(item, dict) and item.get("id")}
     rows = []

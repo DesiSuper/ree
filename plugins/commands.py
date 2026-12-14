@@ -90,7 +90,7 @@ async def load_search_mode():
 
 
 def _group_member_order(group):
-    members = list(dict.fromkeys(str(x) for x in (group.get("members") or [])))
+    members = list(dict.fromkeys(str(x) for x in (group.get("file_ids") or [])))
     if (group.get("group_type") or "quality") != "series":
         return members
     saved = [str(x) for x in (group.get("episode_order") or [])]
@@ -98,14 +98,14 @@ def _group_member_order(group):
 
 
 def _group_action_label(group):
-    count = len({str(x) for x in (group.get("members") or [])})
+    count = len({str(x) for x in (group.get("file_ids") or [])})
     if (group.get("group_type") or "quality") == "series":
-        return f"⚡Send All {count} Episode"
-    return f"♻️Send All {count} Quality"
+        return f"⚡Send All {count} Files"
+    return f"♻️Send All {count} Files"
 
 
 def _group_button(group):
-    if not group or len(group.get("members") or []) < 2:
+    if not group or len(group.get("file_ids") or []) < 2:
         return None
     return [ui_button(
         _group_action_label(group),

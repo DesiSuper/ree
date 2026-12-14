@@ -93,11 +93,11 @@ async def seed(_app):
         await cols[source].insert_one(doc)
     await store.QualityGroups.insert_many([
         {"_id": "11", "num": 11, "name": "Aurora Rising", "group_type": "quality",
-         "members": ["a1", "a2", "a3"],
+         "file_ids": ["a1", "a2", "a3"],
          "files": [{"id": fid, "name": name} for fid, name, _, _ in specs[:3]],
          "auto_keys": ["aurora rising"], "excluded": [], "scanned_at": now, "updated_at": now},
         {"_id": "12", "num": 12, "name": "The Long Way Home", "group_type": "series",
-         "members": ["s1", "s2"], "files": [{"id": fid, "name": name} for fid, name, _, _ in specs[3:5]],
+         "file_ids": ["s1", "s2"], "files": [{"id": fid, "name": name} for fid, name, _, _ in specs[3:5]],
          "auto_keys": ["the long way home"], "excluded": [], "episode_order": ["s1", "s2"],
          "episode_labels": [{"id": "s1", "label": "S01E01"}, {"id": "s2", "label": "S01E02"}],
          "scanned_at": now, "updated_at": now},
@@ -154,11 +154,11 @@ async def seed_mixed_recent(_req):
                                           'file_name': f'Standalone {i:02}', 'file_type': 'video',
                                           'file_size': 1000, 'duration': 3, 'added_on': now + i + 1})
     await store.QualityGroups.insert_one({'_id': '19', 'num': 19, 'name': 'Mixed Recent Group',
-        'group_type': 'series', 'members': members,
+        'group_type': 'series', 'file_ids': members,
         'files': [{'id': fid, 'name': f'Mixed Group Member {i:02}'} for i, fid in enumerate(members)],
         'auto_keys': [], 'excluded': [], 'scanned_at': now, 'updated_at': now})
     api._invalidate_search_caches()
-    return web.json_response({'members': members, 'singles': [f'standalone{i:02}' for i in range(12)]})
+    return web.json_response({'file_ids': members, 'singles': [f'standalone{i:02}' for i in range(12)]})
 
 
 async def dashboard(_req):

@@ -21,7 +21,7 @@ from mongomock_motor import AsyncMongoMockClient
 
 from database import ia_filterdb as db
 from web import search_api as api
-from web.grouping import (auto_group_plan, duration_seconds, episode_identity, episode_number,
+from web.grouping import (ambiguous_episode, auto_group_plan, duration_seconds, episode_identity, episode_number,
                           order_series, quality_title_key, series_key, series_title)
 
 
@@ -84,20 +84,71 @@ class GroupingUnitTests(unittest.TestCase):
         variants = [{"file_id": "b", "name": "Show Episode 10"},
                     {"file_id": "a", "name": "Show Episode 2"},
                     {"file_id": "c", "name": "Show"}]
-        ordered = order_series(variants, {"members": ["b", "c", "a"]})
+        ordered = order_series(variants, {"file_ids": ["b", "c", "a"]})
         self.assertEqual([v["file_id"] for v in ordered], ["a", "b", "c"])
         self.assertEqual([v["episode_label"] for v in ordered], ["E02", "E10", ""])
-        ordered = order_series(variants, {"members": ["b", "c", "a"],
+        ordered = order_series(variants, {"file_ids": ["b", "c", "a"],
                                           "episode_order": ["c", "b"],
                                           "episode_labels": [{"id": "c", "label": "Episode 1"}]})
         self.assertEqual([v["file_id"] for v in ordered], ["c", "b", "a"])
         self.assertEqual(ordered[0]["episode_label"], "Episode 1")
 
+    def test_episode_formats_and_multi_episode_ranges_are_conservative(self):
+        for name in ("Show Season.01.Episode.02 720p", "Show S01 EP02 1080p", "Show 1x02"):
+            self.assertEqual(episode_number(name), (1, 2, "S01E02"), name)
+            self.assertEqual(series_key(name), "show")
+        for name in ("Show S01E01-E02 720p", "Show S01E01E02 1080p", "Show S01E01-02",
+                     "Show 1x01-02", "Show Episode 1-2", "Show S01E01 S01E02"):
+            self.assertTrue(ambiguous_episode(name), name)
+            self.assertIsNone(episode_number(name), name)
+        for name in ("Show S01E01-720p", "Show S01E01 1080p", "Show 01/10/2024"):
+            self.assertFalse(ambiguous_episode(name), name)
+        self.assertIsNone(episode_number("Show 01/10/2024"))
+        self.assertIsNone(episode_number("News 01 / 10 / 24"))
+        self.assertEqual(episode_identity("News 01 / 10 / 24 Episode 3"), "E03")
+        self.assertNotEqual(quality_title_key("News 01 / 10 / 24 720p"),
+                            quality_title_key("News 01 / 11 / 24 1080p"))
+        self.assertEqual(quality_title_key("Show Season.01.Episode.02 720p"),
+                         quality_title_key("Show S01E02 1080p"))
+        self.assertEqual(episode_identity("Show 1/10"), "E01")
+
+    def test_multi_episode_files_do_not_auto_group_or_join(self):
+        combined = doc("multi", "Show S01E01-E02 720p", duration=100)
+        rows = [combined, doc("single", "Show S01E01 1080p", duration=100),
+                doc("other", "Show S01E02 720p", duration=100)]
+        plans = auto_group_plan(rows)
+        self.assertEqual(len(plans), 1)
+        self.assertEqual(plans[0]["kind"], "series")
+        self.assertEqual({fid for fid, _ in plans[0]["items"]}, {"single", "other"})
+        self.assertEqual(auto_group_plan([combined, doc("multi2", "Show S01E01-E02 1080p", duration=100)]), [])
+        group = {"group_type": "series", "file_ids": ["single", "other"]}
+        self.assertFalse(api._join_compatible(group, combined, {r["_id"]: r for r in rows}))
+        group = {"group_type": "quality", "file_ids": ["multi"]}
+        self.assertFalse(api._join_compatible(group, rows[1], {r["_id"]: r for r in rows}))
+
+    def test_quality_detection_prioritizes_metadata_and_overrides(self):
+        self.assertEqual(db.get_resolution_text(1920, 800, "Film 720p"), "1920×800")
+        self.assertEqual(db.get_resolution_text(0, 0, "Film_1920x1080.mkv"), "1920×1080")
+        self.assertEqual(db.get_resolution_text("bad", 0, "Film_1080p.mkv"), "1080p")
+        self.assertEqual(db.get_resolution_text(0, 0, "Film 4k.mkv"), "4K")
+        self.assertEqual(db.get_resolution_text(0, 0, "Movie 2024 x265.mkv"), "")
+        self.assertEqual(api._quality_label("1920×800", "Film 720p")[0], "1080p")
+        self.assertEqual(api._quality_label("1080×1920", "")[0], "1080p")
+        self.assertEqual(api._quality_label("1080p", "Film 720p")[0], "1080p")
+        raw = [doc("4k", "Movie 720p", quality_override="4K", meta={"w": 640, "h": 360}),
+               doc("1080", "Movie 480p", quality_override="WEB-DL", meta={"w": 1920, "h": 1080}),
+               doc("720", "Movie 720p", meta={"w": 1280, "h": 720})]
+        group = {"_id": "7", "name": "Movie", "file_ids": ["4k", "1080", "720"]}
+        rows = api._build_results_list(raw, "none")
+        card = api.group_results(rows, {r["_id"]: group for r in raw})[0]
+        self.assertEqual([x["file_id"] for x in card["variants"]], ["720", "1080", "4k"])
+        self.assertEqual([x["ql"] for x in card["variants"]], ["720p", "WEB-DL", "4K"])
+
     def test_group_cards_default_legacy_to_quality_and_are_immutable(self):
         originals = api._build_results_list([doc("a", "Movie 720p.mkv"),
                                              doc("b", "Movie 1080p.mkv")], "tg")
         snapshot = copy.deepcopy(originals)
-        group = {"_id": "17", "num": 17, "name": "Movie", "members": ["a", "b"], "auto_created": True}
+        group = {"_id": "17", "num": 17, "name": "Movie", "file_ids": ["a", "b"], "auto_created": True}
         result = api.group_results(originals, {"a": group, "b": group})[0]
         self.assertEqual(result["group_type"], "quality")
         self.assertEqual(result["num"], 17)
@@ -115,7 +166,7 @@ class GroupingUnitTests(unittest.TestCase):
 
     def test_saved_one_member_group_is_shown_as_a_file(self):
         item = api._build_results_list([doc("a", "Episode 1", group_id="4")], "none")
-        group = {"_id": "4", "num": 4, "name": "Series", "members": ["a"], "group_type": "series"}
+        group = {"_id": "4", "num": 4, "name": "Series", "file_ids": ["a"], "group_type": "series"}
         card = api.group_results(item, {"a": group})[0]
         self.assertFalse(card.get("group"))
         self.assertEqual((card["file_id"], card["gid"]), ("a", ""))
@@ -128,6 +179,9 @@ class GroupingUnitTests(unittest.TestCase):
         self.assertEqual(quality_title_key("Film [Uploader A] (2024) 720p"),
                          quality_title_key("Film [Uploader B] 2024 1080p"))
         self.assertNotEqual(quality_title_key("Film (2023) 720p"), quality_title_key("Film (2024) 1080p"))
+        self.assertEqual(quality_title_key("Film (2024 Hindi) 720p"), quality_title_key("Film 2024 1080p"))
+        self.assertNotEqual(quality_title_key("Film [2023 Hindi] 720p"), quality_title_key("Film [2024 English] 1080p"))
+        self.assertNotEqual(series_key("Show (2023 Hindi) S01E01"), series_key("Show (2024 Hindi) S01E02"))
         for name, identity in (("North Star S01E02", "S01E02"), ("North Star 1x02", "S01E02"),
                                ("North Star Episode 2", "E02"), ("North Star Part 2", "E02"),
                                ("North Star Chapter 2", "E02"), ("North Star 2 of 10", "E02")):
@@ -144,6 +198,111 @@ class GroupingUnitTests(unittest.TestCase):
         self.assertEqual(duration_seconds("1:02:03"), 3723)
         self.assertEqual(duration_seconds({"duration_seconds": 0, "duration": "2:30"}), 150)
         self.assertEqual(duration_seconds("unknown"), 0)
+
+    def test_user_release_labels_group_as_variants_without_guessing_resolution(self):
+        names = ["Iron Man l 720p", "Iron Man l 1080p", "Iron Man l 480p", "360p l Iron Man",
+                 "Iron Man l Sky", "Iron Man l UnTuch", "Iron Man l FreeMasx", "Iron Man l MyDesi"]
+        docs = [doc(str(i), name) for i, name in enumerate(names)]
+        self.assertEqual({quality_title_key(name) for name in names}, {"iron man"})
+        plans = auto_group_plan(docs)
+        self.assertEqual(len(plans), 1)
+        self.assertEqual((plans[0]["kind"], len(plans[0]["items"])), ("quality", 8))
+        cards = api.group_results(api._build_results_list(docs, "none"))
+        self.assertEqual((len(cards), cards[0]["title"], cards[0]["count"]), (1, "Iron Man", 8))
+        self.assertEqual({c["label"] for c in cards[0]["chips"]},
+                         {"720p", "1080p", "480p", "360p", "Sky", "UnTuch", "FreeMasx", "MyDesi"})
+        self.assertEqual(api._quality_description("", "", "Iron Man l Sky"), ("Sky", 0))
+        self.assertEqual(api._quality_description("", "1280×720", "Iron Man l Sky"), ("720p · Sky", 720))
+        self.assertEqual(api._quality_description("4K", "1280×720", "Iron Man l Sky"), ("4K", 2160))
+        self.assertEqual(api._group_title("360p l Iron Man"), "Iron Man")
+
+    def test_l_separated_quality_source_and_final_separator(self):
+        names = ["Iron Man l 720p l ullu", "Iron Man l 1080p l AnotherSource.mkv",
+                 "Iron Man l 480p l NewService l", "360p l Iron Man l Brand l.mp4"]
+        rows = [doc(str(i), name) for i, name in enumerate(names)]
+        self.assertEqual({quality_title_key(name) for name in names}, {"iron man"})
+        plan = auto_group_plan(rows)
+        self.assertEqual((len(plan), plan[0]["kind"], len(plan[0]["items"])), (1, "quality", 4))
+        card = api.group_results(api._build_results_list(rows, "none"))[0]
+        self.assertEqual((card["title"], card["count"]), ("Iron Man", 4))
+        self.assertEqual({chip["label"] for chip in card["chips"]},
+                         {"720p · ullu", "1080p · AnotherSource", "480p · NewService", "360p · Brand"})
+        self.assertEqual(api._group_title("Iron Man l"), "Iron Man")
+        self.assertEqual(quality_title_key("Iron Man l 720p l 2023 l ullu"), "iron man 2023")
+        self.assertNotEqual(quality_title_key("Iron Man l 720p l 2023 l ullu"),
+                            quality_title_key("Iron Man l 720p l 2024 l ullu"))
+        self.assertNotEqual(quality_title_key("Iron Man 2 l 720p l ullu"),
+                            quality_title_key("Iron Man l 720p l ullu"))
+        self.assertEqual(series_key("Show l S01E02 l 720p l ullu l"), "show")
+        self.assertEqual(episode_identity("Show l S01E02 l 720p l ullu l"), "S01E02")
+        self.assertFalse(ambiguous_episode("Show l S01E02 l 720p l ullu l"))
+        self.assertEqual(api._quality_description("", "1920×1080", names[0]), ("1080p · ullu", 1080))
+        self.assertEqual(api._quality_description("Custom", "1920×1080", names[0]), ("Custom", 1080))
+        self.assertEqual(quality_title_key("L.A. Story 720p"), "l a story")
+
+    def test_filename_release_rules_preserve_years_and_numbered_titles(self):
+        self.assertEqual(quality_title_key("Sky | 1080p"), "sky")
+        self.assertEqual(quality_title_key("720p | Sky"), "sky")
+        self.assertEqual(quality_title_key("Iron Man | 1080p | Sky.mkv"), "iron man")
+        self.assertEqual(quality_title_key("Iron Man l AnySource"), quality_title_key("Iron Man l Sky"))
+        self.assertNotEqual(episode_identity("Iron Man | Part 2"), episode_identity("Iron Man | Part 3"))
+        self.assertEqual(auto_group_plan([doc("a", "Iron Man | Part 2"), doc("b", "Iron Man | Part 3")])[0]["kind"], "series")
+        self.assertNotEqual(quality_title_key("Iron Man | 2023"), quality_title_key("Iron Man | 2024"))
+        self.assertNotEqual(quality_title_key("Iron Man 2 l Sky"), quality_title_key("Iron Man l Sky"))
+        self.assertNotEqual(quality_title_key("Iron Man 2024 l Sky"), quality_title_key("Iron Man 2023 l Sky"))
+        self.assertNotEqual(quality_title_key("Skyfall 1080p"), quality_title_key("Sky l 1080p"))
+        self.assertEqual(auto_group_plan([doc("a", "Iron Man l Sky", duration=3600),
+                                          doc("b", "Iron Man l 720p", duration=3601)]), [])
+        self.assertEqual(auto_group_plan([doc("a", "Iron Man l Sky", duration=0),
+                                          doc("b", "Iron Man l 720p", duration=0)]), [])
+
+    def test_preview_signature_distinguishes_reused_group_ids(self):
+        group = {"_id": "7", "name": "Film", "file_ids": ["a", "b"], "instance_id": "first"}
+        replacement = {**group, "instance_id": "second"}
+        self.assertNotEqual(api._group_preview_signature(group), api._group_preview_signature(replacement))
+        self.assertEqual(api._preview_write_filter(group, True)["instance_id"], {"$eq": "first"})
+
+    def test_generic_separated_labels_match_without_known_uploader_names(self):
+        names = ["Title Name | 720p", "Title Name | NewSource", "Title Name l Brand99",
+                 "Title Name | कोई नाम.mkv", "360p l Title Name"]
+        rows = [doc(str(i), n) for i, n in enumerate(names)]
+        self.assertEqual({quality_title_key(n) for n in names}, {"title name"})
+        plan = auto_group_plan(rows)
+        self.assertEqual((len(plan), len(plan[0]["items"])), (1, 5))
+        card = api.group_results(api._build_results_list(rows, "none"))[0]
+        self.assertEqual({c["label"] for c in card["chips"]},
+                         {"720p", "NewSource", "Brand99", "कोई नाम", "360p"})
+        self.assertEqual(api._quality_description("", "1920×1080", "Title Name | NewSource.mkv"),
+                         ("1080p · NewSource", 1080))
+        self.assertEqual(auto_group_plan([rows[0], doc("other", names[1], duration=3599)]), [])
+        self.assertEqual(auto_group_plan([doc("a", names[0], duration=0), doc("b", names[1], duration=0)]), [])
+        self.assertNotEqual(quality_title_key("Title Name | NewSource 2023"),
+                            quality_title_key("Title Name | NewSource 2024"))
+        self.assertEqual(episode_identity("Show | S01E02"), "S01E02")
+        self.assertEqual(series_key("Show l S01E02 l ArbitrarySource"), "show")
+        self.assertEqual(series_key("Show | S01E01 | DifferentSource"), "show")
+        self.assertEqual(series_key("S01E01 | Show"), "show")
+        self.assertEqual(series_title("Show l S01E02 l ArbitrarySource"), "Show")
+        series = auto_group_plan([doc("a", "Show l S01E01 l RandomA"),
+                                  doc("b", "Show l S01E02 l RandomB")])
+        self.assertEqual((len(series), series[0]["kind"]), (1, "series"))
+        self.assertFalse(api._join_compatible({"group_type": "quality", "file_ids": ["0"]},
+                                               doc("b", "Title Name | Label", duration=3599), {"0": rows[0]}))
+
+    def test_long_titles_do_not_merge_after_twelve_words(self):
+        prefix = "One Two Three Four Five Six Seven Eight Nine Ten Eleven Twelve"
+        a, b = f"{prefix} North", f"{prefix} South"
+        self.assertNotEqual(quality_title_key(a + " 720p"), quality_title_key(b + " 1080p"))
+        self.assertNotEqual(series_key(a + " S01E01"), series_key(b + " S01E02"))
+        self.assertEqual(auto_group_plan([doc("a", a + " 720p"), doc("b", b + " 1080p")]), [])
+        self.assertEqual(auto_group_plan([doc("a", a + " S01E01"), doc("b", b + " S01E02")]), [])
+        self.assertEqual(len(auto_group_plan([doc("a", a + " 720p"), doc("b", a + " 1080p")])), 1)
+        group = {"group_type": "quality", "file_ids": ["a"]}
+        self.assertFalse(api._join_compatible(group, doc("b", b + " 1080p"),
+                                              {"a": doc("a", a + " 720p")}))
+        group["group_type"] = "series"
+        self.assertFalse(api._join_compatible(group, doc("b", b + " S01E02"),
+                                              {"a": doc("a", a + " S01E01")}))
 
     def test_automatic_threshold_runtime_and_series_precedence(self):
         def cards(*docs):
@@ -186,7 +345,7 @@ class GroupingUnitTests(unittest.TestCase):
         rows = api._build_results_list([doc("a", "One 720p", duration=3600),
                                         doc("b", "Two 1080p", duration=4000),
                                         doc("c", "Three 480p", duration=3600)], "none")
-        group = {"_id": "17", "name": "Manual", "members": ["a", "b", "c"]}
+        group = {"_id": "17", "name": "Manual", "file_ids": ["a", "b", "c"]}
         manual = {fid: group for fid in ("a", "b", "c")}
         self.assertEqual(api.group_results(rows, manual)[0]["duration"], "1:00:00")
         group["group_type"] = "series"
@@ -285,10 +444,53 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.groups.count_documents({}), 1)
         group = await self.groups.find_one({"_id": saved["group_id"]})
         self.assertEqual(group["group_type"], "series")
-        self.assertEqual(set(group["members"]), {"a", "b", "c"})
+        self.assertEqual(set(group["file_ids"]), {"a", "b", "c"})
+        self.assertNotIn("members", group)
+        self.assertTrue(group.get("instance_id"))
         self.assertEqual((await self.cols["primary"].find_one({"_id": "a"}))["group_id"], group["_id"])
         self.assertEqual((await self.cols["cloud"].find_one({"_id": "b"}))["group_id"], group["_id"])
         self.assertEqual((await self.cols["archive"].find_one({"_id": "c"}))["group_id"], group["_id"])
+
+    async def test_scan_and_rescan_group_user_filename_examples(self):
+        names = ["Iron Man l 720p", "Iron Man l 1080p", "Iron Man l 480p", "360p l Iron Man",
+                 "Iron Man l RandomSource", "Iron Man l UnTuch", "Iron Man l FreeMasx", "Iron Man l AnotherLabel"]
+        await self.insert_files(*(doc(str(i), name, ("primary", "cloud", "archive")[i % 3])
+                                  for i, name in enumerate(names[:7])))
+        await api._scan_all_groups()
+        self.assertEqual(api.SCAN_STATE.get("error"), "")
+        group = await self.groups.find_one({})
+        self.assertEqual((group["group_type"], group["name"]), ("quality", "Iron Man"))
+        self.assertEqual(set(group["file_ids"]), {str(i) for i in range(7)})
+        await self.insert_files(doc("7", names[7], "cloud"))
+        await api._scan_all_groups()
+        self.assertEqual(await self.groups.count_documents({}), 1)
+        self.assertEqual(set((await self.groups.find_one({}))["file_ids"]), {str(i) for i in range(8)})
+        self.assertEqual((await self.cols["cloud"].find_one({"_id": "7"}))["group_id"], group["_id"])
+
+    async def test_scan_and_live_join_l_separated_quality_and_source(self):
+        await self.insert_files(doc("a", "Iron Man l 720p l ullu"),
+                                doc("b", "Iron Man l 1080p l Source l.mkv", "cloud"))
+        await api._scan_all_groups()
+        group = await self.groups.find_one({})
+        self.assertEqual((group["name"], group["group_type"], set(group["file_ids"])),
+                         ("Iron Man", "quality", {"a", "b"}))
+        await self.insert_files(doc("c", "Iron Man l 480p l NewBrand l", "archive"))
+        await api._scan_all_groups()
+        self.assertEqual(await self.groups.count_documents({}), 1)
+        self.assertEqual(set((await self.groups.find_one({}))["file_ids"]), {"a", "b", "c"})
+
+    async def test_scan_does_not_attach_combined_episodes_to_series(self):
+        await self.insert_files(doc("e1", "Show Season.01.Episode.01 720p"),
+                                doc("e2", "Show S01E02 1080p", "cloud"),
+                                doc("multi", "Show S01E01-E02 720p", "archive"))
+        await api._scan_all_groups()
+        self.assertEqual(api.SCAN_STATE.get("error"), "")
+        group = await self.groups.find_one({})
+        self.assertEqual(group["group_type"], "series")
+        self.assertEqual(set(group["file_ids"]), {"e1", "e2"})
+        self.assertNotIn("group_id", await self.cols["archive"].find_one({"_id": "multi"}))
+        await api._scan_all_groups()
+        self.assertEqual(set((await self.groups.find_one({}))["file_ids"]), {"e1", "e2"})
 
     async def test_group_scan_uses_master_only_and_marks_every_copy(self):
         master = self.db.Master
@@ -302,7 +504,9 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(api.SCAN_STATE.get("error"), "")
             self.assertEqual(await self.groups.count_documents({}), 1)
             group = await self.groups.find_one({})
-            self.assertEqual(set(group["members"]), {"a", "b"})
+            self.assertEqual(set(group["file_ids"]), {"a", "b"})
+            self.assertNotIn("members", group)
+            self.assertTrue(group.get("instance_id"))
             self.assertIsNone((await self.cols["primary"].find_one({"_id": "x"})).get("group_id"))
             all_cols = {**self.cols, "master": master}
             for col_name in ("primary", "master"):
@@ -316,7 +520,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await self.insert_files(doc("a", "Film 720p.mkv"),
                                 doc("b", "Film 1080p.mkv", "cloud"))
         await self.groups.insert_one({
-            "_id": "7", "num": 7, "name": "Film", "members": ["a", "b"],
+            "_id": "7", "num": 7, "name": "Film", "file_ids": ["a", "b"],
             "auto_keys": ["film"], "excluded": [], "group_type": "quality",
         })
         with patch.object(api, "build_query_filter", lambda raw, regex, lang=None: ({"file_name": regex}, False)), \
@@ -361,7 +565,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.groups.count_documents({}), 1)
         await api._scan_all_groups()
         self.assertEqual(api.SCAN_STATE.get("error"), "")
-        self.assertEqual(set((await self.groups.find_one({}))["members"]), {"b", "c"})
+        self.assertEqual(set((await self.groups.find_one({}))["file_ids"]), {"b", "c"})
 
     async def test_failed_live_recheck_never_invents_a_group_number(self):
         rows = api._build_results_list([doc("a", "Film 720p.mkv"), doc("b", "Film 1080p.mkv"),
@@ -433,7 +637,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_invalid_operations_do_not_move_or_unmark_files(self):
         await self.insert_files(doc("a", "Film 720p.mkv", group_id="7"), doc("b", "Film 1080p.mkv", group_id="7"))
-        await self.groups.insert_one({"_id": "7", "num": 7, "name": "Original", "members": ["a", "b"],
+        await self.groups.insert_one({"_id": "7", "num": 7, "name": "Original", "file_ids": ["a", "b"],
                                       "files": [{"id": "a", "name": "Film 720p.mkv"}, {"id": "b", "name": "Film 1080p.mkv"}],
                                       "auto_keys": ["film"], "excluded": []})
         for body, expected in [({"group_id": "999", "items": [{"id": "a"}]}, 404),
@@ -442,7 +646,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
                                ({"name": "Bad", "items": [{"id": "missing"}]}, 400)]:
             status, _ = await self.post("/api/group/save", body)
             self.assertEqual(status, expected)
-            self.assertEqual((await self.groups.find_one({"_id": "7"}))["members"], ["a", "b"])
+            self.assertEqual((await self.groups.find_one({"_id": "7"}))["file_ids"], ["a", "b"])
             self.assertEqual((await self.cols["primary"].find_one({"_id": "a"}))["group_id"], "7")
         status, _ = await self.post("/api/group/remove_file", {"group_id": "999", "file_id": "a"})
         self.assertEqual(status, 404)
@@ -462,7 +666,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_legacy_singleton_is_a_file_until_another_file_joins(self):
         await self.insert_files(doc("a", "Legacy 720p", group_id="7"), doc("b", "Other title"))
-        await self.groups.insert_one({"_id": "7", "num": 7, "name": "Legacy", "members": ["a"],
+        await self.groups.insert_one({"_id": "7", "num": 7, "name": "Legacy", "file_ids": ["a"],
                                       "files": [{"id": "a", "name": "Legacy 720p"}], "auto_keys": []})
         for grouped in ("0", "1"):
             response = await self.client.get("/api/search", params={"group": grouped, "mode": "none"})
@@ -478,26 +682,26 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_dissolve_does_not_delete_a_concurrently_expanded_group(self):
         await self.insert_files(doc("a", "Film A", group_id="7"), doc("b", "Film B", group_id="7"))
-        await self.groups.insert_one({"_id": "7", "members": ["a"]})
+        await self.groups.insert_one({"_id": "7", "file_ids": ["a"]})
         original = self.groups.delete_one
         async def concurrent_delete(query):
-            await self.groups.update_one({"_id": "7"}, {"$addToSet": {"members": "b"}})
+            await self.groups.update_one({"_id": "7"}, {"$addToSet": {"file_ids": "b"}})
             return await original(query)
         with patch.object(self.groups, "delete_one", side_effect=concurrent_delete):
             await api._group_cleanup(dissolve_ids=["7"], strict=True)
-        self.assertEqual((await self.groups.find_one({"_id": "7"}))["members"], ["a", "b"])
+        self.assertEqual((await self.groups.find_one({"_id": "7"}))["file_ids"], ["a", "b"])
         self.assertEqual((await self.cols["primary"].find_one({"_id": "a"}))["group_id"], "7")
 
     async def test_move_dissolves_source_left_with_one_file(self):
         await self.insert_files(doc("a", "Film A", group_id="7"), doc("b", "Film B", "cloud", group_id="7"),
                                 doc("c", "Film C", group_id="8"), doc("d", "Film D", group_id="8"))
         for gid, members in (("7", ["a", "b"]), ("8", ["c", "d"])):
-            await self.groups.insert_one({"_id": gid, "num": int(gid), "name": "Film", "members": members})
+            await self.groups.insert_one({"_id": gid, "num": int(gid), "name": "Film", "file_ids": members})
         status, result = await self.post("/api/group/save", {"group_id": "8", "items": [{"id": "a"}]})
         self.assertEqual(status, 200, result)
         self.assertIsNone(await self.groups.find_one({"_id": "7"}))
         self.assertNotIn("group_id", await self.cols["cloud"].find_one({"_id": "b"}))
-        self.assertEqual(set((await self.groups.find_one({"_id": "8"}))["members"]), {"a", "c", "d"})
+        self.assertEqual(set((await self.groups.find_one({"_id": "8"}))["file_ids"]), {"a", "c", "d"})
 
     async def test_ungroup_and_remove_stay_excluded_but_manual_regroup_works(self):
         docs = [doc("a", "Film 720p.mkv"), doc("b", "Film 1080p.mkv")]
@@ -530,7 +734,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await self.insert_files(doc("a", "Film 720p.mkv", group_id="7"),
                                 doc("a", "Film alternate.mkv", "cloud", group_id="7"),
                                 doc("b", "Film 1080p.mkv", group_id="7"))
-        await self.groups.insert_one({"_id": "7", "num": 7, "name": "Film", "members": ["a", "b"],
+        await self.groups.insert_one({"_id": "7", "num": 7, "name": "Film", "file_ids": ["a", "b"],
                                       "files": [{"id": "a", "name": "Film 720p.mkv"}, {"id": "b", "name": "Film 1080p.mkv"}],
                                       "group_type": "series", "episode_order": ["a", "b"],
                                       "episode_labels": [{"id": "a", "label": "First"}],
@@ -543,7 +747,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             status, result = await self.post("/api/delete", {"file_id": "a", "collection": "primary"})
             self.assertEqual(status, 200, result)
             group = await self.groups.find_one({"_id": "7"})
-            self.assertEqual(group["members"], ["a", "b"])
+            self.assertEqual(group["file_ids"], ["a", "b"])
             self.assertEqual(group["episode_order"], ["a", "b"])
             self.assertEqual(group["thumb_col"], "cloud")
             self.assertEqual(group["files"][0]["name"], "Film alternate.mkv")
@@ -569,12 +773,12 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_remove_keeps_membership_when_exclusion_write_fails(self):
         await self.insert_files(doc("a", "Film 720p.mkv", group_id="7"))
-        await self.groups.insert_one({"_id": "7", "members": ["a"], "files": [{"id": "a", "name": "Film 720p.mkv"}],
+        await self.groups.insert_one({"_id": "7", "file_ids": ["a"], "files": [{"id": "a", "name": "Film 720p.mkv"}],
                                       "auto_keys": ["film"], "excluded": []})
         with patch.object(api, "_mark_files", AsyncMock(side_effect=RuntimeError("write failed"))):
             status, _ = await self.post("/api/group/remove_file", {"group_id": "7", "file_id": "a"})
         self.assertEqual(status, 500)
-        self.assertEqual((await self.groups.find_one({"_id": "7"}))["members"], ["a"])
+        self.assertEqual((await self.groups.find_one({"_id": "7"}))["file_ids"], ["a"])
         self.assertEqual((await self.cols["primary"].find_one({"_id": "a"}))["group_id"], "7")
 
     async def test_group_preview_is_exact_admin_only_and_uses_live_details(self):
@@ -583,7 +787,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await self.insert_files(doc(fid, f"Current Episode {i}.mp4", "cloud" if i == 3 else "primary"))
         await self.groups.insert_one({
             "_id": "17", "num": 17, "name": "Series <Example>", "group_type": "series",
-            "members": members, "files": [{"id": fid, "name": "Old name"} for fid in members],
+            "file_ids": members, "files": [{"id": fid, "name": "Old name"} for fid in members],
             "episode_order": ["f3", "f1"], "episode_labels": [{"id": "f3", "label": "Pilot"}],
             "thumb_url": "TG_ID:private-telegram-id", "thumb_revision": "revision-17",
         })
@@ -594,9 +798,9 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         group = data["group"]
         self.assertEqual((group["id"], group["name"], group["group_type"], group["count"]),
                          ("17", "Series <Example>", "series", 7))
-        self.assertEqual(len(group["members"]), 5)
+        self.assertEqual(len(group["files"]), 5)
         self.assertEqual(group["more"], 2)
-        self.assertEqual(group["members"][0], {"name": "Current Episode 3.mp4", "label": "Pilot",
+        self.assertEqual(group["files"][0], {"name": "Current Episode 3.mp4", "label": "Pilot",
                                                  "source": "cloud", "available": True})
         self.assertEqual(group["cover"], "/api/group/thumb?gid=17&v=revision-17")
         self.assertEqual(group["cover_label"], "Group cover")
@@ -618,15 +822,15 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_group_preview_legacy_and_missing_member_are_honest(self):
         await self.insert_files(doc("a", "Film 720p.mkv", thumb_url="TG_ID:cover", thumb_revision="r1"))
-        await self.groups.insert_one({"_id": "7", "name": "Legacy", "members": ["a", "missing"],
+        await self.groups.insert_one({"_id": "7", "name": "Legacy", "file_ids": ["a", "missing"],
                                       "files": [{"id": "missing", "name": "Stale filename"}]})
         response = await self.client.get("/api/group/preview", params={"id": "7"})
         self.assertEqual(response.status, 200)
         group = (await response.json())["group"]
         self.assertEqual(group["group_type"], "quality")
-        self.assertEqual(group["members"][0]["label"], "720p")
-        self.assertEqual(group["members"][1]["name"], "File unavailable")
-        self.assertFalse(group["members"][1]["available"])
+        self.assertEqual(group["files"][0]["label"], "720p")
+        self.assertEqual(group["files"][1]["name"], "File unavailable")
+        self.assertFalse(group["files"][1]["available"])
         self.assertEqual(group["cover"], "/api/thumb?file_id=a&col=primary&v=r1")
         self.assertEqual(group["cover_label"], "Sample file")
         await self.groups.update_one({"_id": "7"}, {"$set": {"thumb_fid": "a", "thumb_col": "primary", "thumb_revision": "group-r"}})
@@ -643,16 +847,16 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("private database error", str(data))
 
     async def test_group_preview_does_not_hide_collection_read_failures(self):
-        await self.groups.insert_one({"_id": "7", "name": "Example", "members": ["x"]})
+        await self.groups.insert_one({"_id": "7", "name": "Example", "file_ids": ["x"]})
         with patch.object(self.cols["primary"], "find", side_effect=RuntimeError("collection offline")):
             response = await self.client.get("/api/group/preview", params={"id": "7"})
         self.assertEqual(response.status, 503)
         self.assertNotIn("collection offline", str(await response.json()))
 
     async def test_group_list_prioritizes_the_exact_number(self):
-        await self.groups.insert_one({"_id": "17", "name": "The exact group", "members": ["a"], "updated_at": 0})
+        await self.groups.insert_one({"_id": "17", "name": "The exact group", "file_ids": ["a"], "updated_at": 0})
         await self.groups.insert_many([
-            {"_id": str(i), "name": f"Name 17 match {i}", "members": ["b"], "updated_at": i}
+            {"_id": str(i), "name": f"Name 17 match {i}", "file_ids": ["b"], "updated_at": i}
             for i in range(100, 130)
         ])
         response = await self.client.get("/api/group/list", params={"q": "#17"})
@@ -666,8 +870,8 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await self.insert_files(doc("a", "Target 720p.mkv", group_id="10"),
                                 doc("b", "Source 720p.mkv", group_id="11"))
         await self.groups.insert_many([
-            {"_id": "10", "num": 10, "name": "Target", "members": ["a"], "files": [{"id": "a", "name": "Target 720p.mkv"}]},
-            {"_id": "11", "num": 11, "name": "Source", "members": ["b"], "files": [{"id": "b", "name": "Source 720p.mkv"}]},
+            {"_id": "10", "num": 10, "name": "Target", "file_ids": ["a"], "files": [{"id": "a", "name": "Target 720p.mkv"}]},
+            {"_id": "11", "num": 11, "name": "Source", "file_ids": ["b"], "files": [{"id": "b", "name": "Source 720p.mkv"}]},
         ])
         response = await self.client.get("/api/group/preview", params={"id": "10"})
         signature = (await response.json())["group"]["signature"]
@@ -679,8 +883,8 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             status, result = await self.post(path, body)
             self.assertEqual(status, 409, result)
             self.assertEqual(result["code"], "target_changed")
-            self.assertEqual((await self.groups.find_one({"_id": "10"}))["members"], ["a"])
-            self.assertEqual((await self.groups.find_one({"_id": "11"}))["members"], ["b"])
+            self.assertEqual((await self.groups.find_one({"_id": "10"}))["file_ids"], ["a"])
+            self.assertEqual((await self.groups.find_one({"_id": "11"}))["file_ids"], ["b"])
             self.assertEqual((await self.cols["primary"].find_one({"_id": "b"}))["group_id"], "11")
         status, _ = await self.post("/api/group/save", {"group_id": "10", "items": [{"id": "b"}],
                                                         "expected_target": "not a signature"})
@@ -695,14 +899,14 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         status, result = await self.post("/api/group/merge", {"source": "11", "target": "10", "expected_target": signature})
         self.assertEqual(status, 200, result)
         self.assertIsNone(await self.groups.find_one({"_id": "11"}))
-        self.assertEqual((await self.groups.find_one({"_id": "10"}))["members"], ["a", "b"])
+        self.assertEqual((await self.groups.find_one({"_id": "10"}))["file_ids"], ["a", "b"])
         self.assertEqual((await self.cols["primary"].find_one({"_id": "b"}))["group_id"], "10")
 
     async def test_reviewed_move_compare_and_sets_target_at_write_time(self):
         await self.insert_files(doc("a", "Target.mp4", group_id="10"), doc("b", "Source.mp4", group_id="11"))
         await self.groups.insert_many([
-            {"_id": "10", "name": "Target", "members": ["a"], "files": [{"id": "a", "name": "Target.mp4"}]},
-            {"_id": "11", "name": "Source", "members": ["b"], "files": [{"id": "b", "name": "Source.mp4"}]},
+            {"_id": "10", "name": "Target", "file_ids": ["a"], "files": [{"id": "a", "name": "Target.mp4"}]},
+            {"_id": "11", "name": "Source", "file_ids": ["b"], "files": [{"id": "b", "name": "Source.mp4"}]},
         ])
         response = await self.client.get("/api/group/preview", params={"id": "10"})
         signature = (await response.json())["group"]["signature"]
@@ -724,8 +928,8 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 release.set()
             status, result = await asyncio.wait_for(task, 2)
         self.assertEqual((status, result.get("code")), (409, "target_changed"))
-        self.assertEqual((await self.groups.find_one({"_id": "10"}))["members"], ["a"])
-        self.assertEqual((await self.groups.find_one({"_id": "11"}))["members"], ["b"])
+        self.assertEqual((await self.groups.find_one({"_id": "10"}))["file_ids"], ["a"])
+        self.assertEqual((await self.groups.find_one({"_id": "11"}))["file_ids"], ["b"])
         self.assertEqual((await self.cols["primary"].find_one({"_id": "b"}))["group_id"], "11")
 
         response = await self.client.get("/api/group/preview", params={"id": "10"})
@@ -739,12 +943,12 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(api.groups, "update_one", raced_update):
             status, result = await self.post("/api/group/merge", {"source": "11", "target": "10", "expected_target": signature})
         self.assertEqual((status, result.get("code")), (409, "target_changed"))
-        self.assertEqual((await self.groups.find_one({"_id": "10"}))["members"], ["a"])
-        self.assertEqual((await self.groups.find_one({"_id": "11"}))["members"], ["b"])
+        self.assertEqual((await self.groups.find_one({"_id": "10"}))["file_ids"], ["a"])
+        self.assertEqual((await self.groups.find_one({"_id": "11"}))["file_ids"], ["b"])
 
     async def test_reviewed_file_move_and_deleted_target(self):
         await self.insert_files(doc("a", "Target.mp4", group_id="10"), doc("b", "Source.mp4"))
-        await self.groups.insert_one({"_id": "10", "num": 10, "name": "Target", "members": ["a"], "files": []})
+        await self.groups.insert_one({"_id": "10", "num": 10, "name": "Target", "file_ids": ["a"], "files": []})
         response = await self.client.get("/api/group/preview", params={"id": "10"})
         signature = (await response.json())["group"]["signature"]
         status, result = await self.post("/api/group/save", {"group_id": "10", "items": [{"id": "b"}],
@@ -760,11 +964,11 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_merge_keeps_target_type_and_series_metadata(self):
         await self.insert_files(doc("a", "Show 1.mkv", group_id="10"), doc("b", "Show 2.mkv", group_id="10"),
                                 doc("c", "Show 3.mkv", "cloud", group_id="11"))
-        await self.groups.insert_one({"_id": "10", "num": 10, "name": "Series", "members": ["a", "b"],
+        await self.groups.insert_one({"_id": "10", "num": 10, "name": "Series", "file_ids": ["a", "b"],
                                       "files": [{"id": "a", "name": "Show 1.mkv"}, {"id": "b", "name": "Show 2.mkv"}],
                                       "auto_keys": [], "excluded": [], "group_type": "series",
                                       "episode_order": ["b"], "episode_labels": [{"id": "b", "label": "Episode 1"}]})
-        await self.groups.insert_one({"_id": "11", "num": 11, "name": "Other", "members": ["c"],
+        await self.groups.insert_one({"_id": "11", "num": 11, "name": "Other", "file_ids": ["c"],
                                       "files": [{"id": "c", "name": "Show 3.mkv"}], "auto_keys": [],
                                       "excluded": [], "group_type": "quality"})
         status, result = await self.post("/api/group/merge", {"source": "11", "target": "10"})
@@ -780,7 +984,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         docs = [doc("a", "Film 720p.mkv", group_id="7"), doc("b", "Film 1080p.mkv", group_id="7"),
                 doc("c", "Film 480p.mkv", "cloud")]
         await self.insert_files(*docs)
-        group = {"_id": "7", "num": 7, "name": "Film", "members": ["a", "b"],
+        group = {"_id": "7", "num": 7, "name": "Film", "file_ids": ["a", "b"],
                  "auto_keys": ["film"], "excluded": [], "group_type": "quality"}
         await self.groups.insert_one(group)
         with patch.object(api, 'build_query_filter', lambda raw, regex, lang=None: ({'file_name':regex}, False)):
@@ -791,7 +995,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({v['file_id'] for v in data['results'][0]['variants']}, {'a','b'})
         self.assertEqual([r['file_id'] for r in data['results'][1:]], ['c'])
         self.assertNotIn('group_id', await self.cols['cloud'].find_one({'_id':'c'}))
-        self.assertEqual((await self.groups.find_one({'_id':'7'}))['members'], ['a','b'])
+        self.assertEqual((await self.groups.find_one({'_id':'7'}))['file_ids'], ['a','b'])
 
     async def test_source_filter_matches_real_copies_when_master_mirrors(self):
         master = self.db.Master
@@ -801,7 +1005,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
                                     doc("c", "Film 480p.mkv", "archive"))
             for fid, name in (("a", "Film 720p.mkv"), ("b", "Film 1080p.mkv"), ("c", "Film 480p.mkv")):
                 await master.insert_one(doc(fid, name))
-            await self.groups.insert_one({"_id": "7", "num": 7, "name": "Film", "members": ["a", "b"],
+            await self.groups.insert_one({"_id": "7", "num": 7, "name": "Film", "file_ids": ["a", "b"],
                                           "auto_keys": ["film"], "excluded": [], "group_type": "quality"})
             with patch.object(api, "build_query_filter", lambda raw, regex, lang=None: ({"file_name": regex}, False)), \
                     patch.object(db, "build_query_filter", lambda raw, regex, lang=None: ({"file_name": regex}, False)):
@@ -868,12 +1072,12 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             release.set()
             await api._SCAN_TASK
             first = await self.groups.find_one({})
-            self.assertEqual(set(first["members"]), {"a", "b"})
+            self.assertEqual(set(first["file_ids"]), {"a", "b"})
             await instance.stop()
             await self.insert_files(doc("c", "Film 480p", "archive"))
             await instance.start()
             await api._SCAN_TASK
-            self.assertEqual(set((await self.groups.find_one({"_id": first["_id"]}))["members"]), {"a", "b", "c"})
+            self.assertEqual(set((await self.groups.find_one({"_id": first["_id"]}))["file_ids"]), {"a", "b", "c"})
             self.assertEqual(await self.groups.count_documents({}), 1)
             await instance.stop()
 
@@ -885,13 +1089,13 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await task
         self.assertEqual(api.SCAN_STATE["phase"], "complete")
         original = await self.groups.find_one({})
-        self.assertEqual(set(original["members"]), {"a", "b"})
+        self.assertEqual(set(original["file_ids"]), {"a", "b"})
         await self.insert_files(doc("c", "Film 480p", "archive"),
                                 doc("d", "New Show S01E01"), doc("e", "New Show S01E02"))
         task = api.start_group_scan()
         await task
         self.assertEqual(await self.groups.count_documents({}), 2)
-        self.assertEqual(set((await self.groups.find_one({"_id": original["_id"]}))["members"]), {"a", "b", "c"})
+        self.assertEqual(set((await self.groups.find_one({"_id": original["_id"]}))["file_ids"]), {"a", "b", "c"})
         self.assertEqual(api.SCAN_STATE["phase"], "complete")
         api.start_group_scan()
         await api.stop_group_scan()
@@ -961,13 +1165,13 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await self.insert_files(doc("other", "Film 1080p.mkv", "archive"))
         await api._scan_all_groups()
         self.assertEqual(await self.groups.count_documents({}), 1)
-        self.assertEqual(set((await self.groups.find_one({}))["members"]), {"same", "other"})
+        self.assertEqual(set((await self.groups.find_one({}))["file_ids"]), {"same", "other"})
         await self.insert_files(doc("third", "Film 480p.mkv", "cloud"))
         await api._scan_all_groups()
         self.assertEqual(api.SCAN_STATE.get("error"), "")
         group = await self.groups.find_one({})
-        self.assertEqual(set(group["members"]), {"same", "other", "third"})
-        self.assertEqual(len(group["members"]), 3)
+        self.assertEqual(set(group["file_ids"]), {"same", "other", "third"})
+        self.assertEqual(len(group["file_ids"]), 3)
         for col in self.cols.values():
             self.assertEqual((await col.find_one({}))["group_id"], group["_id"])
 
@@ -980,7 +1184,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(api.SCAN_STATE.get("error"), "")
         groups = [g async for g in self.groups.find({})]
         self.assertEqual(len(groups), 1)
-        self.assertEqual(set(groups[0]["members"]), {"same", "film", "film2"})
+        self.assertEqual(set(groups[0]["file_ids"]), {"same", "film", "film2"})
         self.assertEqual((await self.cols["cloud"].find_one({"_id": "same"}))["group_id"], groups[0]["_id"])
         self.assertNotIn("group_id", await self.cols["cloud"].find_one({"_id": "different"}))
 
@@ -993,7 +1197,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             async def __aenter__(lock):
                 if not lock.changed:
                     lock.changed = True
-                    await self.groups.insert_one({"_id": "99", "members": ["a"], "auto_keys": [], "excluded": []})
+                    await self.groups.insert_one({"_id": "99", "file_ids": ["a"], "auto_keys": [], "excluded": []})
                     await self.cols["primary"].update_one({"_id": "a"}, {"$set": {"group_id": "99"}})
                     await self.cols["cloud"].update_one({"_id": "b"}, {"$set": {"group_auto_excluded": True}})
             async def __aexit__(lock, *args):
@@ -1003,7 +1207,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await api._scan_all_groups()
         self.assertEqual(api.SCAN_STATE.get("error"), "")
         self.assertEqual(await self.groups.count_documents({}), 1)
-        self.assertEqual((await self.groups.find_one({"_id": "99"}))["members"], ["a"])
+        self.assertEqual((await self.groups.find_one({"_id": "99"}))["file_ids"], ["a"])
         self.assertEqual((await self.cols["primary"].find_one({"_id": "a"}))["group_id"], "99")
         self.assertTrue((await self.cols["cloud"].find_one({"_id": "b"}))["group_auto_excluded"])
         self.assertNotIn("group_id", await self.cols["archive"].find_one({"_id": "c"}))
@@ -1022,34 +1226,34 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_delayed_auto_join_does_not_undo_a_move_or_exclusion(self):
         await self.insert_files(doc("a", "Film 720p.mkv", group_id="7"),
                                 doc("b", "Film 1080p.mkv", group_id="8"))
-        await self.groups.insert_one({"_id": "7", "members": ["a"], "auto_keys": ["film"], "excluded": ["b"]})
-        await self.groups.insert_one({"_id": "8", "members": ["b"], "auto_keys": [], "excluded": []})
+        await self.groups.insert_one({"_id": "7", "file_ids": ["a"], "auto_keys": ["film"], "excluded": ["b"]})
+        await self.groups.insert_one({"_id": "8", "file_ids": ["b"], "auto_keys": [], "excluded": []})
         await api._persist_joins([("7", "b", "Film 1080p.mkv")])
-        self.assertEqual((await self.groups.find_one({"_id": "7"}))["members"], ["a"])
+        self.assertEqual((await self.groups.find_one({"_id": "7"}))["file_ids"], ["a"])
         self.assertEqual((await self.cols["primary"].find_one({"_id": "b"}))["group_id"], "8")
 
     async def test_delayed_auto_join_checks_the_current_filename(self):
         await self.insert_files(doc("a", "Film 720p.mkv", group_id="7"), doc("b", "Different 1080p.mkv"))
-        await self.groups.insert_one({"_id": "7", "members": ["a"], "auto_keys": ["film"], "excluded": []})
+        await self.groups.insert_one({"_id": "7", "file_ids": ["a"], "auto_keys": ["film"], "excluded": []})
         await api._persist_joins([("7", "b", "Film 1080p.mkv")])
-        self.assertEqual((await self.groups.find_one({"_id": "7"}))["members"], ["a"])
+        self.assertEqual((await self.groups.find_one({"_id": "7"}))["file_ids"], ["a"])
         self.assertNotIn("group_id", await self.cols["primary"].find_one({"_id": "b"}))
 
     async def test_rejected_auto_join_is_not_shown_as_saved_membership(self):
         await self.insert_files(doc("a", "Film 720p.mkv", group_id="7"), doc("b", "Different 1080p.mkv"))
-        await self.groups.insert_one({"_id": "7", "num": 7, "name": "Film", "members": ["a"],
+        await self.groups.insert_one({"_id": "7", "num": 7, "name": "Film", "file_ids": ["a"],
                                       "auto_keys": ["film"], "excluded": []})
         stale = api._build_results_list([doc("b", "Film 1080p.mkv")], "none")
         cards = await api._finalize(stale, True, siblings=False)
         self.assertFalse(any(c.get("gid") == "7" for c in cards))
         self.assertTrue(any(c.get("file_id") == "b" and not c.get("gid") for c in cards))
-        self.assertEqual((await self.groups.find_one({"_id": "7"}))["members"], ["a"])
+        self.assertEqual((await self.groups.find_one({"_id": "7"}))["file_ids"], ["a"])
 
     async def test_type_filters_and_raw_mode_resolve_legacy_members(self):
         await self.insert_files(doc("a", "Quality 720p.mkv"), doc("b", "Quality 1080p.mkv"),
                                 doc("c", "Episode 1.mkv"), doc("d", "Episode 2.mkv", "cloud"))
-        await self.groups.insert_one({"_id": "11", "num": 11, "name": "Quality", "members": ["a", "b"], "auto_keys": []})
-        await self.groups.insert_one({"_id": "12", "num": 12, "name": "Series", "members": ["c", "d"],
+        await self.groups.insert_one({"_id": "11", "num": 11, "name": "Quality", "file_ids": ["a", "b"], "auto_keys": []})
+        await self.groups.insert_one({"_id": "12", "num": 12, "name": "Series", "file_ids": ["c", "d"],
                                       "auto_keys": [], "group_type": "series"})
         for kind, expected in (("series", "12"), ("quality", "11")):
             response = await self.client.get('/api/search', params={"group": "1", "gf": kind, "mode": "none"})
@@ -1066,7 +1270,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await self.insert_files(doc('a', 'Festival matching', group_id='11'),
                                 doc('b', 'Unrelated sibling', 'cloud', group_id='11'),
                                 doc('c', 'Festival single', 'archive'))
-        await self.groups.insert_one({'_id': '11', 'name': 'Special Collection', 'members': ['a', 'b'],
+        await self.groups.insert_one({'_id': '11', 'name': 'Special Collection', 'file_ids': ['a', 'b'],
                                       'files': [{'id':'a', 'name':'Festival matching'}, {'id':'b', 'name':'Unrelated sibling'}]})
         def regex_filter(raw, regex, lang=None):
             return {'file_name': regex}, False
@@ -1078,7 +1282,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([r['file_id'] for r in data['results']], ['a', 'c'])
             response = await self.client.get('/api/search', params={'q':'Special Collection', 'group':'1', 'gf':'single'})
             self.assertEqual((await response.json())['results'], [])
-        self.assertEqual((await self.groups.find_one({'_id':'11'}))['members'], ['a', 'b'])
+        self.assertEqual((await self.groups.find_one({'_id':'11'}))['file_ids'], ['a', 'b'])
 
     async def test_recent_ungroup_pages_in_collection_order(self):
         docs = [doc(f'{source}{i}', 'File', source, added_on=i, group_id='11')
@@ -1145,7 +1349,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(api.SCAN_STATE["error"], "")
         groups = [group async for group in self.groups.find({})]
         self.assertEqual(len(groups), 3)
-        self.assertEqual({(group["group_type"], frozenset(group["members"])) for group in groups},
+        self.assertEqual({(group["group_type"], frozenset(group["file_ids"])) for group in groups},
                          {("quality", frozenset({"q1", "q2", "q3"})),
                           ("quality", frozenset({"t1", "t2"})),
                           ("series", frozenset({"e1", "e2", "e3"}))})
@@ -1170,25 +1374,25 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 doc("missing_new", "Broken Film 1080p", duration=100)]
         await self.insert_files(*docs)
         await self.groups.insert_many([
-            {"_id": "7", "num": 7, "name": "Film", "members": ["q1", "q2"],
+            {"_id": "7", "num": 7, "name": "Film", "file_ids": ["q1", "q2"],
              "auto_keys": ["film"], "excluded": [], "group_type": "quality"},
-            {"_id": "8", "num": 8, "name": "North Star", "members": ["s1", "s2"],
+            {"_id": "8", "num": 8, "name": "North Star", "file_ids": ["s1", "s2"],
              "auto_keys": ["north star s01e01", "north star s01e02"], "excluded": [], "group_type": "series"},
-            {"_id": "9", "num": 9, "name": "Broken", "members": ["missing_old", "deleted"],
+            {"_id": "9", "num": 9, "name": "Broken", "file_ids": ["missing_old", "deleted"],
              "auto_keys": ["broken film"], "excluded": [], "group_type": "quality"},
         ])
         candidates = [next(doc for doc in docs if doc["_id"] == fid)
                       for fid in ("good", "wrong_time", "unknown", "wrong_episode", "s3", "missing_new")]
         cards = await api._finalize(api._build_results_list(candidates, "none"), True, siblings=False)
-        self.assertEqual(set((await self.groups.find_one({"_id": "7"}))["members"]), {"q1", "q2", "good"})
-        self.assertEqual(set((await self.groups.find_one({"_id": "8"}))["members"]), {"s1", "s2", "s3"})
-        self.assertEqual((await self.groups.find_one({"_id": "9"}))["members"], ["missing_old", "deleted"])
+        self.assertEqual(set((await self.groups.find_one({"_id": "7"}))["file_ids"]), {"q1", "q2", "good"})
+        self.assertEqual(set((await self.groups.find_one({"_id": "8"}))["file_ids"]), {"s1", "s2", "s3"})
+        self.assertEqual((await self.groups.find_one({"_id": "9"}))["file_ids"], ["missing_old", "deleted"])
         self.assertEqual({card["file_id"] for card in cards if not card.get("group")},
                          {"wrong_time", "unknown", "wrong_episode", "missing_new"})
         await api._scan_all_groups()
         self.assertEqual(api.SCAN_STATE["error"], "")
-        self.assertEqual(set((await self.groups.find_one({"_id": "7"}))["members"]), {"q1", "q2", "good"})
-        self.assertEqual((await self.groups.find_one({"_id": "9"}))["members"], ["missing_old", "deleted"])
+        self.assertEqual(set((await self.groups.find_one({"_id": "7"}))["file_ids"]), {"q1", "q2", "good"})
+        self.assertEqual((await self.groups.find_one({"_id": "9"}))["file_ids"], ["missing_old", "deleted"])
 
     async def test_scan_reports_partial_write_failure_and_retry_repairs_marks(self):
         await self.insert_files(doc("a", "Film 720p"), doc("b", "Film 1080p", "cloud"),
@@ -1222,7 +1426,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(card.get("file_id") == "a" for card in cards))
         await api._scan_all_groups()
         self.assertEqual(api.SCAN_STATE["error"], "")
-        self.assertEqual(set((await self.groups.find_one({}))["members"]), {"b", "c"})
+        self.assertEqual(set((await self.groups.find_one({}))["file_ids"]), {"b", "c"})
 
     async def test_known_runtime_on_another_copy_can_complete_a_quality_group(self):
         rows = [doc("a", "Shared Film 720p", duration=0),
@@ -1412,7 +1616,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         members = [f'z{i:02}' for i in range(8)]
         await self.insert_files(*(doc(fid, 'Library grouped', group_id='7') for fid in members),
                                 doc('a', 'Library single'))
-        await self.groups.insert_one({'_id': '7', 'name': 'Library group', 'members': members})
+        await self.groups.insert_one({'_id': '7', 'name': 'Library group', 'file_ids': members})
         group_query = api._group_records_query
         find = self.cols['primary'].find
         text_probes = []
@@ -1433,7 +1637,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_group_only_reads_saved_records_not_file_search(self):
         await self.insert_files(doc('a', 'Other 720p'), doc('b', 'Other 1080p', 'cloud'),
                                 doc('c', 'Special 720p'), doc('d', 'Special 1080p'))
-        await self.groups.insert_one({'_id':'7', 'name':'Special Collection', 'members':['a','b'], 'group_type':'quality'})
+        await self.groups.insert_one({'_id':'7', 'name':'Special Collection', 'file_ids':['a','b'], 'group_type':'quality'})
         with patch.object(api, '_ordered_file_page', AsyncMock(side_effect=AssertionError('file search'))), \
              patch.object(api, '_finalize', AsyncMock(side_effect=AssertionError('group write'))):
             response = await self.client.get('/api/search', params={'q':'Special Collection','group':'1','gf':'group'})
@@ -1499,7 +1703,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_group_pages_and_cursor_storage_failure(self):
         for i in range(5):
             await self.insert_files(doc(f'a{i}', f'Library {i} A'), doc(f'b{i}', f'Library {i} B', 'cloud'))
-            await self.groups.insert_one({'_id':str(i), 'name':f'Library {i}', 'members':[f'a{i}',f'b{i}'], 'updated_at':i})
+            await self.groups.insert_one({'_id':str(i), 'name':f'Library {i}', 'file_ids':[f'a{i}',f'b{i}'], 'updated_at':i})
         params = {'q':'Library', 'group':'1', 'gf':'group'}
         with patch.object(api, 'MAX_WEB_RESULTS', 2), patch.object(api, '_GROUP_CURSOR_INLINE_LIMIT', 1):
             first = await self.client.get('/api/search', params=params)
@@ -1540,7 +1744,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await self.insert_files(doc('a', 'Festival file', group_id='7'),
                                 doc('b', 'Unrelated sibling', 'cloud', group_id='7'),
                                 doc('c', 'Festival archive', 'archive'))
-        await self.groups.insert_one({'_id':'7', 'name':'Other Collection', 'members':['a','b']})
+        await self.groups.insert_one({'_id':'7', 'name':'Other Collection', 'file_ids':['a','b']})
         with patch.object(api, 'build_query_filter', lambda raw, regex, lang=None: ({'file_name':regex}, False)), \
              patch.object(db, 'build_query_filter', lambda raw, regex, lang=None: ({'file_name':regex}, False)):
             response = await self.client.get('/api/search', params={'q':'Festival', 'group':'1', 'gf':'all'})
@@ -1553,8 +1757,8 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_group_page_batches_member_reads_and_keeps_overlaps(self):
         await self.insert_files(doc('a', 'A'), doc('b', 'B', 'cloud'), doc('c', 'C', 'archive'))
-        records = [{'_id':'1', 'name':'One', 'members':['a','b']},
-                   {'_id':'2', 'name':'Two', 'members':['b','c']}]
+        records = [{'_id':'1', 'name':'One', 'file_ids':['a','b']},
+                   {'_id':'2', 'name':'Two', 'file_ids':['b','c']}]
         real_files, real_refresh = api.get_files_by_ids, api._refresh_group_rows
         with patch.object(api, 'get_files_by_ids', AsyncMock(wraps=real_files)) as lookup, \
              patch.object(api, '_refresh_group_rows', AsyncMock(wraps=real_refresh)) as refresh:
@@ -1567,8 +1771,8 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_group_only_recent_excludes_singletons_and_unsaved_files(self):
         await self.insert_files(doc('a', 'Saved A'), doc('b', 'Saved B', 'cloud'),
                                 doc('c', 'Singleton', group_id='2'), doc('d', 'Unsaved'))
-        await self.groups.insert_many([{'_id':'1', 'name':'Saved', 'members':['a','b']},
-                                       {'_id':'2', 'name':'Legacy', 'members':['c']}])
+        await self.groups.insert_many([{'_id':'1', 'name':'Saved', 'file_ids':['a','b']},
+                                       {'_id':'2', 'name':'Legacy', 'file_ids':['c']}])
         with patch.object(api, '_ordered_file_page', AsyncMock(side_effect=AssertionError('file search'))):
             response = await self.client.get('/api/search', params={'group':'1', 'gf':'group'})
             data = await response.json()
@@ -1580,7 +1784,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         docs = [doc('a', 'Library A', group_id='7'), doc('b', 'Library B', 'cloud', group_id='7')]
         docs += [doc(f'{src}{i}', 'Library single', src) for src in ('primary','cloud','archive') for i in range(3)]
         await self.insert_files(*docs)
-        await self.groups.insert_one({'_id':'7', 'num':7, 'name':'Library Group', 'members':['a','b'], 'group_type':'quality'})
+        await self.groups.insert_one({'_id':'7', 'num':7, 'name':'Library Group', 'file_ids':['a','b'], 'group_type':'quality'})
         before = await self.groups.find_one({'_id':'7'})
         with patch.object(api, 'build_query_filter', lambda raw, regex, lang=None: ({'file_name':regex}, False)), \
              patch.object(api, '_finalize', AsyncMock(side_effect=AssertionError('must not create groups'))), \
@@ -1610,7 +1814,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 doc("alone", "Unrelated", duration=0)]
         await self.insert_files(*docs)
         await self.groups.insert_one({"_id": "12", "num": 12, "name": "Older Show", "group_type": "series",
-                                      "members": ["old1", "old2"], "auto_keys": ["older show"], "excluded": []})
+                                      "file_ids": ["old1", "old2"], "auto_keys": ["older show"], "excluded": []})
 
         async def siblings(key):
             return [item for item in docs if series_key(item["file_name"]) == key]

@@ -19,6 +19,27 @@ const assert = require('node:assert/strict');
  }
  async function waitTarget(name){await page.locator('#mergePreview .target-name').filter({hasText:name}).waitFor({timeout:10000});}
  await page.goto(base+'/dashboard',{waitUntil:'domcontentloaded'});await page.locator('.grp-card').first().waitFor();
+ const labelsAndSelection=await page.evaluate(()=>{
+   const target={items:[{file_id:'low',label:'720p · Other',quality_key:'720p'},
+                        {file_id:'high',label:'1080p',quality_key:'1080p'},
+                        {file_id:'unknown',label:'Uploader',quality_key:''}]};
+   const preview=sgBuildGroup({group:{id:'42',type:'quality'},items:[{file_id:'x',res:'1280×720',label:'720p · Uploader'}]});
+   return {override:qlabel({ql:'4K',res:'1280×720'}),
+           portrait:qlabel({res:'1080×1920 · Source'}),
+           label:qlabel({res:'720p · Source1080'}),
+           preferred:inlinePlayerQualityItem(target,{label:'720p · Previous',quality_key:'720p'}).file_id,
+           best:inlinePlayerQualityItem(target,{label:'480p',quality_key:'480p'}).file_id,
+           conflicting:inlinePlayerQualityItem(target,{label:'1080p',quality_key:'720p'}).file_id,
+           preview:preview.variants[0].res};
+ });
+ assert.deepEqual(labelsAndSelection,{override:'4K',portrait:'1080p · Source',label:'720p · Source1080',preferred:'low',best:'high',conflicting:'low',preview:'720p · Uploader'});
+ await page.evaluate(()=>openGroupModal({mode:'create',name:'Count test',files:[{file_id:'t1',name:'First'},{file_id:'t2',name:'Second'}]}));
+ assert.equal(await page.locator('#gmFileCount').textContent(),'2 files');
+ await page.locator('#gmMembers .gm-remove').first().click();
+ assert.equal(await page.locator('#gmFileCount').textContent(),'1 file');
+ await page.locator('#gmMembers .gm-remove').first().click();
+ assert.equal(await page.locator('#gmFileCount').textContent(),'0 files');
+ await page.locator('#grpModal .gm-close').click();
 
  const quality=page.locator('.grp-card').filter({hasText:'Aurora Rising'}).first();
  const series=page.locator('.grp-card').filter({hasText:'The Long Way Home'}).first();
@@ -39,13 +60,65 @@ const assert = require('node:assert/strict');
  await page.evaluate(()=>window.openInlinePlayer=window.__originalPlayer);
  assert.equal(await quality.locator('.grp-master .poster-top .dur-chip').textContent(),'0:03');
  assert.equal(await series.locator('.grp-master .poster-top .dur-chip').count(),0);
- assert.equal(await quality.locator('.grp-master .poster-top .grp-badge').textContent(),'3 QUALITY');
- assert.equal(await series.locator('.grp-master .poster-top .grp-badge').textContent(),'2 EPISODES');
+ assert.equal(await quality.locator('.grp-master .poster-top .grp-badge').textContent(),'3 FILES');
+ assert.equal(await series.locator('.grp-master .poster-top .grp-badge').first().textContent(),'2 EPISODES');
  assert.equal(await page.locator('.grp-card .grp-kind').count(),0);
  assert.deepEqual(await quality.locator('.grp-master .poster-top > span').allTextContents(),
-                  ['GROUP #11', '3 QUALITY', '0:03', 'ALL']);
+                  ['GROUP #11', '3 FILES', '0:03', 'ALL']);
  assert.deepEqual(await series.locator('.grp-master .poster-top > span').allTextContents(),
-                  ['GROUP #12', '2 EPISODES', 'ALL']);
+                  ['GROUP #12', '2 EPISODES', '2 FILES', 'ALL']);
+ const multiVersionCounts=await page.evaluate(()=>{
+   const sample={...GROUP_DATA.m12,key:'count-test',count:3,episode_count:2};
+   const el=document.createElement('div');el.innerHTML=groupHtml(sample);
+   return [...el.querySelectorAll('.grp-master .poster-top .grp-badge')].map(b=>b.textContent);
+ });
+ assert.deepEqual(multiVersionCounts,['2 EPISODES','3 FILES']);
+ const previewResult=await page.evaluate(()=>{
+   const before=JSON.stringify(FILE_DATA.a1);
+   const sample=sgBuildGroup({group:{id:'11',num:'11',type:'quality',name:'Aurora Rising',truncated:true},
+     items:[{file_id:'a1',name:'Preview only',label:'720p'},{file_id:'a2',name:'Second file',label:'1080p'}]});
+   openGroups[sample.key]=1;
+   const el=document.createElement('div');el.className='sg-inline';el.innerHTML=groupHtml(sample);document.body.appendChild(el);
+   const result={before,after:JSON.stringify(FILE_DATA.a1),note:el.querySelector('.sg-preview-note').textContent,
+     controls:el.querySelectorAll('.poster-admin,.grp-oadmin,.grp-textadmin,.file-poster-trigger').length};
+   editGroup(sample.key);mergeGroup(sample.key);
+   result.dialogs=document.querySelectorAll('#grpModal,#mergeModal').length;
+   el.remove();return result;
+ });
+ assert.equal(previewResult.before,previewResult.after);
+ assert.equal(previewResult.controls,0);assert.equal(previewResult.dialogs,0);
+ assert.ok(previewResult.note.includes('Only part of this group is shown'));
+ await page.evaluate(()=>{
+   const host=document.createElement('div');host.id='preview-test';host.className='res-grid mode-tg';
+   host.innerHTML=cardHtml({...FILE_DATA.a1},false);document.body.appendChild(host);
+   window.__previewSource=JSON.stringify(FILE_DATA.a1);
+   window.__oldSgWatch=window.sgWatch;window.sgWatch=fid=>window.__previewWatched=fid;
+ });
+ const previewSource=page.locator('#preview-test .file-card');
+ await previewSource.locator('.file-poster-trigger').click();
+ await previewSource.locator('.show-group-btn').click();
+ const inline=page.locator('#preview-test .sg-inline');await inline.waitFor();
+ assert.equal(await inline.locator('.grp-card .file-card').count(),3);
+ assert.equal(await inline.locator('.grp-card .poster-admin, .grp-card .grp-oadmin').count(),0);
+ assert.equal(await page.evaluate(()=>JSON.stringify(FILE_DATA.a1)),await page.evaluate(()=>window.__previewSource));
+ await page.evaluate(()=>toggleSelMode(true));
+ await inline.locator('.file-card .fc-name').first().click();
+ assert.equal(await page.evaluate(()=>window.__previewWatched),undefined);
+ assert.equal(await page.evaluate(()=>Object.keys(SEL).length),0);
+ await page.evaluate(()=>toggleSelMode(false));
+ await inline.locator('.file-card .fc-name').first().click();
+ assert.ok(await page.evaluate(()=>window.__previewWatched));
+ await inline.locator('.grp-open-title').click();await inline.waitFor({state:'detached'});
+ assert.equal(await previewSource.isVisible(),true);
+ await page.evaluate(()=>{window.sgWatch=window.__oldSgWatch;document.querySelector('#preview-test').remove();});
+ await page.setViewportSize({width:320,height:720});
+ const mobileBadges=await series.locator('.grp-master .poster-top').evaluate(el=>{
+   const box=el.getBoundingClientRect();return [...el.children].map(child=>{
+     const r=child.getBoundingClientRect();return {left:r.left-box.left,right:r.right-box.right};
+   });
+ });
+ assert.ok(mobileBadges.every(r=>r.left>=-1&&r.right<=1),JSON.stringify(mobileBadges));
+ await page.setViewportSize({width:1440,height:950});
  assert.ok((await quality.locator('.grp-master .poster-top .group-id-chip').textContent()).includes('#11'));
  const groupPoster=quality.locator('.group-poster-trigger');await groupPoster.focus();await page.keyboard.press('Enter');
  assert.equal(await groupPoster.getAttribute('aria-expanded'),'true');
@@ -76,7 +149,7 @@ const assert = require('node:assert/strict');
  assert.equal(await nested.locator('.poster-admin').isVisible(),true);
  assert.equal(await nested.locator('.file-poster-trigger').getAttribute('aria-expanded'),'true');
  assert.equal(await series.evaluate(e=>e.classList.contains('open')),true);
- await series.locator('.grp-openhead').click();
+ await series.locator('.grp-open-title').click();
 
  await page.evaluate(()=>{
    isAdminView=false;window.__originalPlayer=window.openInlinePlayer;window.__played=0;window.openInlinePlayer=()=>window.__played++;
@@ -258,23 +331,26 @@ const assert = require('node:assert/strict');
  await page.locator('#gmSearch').clear();assert.equal(await page.locator('#gmSave').isEnabled(),true);
  await page.locator('#grpModal .gm-type-option').filter({hasText:'Series / episodes'}).click();
  await page.locator('#gmMembers .gm-episode-input').first().fill('First episode');
- await page.locator('#gmSave').scrollIntoViewIfNeeded();await page.locator('#gmSave').click();
+ await page.locator('#gmSave').scrollIntoViewIfNeeded();
+ const savedResponse=page.waitForResponse(r=>r.url().endsWith('/api/group/save')&&r.request().method()==='POST');
+ await page.locator('#gmSave').click();
+ const saved=await (await savedResponse).json();assert.ok(saved.group_id);
  await page.locator('#grpModal').waitFor({state:'detached'});
- let created=(await json('/api/group/preview?id=13')).data.group;
+ let created=(await json('/api/group/preview?id='+saved.group_id)).data.group;
  assert.equal(created.name,'Fresh Series');assert.equal(created.group_type,'series');assert.equal(created.count,2);
- assert.equal(created.members[0].label,'First episode');
+ assert.equal(created.files[0].label,'First episode');
  console.log('Group editor: new series creation and episode labels remain functional');
 
  assert.equal((await page.request.post(base+'/fixture/seed_auto')).status(),200);
  await page.reload();
  const autoMovie=page.locator('.grp-card').filter({hasText:'Auto Movie'}).first();await autoMovie.waitFor();
  const autoSeries=page.locator('.grp-card').filter({hasText:'Auto Mystery'}).first();await autoSeries.waitFor();
- assert.ok((await autoMovie.locator('.grp-textinfo').textContent()).includes('3 QUALITY'));
+ assert.ok((await autoMovie.locator('.grp-textinfo').textContent()).includes('3 FILES'));
  assert.equal(await autoMovie.locator('.grp-textinfo .dur-chip').textContent(),'1:05');
  assert.ok((await autoSeries.locator('.grp-textinfo').textContent()).includes('3 EPISODES'));
  assert.equal(await autoSeries.locator('.grp-textinfo .dur-chip').count(),0);
  const duo=page.locator('.grp-card').filter({hasText:'Duo Film'}).first();await duo.waitFor();
- assert.equal(await duo.locator('.grp-textinfo .grp-badge').textContent(),'2 QUALITY');
+ assert.equal(await duo.locator('.grp-textinfo .grp-badge').textContent(),'2 FILES');
  assert.equal(await page.locator('.grp-card').filter({hasText:'Unknown Runtime'}).count(),0);
  assert.equal(await page.locator('.file-card[data-fid^="no"]').count(),3);
  await page.locator('#cddGfBtn').click();await Promise.all([page.waitForResponse(r=>r.url().includes('/api/search?')&&r.url().includes('gf=group')),page.locator('#cddGfMenu [data-val=group]').click()]);
@@ -330,7 +406,8 @@ const assert = require('node:assert/strict');
    const name=card.locator('.fc-name');await name.click();await name.focus();await page.keyboard.press('Enter');
    assert.equal(await page.evaluate(()=>window.__actorPlayed),2);
    await page.evaluate(mode=>showActorCard(mode,false),mode);
-   assert.equal(await page.locator('#fixture-actor .file-poster-trigger, #fixture-actor .text-admin-row').count(),0);
+   assert.equal(await page.locator('#fixture-actor .poster-admin, #fixture-actor .text-admin-row').count(),0);
+   if(mode==='tg')assert.equal(await page.locator('#fixture-actor .file-poster-trigger').getAttribute('aria-label'),'Show group options');
  }
  console.log('Actor cards: thumbnail edit and name playback work in poster and text modes');
  console.log('Page errors:',JSON.stringify(errors));assert.deepEqual(errors,[]);await browser.close();

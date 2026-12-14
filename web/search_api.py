@@ -34,8 +34,8 @@ from web.media_cards import MEDIA_CARD_JS
 from web.brand import BRAND_MARKUP, BRAND_CSS
 from web.player_assets import PLAYER_UI
 from web.grouping import (AUTO_QUALITY_MAX, AUTO_SERIES_MAX, GROUP_TYPES,
-                          auto_group_plan, duration_seconds, episode_identity, group_type,
-                          order_series, quality_title_key, series_key, series_title)
+                          ambiguous_episode, auto_group_plan, duration_seconds, episode_identity, filename_release_label, group_type,
+                          order_series, quality_title_key, series_key, series_title, strip_release_segments)
 
 logger = logging.getLogger(__name__)
 
@@ -383,6 +383,10 @@ def _build_results_list(all_m, mode):
         fid = d.get("file_ref") or d.get("_id")
         db_id = d.get("_id")
         source_collection_name = d.get("source_col", "primary")
+        detected_res = doc_resolution_text(d)
+        release_label = filename_release_label(d.get("file_name"))
+        display_res = detected_res + (" · " + release_label if detected_res and release_label else "")
+        display_res = display_res or release_label
 
         if mode == "none":
             tg_thumb = ""
@@ -398,7 +402,8 @@ def _build_results_list(all_m, mode):
             "size": get_size(d.get("file_size", 0)),
             "duration": get_duration_str(duration_seconds(d)),
             "duration_seconds": duration_seconds(d),
-            "res": str(d.get("quality_override") or doc_resolution_text(d)),
+            "res": str(d.get("quality_override") or display_res),
+            "detected_res": detected_res,
             "quality_override": str(d.get("quality_override") or ""),
             "type": d.get("file_type", "document").upper(),
             "source": source_collection_name.capitalize(),
@@ -439,7 +444,7 @@ def _group_key(name):
 
 
 def _group_title(name):
-    s = _EXT_TAIL_RE.sub("", str(name or ""))
+    s = _EXT_TAIL_RE.sub("", strip_release_segments(name)[0])
     s = _strip_dimensions(_RES_TOKEN_RE.sub(" ", s))
     s = re.sub(r"([|\-–_.])(\s*\1)+", r"\1", s)
     s = re.sub(r"\s+", " ", s)
@@ -448,13 +453,17 @@ def _group_title(name):
 
 
 def _quality_label(res_text, name=""):
-    m = re.search(r"(\d{3,5})\D+(\d{3,5})", str(res_text or ""))
+    # Prefer supplied metadata (or an explicit override) to a filename hint.
+    value = str(res_text or "")
+    m = re.search(r"(?<!\d)(\d{3,5})\s*[x×]\s*(\d{3,5})(?!\d)", value, re.I)
     eh = 0
     if m:
         w, h = int(m.group(1)), int(m.group(2))
-        eh = max(h, int(w * 9 / 16))
+        # Use the shorter display axis, allowing for cropped widescreen frames.
+        long_edge, short_edge = max(w, h), min(w, h)
+        eh = max(short_edge, int(long_edge * 9 / 16))
     else:
-        t = _RES_TOKEN_RE.search(str(name or "")) or _RES_TOKEN_RE.search(str(res_text or ""))
+        t = _RES_TOKEN_RE.search(value) or _RES_TOKEN_RE.search(str(name or ""))
         if t:
             tok = t.group(0).lower().replace(" ", "")
             eh = {"4k": 2160, "8k": 4320, "uhd": 2160}.get(tok) or int(re.sub(r"\D", "", tok) or 0)
@@ -465,6 +474,18 @@ def _quality_label(res_text, name=""):
         if eh >= lim:
             return lab, eh
     return f"{eh}p", eh
+
+
+def _quality_description(override, detected, name):
+    override = str(override or "").strip()
+    if override:
+        _, height = _quality_label(override)
+        if not height:
+            _, height = _quality_label(detected, name)
+        return override, height
+    label, height = _quality_label(detected, name)
+    release = filename_release_label(name)
+    return (label + " · " + release if label and release else label or release), height
 
 
 def _row_id(row):
@@ -498,10 +519,12 @@ def _stored_auto_keys(group):
 
 
 def _join_compatible(group, incoming, members):
-    ids = list(dict.fromkeys(group.get("members") or []))
+    ids = list(dict.fromkeys(group.get("file_ids") or []))
     if not ids or any(fid not in members for fid in ids):
         return False
     name = _row_name(incoming)
+    if ambiguous_episode(name) or any(ambiguous_episode(_row_name(members[fid])) for fid in ids):
+        return False
     episode = episode_identity(name)
     if group_type(group) == "series":
         key = series_key(name) if episode else ""
@@ -536,7 +559,7 @@ async def _manual_map(items, joins=None, blocked=None, strict=False):
             r"(?=.*\s" + re.escape(word) + r"(?=\s|$))" for word in words[1:]))
     prefixes = {pattern for key in keys if (pattern := legacy_prefix(key))}
     try:
-        cond = [{"members": {"$in": list(ids)}}]
+        cond = [{"file_ids": {"$in": list(ids)}}]
         if keys:
             cond.append({"auto_keys": {"$in": list(keys | prefixes)}})
         found = [g async for g in groups.find({"$or": cond})]
@@ -544,7 +567,7 @@ async def _manual_map(items, joins=None, blocked=None, strict=False):
         for group in found:
             for key in _stored_auto_keys(group):
                 by_key[key].append(group)
-            for fid in group.get("members") or []:
+            for fid in group.get("file_ids") or []:
                 if fid in ids:
                     out[fid] = group
         candidates = [row for row in rows if _row_id(row) not in out]
@@ -554,7 +577,7 @@ async def _manual_map(items, joins=None, blocked=None, strict=False):
         relevant = {str(group["_id"]): group for key in candidate_keys for group in by_key.get(key, [])}
         if not relevant:
             return out
-        member_ids = {fid for group in relevant.values() for fid in (group.get("members") or [])}
+        member_ids = {fid for group in relevant.values() for fid in (group.get("file_ids") or [])}
         live, exclusions = await _live_group_files(member_ids | {_row_id(row) for row in candidates})
         if blocked is not None:
             blocked.update(exclusions)
@@ -638,8 +661,9 @@ def group_results(results, manual=None, blocked=None):
         variants = []
         for it in items:
             override = str(it.get("quality_override") or "")
-            lab, height = _quality_label(it.get("res"), "" if override else it.get("name"))
-            variants.append((height, dict(it, ql=override or lab, gid=gid, group_num=num, group_type=gtype)))
+            detected = it.get("detected_res") or (it.get("res") if not override else "")
+            lab, height = _quality_description(override, detected, it.get("name"))
+            variants.append((height, dict(it, ql=lab, gid=gid, group_num=num, group_type=gtype)))
         if gtype == "series":
             vlist = order_series([d for _, d in variants], mg)
         else:
@@ -837,10 +861,10 @@ async def _persist_joins_locked(joins, strict=False):
             group = await groups.find_one({"_id": gid})
             if not group:
                 continue
-            member_meta, _ = await _live_group_files(group.get("members") or [])
+            member_meta, _ = await _live_group_files(group.get("file_ids") or [])
             claimed = set()
-            async for other in groups.find({"_id": {"$ne": gid}, "members": {"$in": list(candidates)}}, {"members": 1}):
-                claimed.update(other.get("members") or [])
+            async for other in groups.find({"_id": {"$ne": gid}, "file_ids": {"$in": list(candidates)}}, {"file_ids": 1}):
+                claimed.update(other.get("file_ids") or [])
             excluded = set(group.get("excluded") or [])
             blocked.update(fid for fid in candidates if fid in excluded)
             keys = _stored_auto_keys(group)
@@ -851,12 +875,12 @@ async def _persist_joins_locked(joins, strict=False):
             if not items:
                 continue
             ids = list(items)
-            flt = {"_id": gid, "members": group.get("members", []), "excluded": {"$nin": ids}}
+            flt = {"_id": gid, "file_ids": group.get("file_ids", []), "excluded": {"$nin": ids}}
             for field in ("group_type", "auto_keys"):
                 flt[field] = group[field] if field in group else {"$exists": False}
             added_keys = set().union(*(_file_auto_keys(_row_name(row)) for row in items.values()))
             result = await groups.update_one(flt, {"$addToSet": {
-                "members": {"$each": ids},
+                "file_ids": {"$each": ids},
                 "files": {"$each": [{"id": fid, "name": _row_name(row)} for fid, row in items.items()]},
                 "auto_keys": {"$each": sorted(added_keys)}}})
             if result.matched_count:
@@ -879,8 +903,8 @@ async def _confirm_joined_members(manual, joins, accepted):
     if not rejected:
         return
     try:
-        async for g in groups.find({"members": {"$in": list(rejected)}}):
-            for i in g.get("members") or []:
+        async for g in groups.find({"file_ids": {"$in": list(rejected)}}):
+            for i in g.get("file_ids") or []:
                 if i in rejected:
                     manual[i] = g
     except Exception as e:
@@ -925,8 +949,8 @@ async def _auto_persist(cards, scan=False):
                 await _confirm_joined_members(resolved, joins, accepted)
 
             for start in range(0, len(ids), 1000):
-                async for group in groups.find({"members": {"$in": ids[start:start + 1000]}}):
-                    for fid in group.get("members") or []:
+                async for group in groups.find({"file_ids": {"$in": ids[start:start + 1000]}}):
+                    for fid in group.get("file_ids") or []:
                         if fid in fresh:
                             resolved[fid] = group
 
@@ -940,8 +964,8 @@ async def _auto_persist(cards, scan=False):
                 gid, now = str(num), int(time.time())
                 keys = set().union(*(_file_auto_keys(_row_name(row)) for _, row in entries))
                 group = {
-                    "_id": gid, "num": num, "name": (title or name)[:200],
-                    "members": member_ids, "files": [{"id": fid, "name": _row_name(row)} for fid, row in entries],
+                    "_id": gid, "num": num, "name": (title or name)[:200], "instance_id": uuid.uuid4().hex,
+                    "file_ids": member_ids, "files": [{"id": fid, "name": _row_name(row)} for fid, row in entries],
                     "auto_keys": sorted(keys), "excluded": [], "auto_created": True,
                     "group_type": plan["kind"], "thumb_fid": "", "thumb_col": "", "thumb_url": "",
                     "scanned_at": now, "created_at": now, "updated_at": now,
@@ -994,7 +1018,7 @@ async def _expand_groups(results_list, manual, mode, joins=None, siblings=True, 
         if group["_id"] in seen_groups:
             continue
         seen_groups.add(group["_id"])
-        for fid in group.get("members") or []:
+        for fid in group.get("file_ids") or []:
             if fid not in have:
                 need.append((fid, group))
     if need:
@@ -1078,11 +1102,11 @@ async def _annotate_raw_groups(results_list):
         return results_list
     try:
         owners, wanted = {}, set(ids)
-        async for g in groups.find({"members": {"$in": ids}},
-                                   {"members": 1, "num": 1, "group_type": 1}):
-            if len(set(g.get("members") or [])) < 2:
+        async for g in groups.find({"file_ids": {"$in": ids}},
+                                   {"file_ids": 1, "num": 1, "group_type": 1}):
+            if len(set(g.get("file_ids") or [])) < 2:
                 continue
-            for fid in g.get("members") or []:
+            for fid in g.get("file_ids") or []:
                 if fid in wanted:
                     owners[fid] = g
         out = []
@@ -1189,14 +1213,14 @@ async def _group_hits(q):
 
 
 async def _group_cards(page_groups, mode):
-    ids = list(dict.fromkeys(m for g in page_groups for m in g.get("members", []) if m))
+    ids = list(dict.fromkeys(m for g in page_groups for m in g.get("file_ids", []) if m))
     docs = await get_files_by_ids(ids) if ids else []
     rows = _build_results_list(docs, mode)
     rows, _ = await _refresh_group_rows(rows, set(), set(ids))
     by = {row["file_id"]: row for row in rows}
     cards = []
     for group in page_groups:
-        members = list(dict.fromkeys(group.get("members") or []))
+        members = list(dict.fromkeys(group.get("file_ids") or []))
         ordered = [by[m] for m in members if m in by]
         manual = {row["file_id"]: group for row in ordered}
         cards.extend(group_results(ordered, manual))
@@ -1564,14 +1588,14 @@ async def _saved_member_ids(ids, q='', plan=None):
     query, _, _ = plan if plan is not None else await _group_records_query(q)
     if query is None:
         return set()
-    membership = {'members': {'$in': ids}}
+    membership = {'file_ids': {'$in': ids}}
     match = {'$and': [query, membership]} if query else membership
-    candidates = [g async for g in groups.find(match, {'members': 1})
-                  if len(set(g.get('members') or [])) >= 2]
-    all_members = list(dict.fromkeys(m for g in candidates for m in (g.get('members') or [])))
+    candidates = [g async for g in groups.find(match, {'file_ids': 1})
+                  if len(set(g.get('file_ids') or [])) >= 2]
+    all_members = list(dict.fromkeys(m for g in candidates for m in (g.get('file_ids') or [])))
     live = {d['_id'] for d in await get_files_by_ids(all_members)} if all_members else set()
-    return {m for g in candidates if len(set(g.get('members') or []) & live) >= 2
-            for m in (g.get('members') or [])}
+    return {m for g in candidates if len(set(g.get('file_ids') or []) & live) >= 2
+            for m in (g.get('file_ids') or [])}
 
 
 async def _collection_results_page(q, col, offset, limit, mode, groups_only):
@@ -1813,15 +1837,20 @@ SWITCH_EPISODE_LIMIT = 100
 
 def _switch_item(fid, doc, label):
     size = get_size(doc.get("file_size")) if doc.get("file_size") else ""
+    detected = doc_resolution_text(doc)
+    override = str(doc.get("quality_override") or "")
+    quality_key, height = _quality_label(override) if override else ("", 0)
+    if not height:
+        quality_key, _ = _quality_label(detected, str(doc.get("file_name") or ""))
     return {"file_id": fid, "name": str(doc.get("file_name") or "Untitled"),
-            "label": str(label or ""), "duration": get_duration_str(duration_seconds(doc)), "size": size,
-            "res": doc_resolution_text(doc)}
+            "label": str(label or ""), "quality_key": quality_key,
+            "duration": get_duration_str(duration_seconds(doc)), "size": size, "res": detected}
 
 
 def _switch_quality(doc):
-    label, height = _quality_label(doc_resolution_text(doc),
-                                   "" if doc.get("quality_override") else str(doc.get("file_name") or ""))
-    return height if height > 0 else 10 ** 9, str(doc.get("quality_override") or label)
+    label, height = _quality_description(doc.get("quality_override"), doc_resolution_text(doc),
+                                         str(doc.get("file_name") or ""))
+    return height if height > 0 else 10 ** 9, label
 
 
 def _series_episodes(rows, member_docs, current_id):
@@ -1865,7 +1894,7 @@ def _series_episodes(rows, member_docs, current_id):
 
 async def _switches_for(fid):
     candidates = []
-    async for candidate in groups.find({"members": fid}):
+    async for candidate in groups.find({"file_ids": fid}):
         candidates.append(candidate)
         if len(candidates) == 2:
             break
@@ -1873,7 +1902,7 @@ async def _switches_for(fid):
         return None
     group = next((g for g in candidates if group_type(g) == "series"), candidates[0])
 
-    members = list(dict.fromkeys(str(member) for member in (group.get("members") or []) if member))
+    members = list(dict.fromkeys(str(member) for member in (group.get("file_ids") or []) if member))
     member_docs = {d["_id"]: d for d in await get_files_by_ids(members)}
     live = [member for member in members if member in member_docs]
     if fid not in member_docs or len(live) < 2:
@@ -2128,7 +2157,7 @@ async def api_file_editor(req):
         doc = await FILE_COLLECTIONS[col].find_one({"_id": fid})
         if not doc:
             return web.json_response({"error": "File not found. Refresh and try again."}, status=404, dumps=fast_json)
-        owner = await groups.find_one({"members": fid}, {"_id": 1, "num": 1})
+        owner = await groups.find_one({"file_ids": fid}, {"_id": 1, "num": 1})
         detected = doc_resolution_text(doc) or _quality_label("", doc.get("file_name", ""))[0]
         return web.json_response({"group_id": str(owner["_id"]) if owner else "",
                                   "quality_override": str(doc.get("quality_override") or ""),
@@ -2245,25 +2274,25 @@ async def _group_cleanup(pull_ids=None, strict=False, dissolve_ids=()):
     try:
         affected = set(dissolve_ids)
         if pull_ids:
-            async for group in groups.find({"members": {"$in": pull_ids}}, {"_id": 1}):
+            async for group in groups.find({"file_ids": {"$in": pull_ids}}, {"_id": 1}):
                 affected.add(str(group["_id"]))
-            await groups.update_many({"members": {"$in": pull_ids}}, {"$pull": {
-                "members": {"$in": pull_ids}, "files": {"id": {"$in": pull_ids}},
+            await groups.update_many({"file_ids": {"$in": pull_ids}}, {"$pull": {
+                "file_ids": {"$in": pull_ids}, "files": {"id": {"$in": pull_ids}},
                 "episode_order": {"$in": pull_ids}, "episode_labels": {"id": {"$in": pull_ids}}}})
             await groups.update_many({"thumb_fid": {"$in": pull_ids}},
                                      {"$set": {"thumb_fid": "", "thumb_col": ""}})
         for gid in affected:
-            group = await groups.find_one({"_id": gid}, {"members": 1})
+            group = await groups.find_one({"_id": gid}, {"file_ids": 1})
             if not group:
                 continue
-            members = group.get("members") or []
+            members = group.get("file_ids") or []
             if len(set(members)) >= 2:
                 continue
-            deleted = await groups.delete_one({"_id": gid, "members": members})
+            deleted = await groups.delete_one({"_id": gid, "file_ids": members})
             if deleted.deleted_count:
                 await _mark_files(members, "", expected_gid=gid, strict=True)
                 thumb_cache.pop(f"g:{gid}", None)
-        await groups.delete_many({"members": {"$size": 0}})
+        await groups.delete_many({"file_ids": {"$size": 0}})
     except Exception as e:
         logger.warning(f"group cleanup failed: {e}")
         if strict:
@@ -2313,7 +2342,7 @@ def _episode_updates(data, members):
     if "episode_order" in data:
         order = data["episode_order"]
         if not isinstance(order, list) or any(not isinstance(i, str) or i not in allowed for i in order):
-            raise ValueError("Episode order must contain group members only.")
+            raise ValueError("Episode order must contain only files in the group.")
         if len(order) != len(set(order)):
             raise ValueError("Episode order contains duplicates.")
         ordered_ids = set(order)
@@ -2326,7 +2355,7 @@ def _episode_updates(data, members):
         for item in labels:
             if (not isinstance(item, dict) or not isinstance(item.get("id"), str)
                     or item["id"] not in allowed or item["id"] in seen):
-                raise ValueError("Episode labels must refer to unique group members.")
+                raise ValueError("Episode labels must refer to distinct files in the group.")
             label = item.get("label", "")
             if not isinstance(label, str) or len(label.strip()) > 80:
                 raise ValueError("Episode labels must be at most 80 characters.")
@@ -2384,7 +2413,7 @@ async def _scan_all_groups():
     try:
         existing = [group async for group in groups.find({})]
         st["existing_groups"] = len(existing)
-        owner = {fid: str(group["_id"]) for group in existing for fid in (group.get("members") or [])}
+        owner = {fid: str(group["_id"]) for group in existing for fid in (group.get("file_ids") or [])}
         master_scan = "master" in FILE_COLLECTIONS
         scan_cols = {"master": FILE_COLLECTIONS["master"]} if master_scan else FILE_COLLECTIONS
         for col in scan_cols.values():
@@ -2434,7 +2463,7 @@ async def _scan_all_groups():
         for group in existing:
             keys = _stored_auto_keys(group)
             if group.get("auto_keys"):
-                for fid in group.get("members") or []:
+                for fid in group.get("file_ids") or []:
                     if fid in canonical:
                         keys.update(_file_auto_keys(_row_name(canonical[fid])))
                 new_keys = keys.difference(group.get("auto_keys") or [])
@@ -2445,7 +2474,7 @@ async def _scan_all_groups():
         if upgrades:
             async with _AUTO_GROUP_LOCK:
                 for group, keys in upgrades:
-                    await groups.update_one({"_id": group["_id"], "members": group.get("members", [])},
+                    await groups.update_one({"_id": group["_id"], "file_ids": group.get("file_ids", [])},
                                             {"$addToSet": {"auto_keys": {"$each": keys}}})
                     await asyncio.sleep(0)
 
@@ -2529,8 +2558,8 @@ async def _scan_all_groups():
             live_members = {}
             gids = list({gid for _, gid in fix_set})
             for start in range(0, len(gids), 1000):
-                async for group in groups.find({"_id": {"$in": gids[start:start + 1000]}}, {"members": 1}):
-                    live_members[str(group["_id"])] = set(group.get("members") or [])
+                async for group in groups.find({"_id": {"$in": gids[start:start + 1000]}}, {"file_ids": 1}):
+                    live_members[str(group["_id"])] = set(group.get("file_ids") or [])
             per_col = defaultdict(list)
             for (cname, gid), ids in fix_set.items():
                 current = live_members.get(gid, set())
@@ -2548,8 +2577,8 @@ async def _scan_all_groups():
             still_owned = set()
             stale_list = list(stale_ids)
             for start in range(0, len(stale_list), 1000):
-                async for group in groups.find({"members": {"$in": stale_list[start:start + 1000]}}, {"members": 1}):
-                    still_owned.update(fid for fid in (group.get("members") or []) if fid in stale_ids)
+                async for group in groups.find({"file_ids": {"$in": stale_list[start:start + 1000]}}, {"file_ids": 1}):
+                    still_owned.update(fid for fid in (group.get("file_ids") or []) if fid in stale_ids)
             for (cname, observed), ids in fix_unset.items():
                 ids = [fid for fid in ids if fid not in still_owned]
                 ops = [UpdateMany({"_id": {"$in": ids[start:start + 1000]}, "group_id": observed},
@@ -2613,7 +2642,7 @@ async def api_group_list(req):
 
     def summary(g):
         return {"id": str(g["_id"]), "num": g.get("num", ""), "name": g.get("name", ""),
-                "group_type": group_type(g), "count": len(g.get("members", []))}
+                "group_type": group_type(g), "count": len(g.get("file_ids", []))}
 
     out = [summary(exact)] if exact else []
     async for g in groups.find(flt).sort("updated_at", -1).limit(25 - len(out)):
@@ -2629,7 +2658,8 @@ def _group_preview_signature(group):
     visible = {
         "id": str(group["_id"]), "num": str(group.get("num") or group["_id"]),
         "name": str(group.get("name") or ""), "type": group_type(group),
-        "members": [str(fid) for fid in (group.get("members") or [])],
+        "instance_id": str(group.get("instance_id") or ""),
+        "file_ids": [str(fid) for fid in (group.get("file_ids") or [])],
         "files": pairs("files", "name"),
         "episode_order": [str(fid) for fid in (group.get("episode_order") or [])],
         "episode_labels": pairs("episode_labels", "label"),
@@ -2662,7 +2692,7 @@ def _check_group_preview(data, group):
 def _preview_write_filter(group, require_preview):
     flt = {"_id": group["_id"]}
     if require_preview:
-        for key in ("num", "name", "group_type", "members", "files", "episode_order", "episode_labels",
+        for key in ("num", "name", "group_type", "instance_id", "file_ids", "files", "episode_order", "episode_labels",
                     "thumb_url", "thumb_fid", "thumb_col", "thumb_revision", "created_at"):
             flt[key] = {"$eq": group[key]} if key in group else {"$exists": False}
     return flt
@@ -2686,7 +2716,7 @@ async def api_group_preview(req):
         if not g:
             return respond({"error": f"Group #{gid} was not found."}, status=404)
 
-        members = list(g.get("members") or [])
+        members = list(g.get("file_ids") or [])
         member_set = set(members)
         ordered = ([fid for fid in (g.get("episode_order") or []) if fid in member_set]
                    if group_type(g) == "series" else [])
@@ -2709,7 +2739,7 @@ async def api_group_preview(req):
         for fid in sample:
             doc, source = docs.get(fid, ({}, ""))
             name = str(doc.get("file_name") or "")
-            label = labels.get(fid, "") if group_type(g) == "series" else (str(doc.get("quality_override") or "") or _quality_label(doc_resolution_text(doc), name)[0])
+            label = labels.get(fid, "") if group_type(g) == "series" else _quality_description(doc.get("quality_override"), doc_resolution_text(doc), name)[0]
             preview_members.append({"name": name or "File unavailable", "label": label,
                                     "source": source, "available": bool(doc)})
 
@@ -2731,7 +2761,7 @@ async def api_group_preview(req):
                     cover_label = "Sample file"
                     break
         result = {"id": gid, "num": g.get("num") or gid, "name": str(g.get("name") or ""),
-                  "group_type": group_type(g), "count": len(members), "members": preview_members,
+                  "group_type": group_type(g), "count": len(members), "files": preview_members,
                   "more": max(0, len(members) - len(sample)), "cover": cover, "cover_label": cover_label,
                   "signature": _group_preview_signature(g)}
         return respond({"group": result})
@@ -2800,8 +2830,8 @@ async def api_group_save(req):
 
         if target:
             num, name = target.get("num") or gid, target.get("name", "")
-            fresh = [(i, n) for i, n in items if i not in (target.get("members") or [])]
-            add = {"members": {"$each": file_ids}}
+            fresh = [(i, n) for i, n in items if i not in (target.get("file_ids") or [])]
+            add = {"file_ids": {"$each": file_ids}}
             if fresh:
                 add["files"] = {"$each": [{"id": i, "name": n} for i, n in fresh]}
             if auto_keys:
@@ -2817,17 +2847,17 @@ async def api_group_save(req):
             gid = str(num)
             saved_type = requested_type
             await groups.insert_one({
-                "_id": gid, "num": num, "name": name, "members": file_ids,
+                "_id": gid, "num": num, "name": name, "instance_id": uuid.uuid4().hex, "file_ids": file_ids,
                 "actors": clean_actors or [], "caption": clean_caption or "",
                 "files": [{"id": i, "name": n} for i, n in items],
                 "auto_keys": auto_keys, "excluded": [], "group_type": saved_type, **episode_data,
                 "thumb_fid": "", "thumb_col": "", "thumb_url": "", "scanned_at": 0,
                 "created_at": now, "updated_at": now})
 
-        other = {"_id": {"$ne": gid}, "members": {"$in": file_ids}}
+        other = {"_id": {"$ne": gid}, "file_ids": {"$in": file_ids}}
         affected = [str(group["_id"]) async for group in groups.find(other, {"_id": 1})]
         await groups.update_many(other, {
-            "$pull": {"members": {"$in": file_ids}, "files": {"id": {"$in": file_ids}},
+            "$pull": {"file_ids": {"$in": file_ids}, "files": {"id": {"$in": file_ids}},
                       "episode_order": {"$in": file_ids}, "episode_labels": {"id": {"$in": file_ids}}},
             "$addToSet": {"excluded": {"$each": file_ids}}, "$set": {"updated_at": now}})
         await groups.update_many({"_id": {"$ne": gid}, "thumb_fid": {"$in": file_ids}},
@@ -2863,7 +2893,7 @@ async def api_group_update(req):
             if kind != group_type(g):
                 upd["scanned_at"] = 0
         try:
-            upd.update(_episode_updates(data, g.get("members") or []))
+            upd.update(_episode_updates(data, g.get("file_ids") or []))
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400, dumps=fast_json)
         if "name" in data:
@@ -2884,8 +2914,8 @@ async def api_group_update(req):
             tf = str(data.get("thumb_file_id") or "").strip()
             tc = str(data.get("thumb_col") or "").strip().lower()
             if tf:
-                if tc not in FILE_COLLECTIONS or tf not in (g.get("members") or []):
-                    return web.json_response({"error": "Thumbnail must be a group member in a file collection."}, status=400, dumps=fast_json)
+                if tc not in FILE_COLLECTIONS or tf not in (g.get("file_ids") or []):
+                    return web.json_response({"error": "Thumbnail must be a file in this group and in a file collection."}, status=400, dumps=fast_json)
                 upd["thumb_fid"], upd["thumb_col"] = tf, tc
             else:
                 upd["thumb_fid"], upd["thumb_col"] = "", ""
@@ -2932,16 +2962,16 @@ async def api_group_remove_file(req):
         g = await groups.find_one({"_id": gid})
         if not g:
             return web.json_response({"error": "Group nahi mila!"}, status=404, dumps=fast_json)
-        if fid not in (g.get("members") or []):
+        if fid not in (g.get("file_ids") or []):
             return web.json_response({"error": "File is not in this group."}, status=400, dumps=fast_json)
-        upd = {"$pull": {"members": fid, "files": {"id": fid},
+        upd = {"$pull": {"file_ids": fid, "files": {"id": fid},
                          "episode_order": fid, "episode_labels": {"id": fid}},
                "$addToSet": {"excluded": fid},
                "$set": {"updated_at": int(time.time())}}
         if g.get("thumb_fid") == fid:
             upd["$set"].update({"thumb_fid": "", "thumb_col": ""})
         await _mark_files([fid], "", expected_gid=gid, suppress_auto=True, strict=True)
-        await groups.update_one({"_id": gid, "members": fid}, upd)
+        await groups.update_one({"_id": gid, "file_ids": fid}, upd)
         await _group_cleanup(dissolve_ids=[gid], strict=True)
         return web.json_response({"success": True, "group_deleted": not bool(await groups.find_one({"_id": gid}, {"_id": 1}))}, dumps=fast_json)
     except Exception as e:
@@ -2957,10 +2987,10 @@ async def api_group_delete(req):
     try:
         gid = str(data.get("group_id") or "").strip()
         async with _AUTO_GROUP_LOCK:
-            old = await groups.find_one({"_id": gid}, {"members": 1})
+            old = await groups.find_one({"_id": gid}, {"file_ids": 1})
             if not old:
                 return web.json_response({"error": "Group nahi mila!"}, status=404, dumps=fast_json)
-            await _mark_files(old.get("members", []), "", expected_gid=gid, suppress_auto=True, strict=True)
+            await _mark_files(old.get("file_ids", []), "", expected_gid=gid, suppress_auto=True, strict=True)
             await groups.delete_one({"_id": gid})
         thumb_cache.pop(f"g:{gid}", None)
         await _group_cleanup()
@@ -2991,7 +3021,7 @@ async def api_group_merge(req):
         preview_error = _check_group_preview(data, tgt)
         if preview_error is not None:
             return preview_error
-        add = {"members": {"$each": src.get("members", [])}}
+        add = {"file_ids": {"$each": src.get("file_ids", [])}}
         if src.get("files"):
             add["files"] = {"$each": src["files"]}
         if src.get("auto_keys"):
@@ -3004,7 +3034,7 @@ async def api_group_merge(req):
                 def complete_order(group):
                     saved = group.get("episode_order") or []
                     seen = set(saved)
-                    return saved + [i for i in group.get("members") or [] if i not in seen]
+                    return saved + [i for i in group.get("file_ids") or [] if i not in seen]
                 updates["episode_order"] = list(dict.fromkeys(complete_order(tgt) + complete_order(src)))
             labels = {x.get("id"): x for x in (tgt.get("episode_labels") or []) if isinstance(x, dict)}
             for item in src.get("episode_labels") or []:
@@ -3016,9 +3046,9 @@ async def api_group_merge(req):
                                          {"$addToSet": add, "$set": updates})
         if not result.matched_count:
             return _target_changed_response()
-        await groups.update_one({"_id": tgt_id}, {"$pull": {"excluded": {"$in": src.get("members", [])}}})
+        await groups.update_one({"_id": tgt_id}, {"$pull": {"excluded": {"$in": src.get("file_ids", [])}}})
         await groups.delete_one({"_id": src_id})
-        await _mark_files(src.get("members", []), tgt_id)
+        await _mark_files(src.get("file_ids", []), tgt_id)
         thumb_cache.pop(f"g:{src_id}", None)
         await _group_cleanup()
         return web.json_response({"success": True, "num": tgt.get("num", ""), "group_name": tgt.get("name", ""),

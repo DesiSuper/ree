@@ -227,7 +227,7 @@ async def stats(req):
       <article class="stats-card detail-card" id="saved-group-stats"><div class="card-top"><div class="card-title"><span class="section-icon">{_icon('groups')}</span><h3>Saved Groups · Total</h3></div><span class="card-badge">GROUPS</span></div>
         <div class="detail-number" id="saved-group-total">{group_count_markup('total', 0)}</div><div class="detail-description">Saved group records, including legacy records</div>
         <div class="breakdown"><div class="breakdown-item"><div class="breakdown-label">Quality Groups</div><div class="breakdown-value" id="saved-quality-count">{group_count_markup('quality', 0)}</div></div><div class="breakdown-item"><div class="breakdown-label">Series Groups</div><div class="breakdown-value" id="saved-series-count">{group_count_markup('series', 0)}</div></div></div>
-        <div class="group-scan"><h4>Automatic grouping</h4><div class="detail-description">Scan the Master collection (deduped union of Primary, Cloud and Archive) for compatible files. Large libraries may take several minutes.</div>
+        <div class="group-scan"><h4>Automatic grouping</h4><div class="detail-description">Scan the Master collection (deduped union of Primary, Cloud and Archive) for compatible files. Quality groups require matching title, episode and duration; series groups require matching title and distinct episodes. Existing groups are not split. Large libraries may take several minutes.</div>
           <button class="cache-btn" id="group-rescan" type="button" disabled>Checking scan…</button><div class="cache-status" id="group-scan-status" role="status" aria-live="polite">Checking scan status…</div>
         </div>
       </article>

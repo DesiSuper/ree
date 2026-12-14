@@ -8,7 +8,20 @@ upgrade checks also exercise the real PyMongo async driver against a mock MongoD
 wire-protocol server. Grouping
 checks cover the two-distinct-file group threshold, runtime/episode matching,
 legacy/manual groups, exclusions, live joins, full scans and pagination across
-collections. Bot startup schedules the full scan in the background after database
+collections. Explicit episode forms include `S01E02`, `1x02`, `Season.01.Episode.02`
+and `Episode 2`. Multi-episode or conflicting episode markers are left out of
+automatic groups and remain separate in manually curated player groups. Full dates
+are not treated as episode ranges. Quality labels prefer a manual override, then
+video dimensions, then explicit filename quality; unknown overrides use video
+metadata only for sorting. These are conservative heuristics, not proof of the
+content. For explicitly separated filename segments (` | ` or ` l `), matching
+recognizes multiple segments such as `Iron Man l 720p l ullu`, optional final
+separators (even before the file extension), resolution before or after the
+title and short arbitrary release labels after the title; explicit years, numbered parts and episode markers are
+preserved. Labels are displayed as labels, not inferred resolutions. A suffix
+could also be a subtitle, so this rule can still merge different titles with
+the same runtime: review ambiguous results or group manually. Quality
+auto-grouping still requires the same nonzero duration and episode identity. Existing saved groups are not automatically split by a rescan. Bot startup schedules the full scan in the background after database
 indexes and the web server are ready; the admin Scan button shares its status and
 cannot start another scan while it runs. Shutdown, interrupted-write repair and
 subsequent restart scans are covered with mocked services. Removing, moving or deleting a member can dissolve its affected group
@@ -26,14 +39,15 @@ scans, completion, failures and status retry with the in-memory fixture. Saved-g
 changes, admin access and database failures. Counts represent stored records,
 including preserved legacy singletons, not the number of visible search cards.
 
+Group records use `file_ids` for the authoritative ordered file IDs and `files` for searchable ID/name snapshots. A unique `instance_id` distinguishes groups when numeric IDs are reused. This schema is for fresh databases; old `members` records are not migrated.
+
 The admin Recycle Bin is a separate MongoDB collection (`RecycleBin`), not a flag on
 searchable files. Targeted bot deletes, whole-collection bot deletes and web deletes
 move the full file document (including its group snapshot) out of Primary/Cloud/Archive
 before removing it, so bot PM/group search, web search and the mini app cannot return
 it. `/admin/recycle` is admin-only and supports searching, restoring one record and
 permanently purging it. Restore checks every active collection first so a surviving
-copy is not duplicated, and it repairs a dissolved two-member group when the surviving
-member is still live. The admin page has live/debounced search, collection and
+copy is not duplicated, and it repairs a dissolved two-file group only when a surviving file is still live, ungrouped and not explicitly excluded. It never rejoins a reused group number without a matching group instance. The admin page has live/debounced search, collection and
 Poster/Text filters, a thumbnail action popover for restore/permanent delete, and an
 admin-only inline preview that reads the original Telegram file reference server-side.
 The test suite covers moving, hidden search, restore, duplicate protection, group
@@ -50,13 +64,13 @@ groups are nested for display only: episodes come from explicit filename markers
 quality versions are grouped inside their episode; each quality chip shows its
 duration and file size. Files without an episode marker
 stay in their own bucket, so nothing is hidden or wrongly merged. This is derived on
-read from the existing flat `members` list, so saved groups, scans, deletes and
+read from the saved flat `file_ids` list, so saved groups, scans, deletes and
 merges keep one source of truth and need no migration. Quality groups keep one sorted
 row and are capped at 300 items; series are capped at 100 episodes with the playing
 episode always kept and marked truncated. Membership is never guessed from the title:
 standalone files, deleted members and groups left with fewer than two live files show
 no switcher. A stale loose `group_id` mark cannot expose another group's members; the
-saved members list decides. Changing quality reuses the signed inline stream and
+saved file IDs decide. Changing quality reuses the signed inline stream and
 keeps the playback position and play/pause state. Changing episode prefers the same
 quality label in the new episode, otherwise the best available one, and starts from
 the beginning. Tests cover episode/quality ordering, admin labels, unlabelled files,
@@ -227,7 +241,7 @@ The Plyr check loads the installed player locally and uses a browser-generated v
 to test watch and mini-app controls; it does not test real Telegram streams.
 
 The group and file editor browser checks also verify matching destination previews,
-thumbnail fallbacks, absence of member lists, and move confirmation and stale-target safety.
+thumbnail fallbacks, absence of member lists, and move confirmation and stale-target safety. Show Group previews are read-only, do not overwrite full file data, and report when their contents are truncated.
 
 The fixture uses port 8765 by default. Set `ALL2_UI_PORT` on the fixture and
 `ALL2_UI_URL` on the browser test to use a different port. `CHROMIUM_PATH` can

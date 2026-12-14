@@ -119,6 +119,7 @@ body.light .grp-card.open .grp-open-title{color:#d40813;background:rgba(229,9,20
 .grp-variants .poster-admin{flex-wrap:wrap}
 .grp-variants .poster-admin .btn-edit,.grp-variants .poster-admin .btn-del,.grp-variants .text-admin-row button{flex:1 1 45%}
 .grp-variants .text-admin-row{flex-wrap:wrap}
+.sg-preview-note{padding:10px 14px;color:var(--muted);font-size:12px;line-height:1.45;border-top:1px solid var(--border)}
 .grp-variants{display:none;border-top:1px solid var(--border)}
 .grp-card.open .grp-variants{display:grid;grid-template-columns:1fr;gap:8px;padding:10px}
 @media(min-width:600px){.grp-card.open .grp-variants{grid-template-columns:repeat(3,1fr)}}
@@ -228,7 +229,11 @@ function dashboardFileAction(button, action){
     else if(action==='group')quickGroup(f.file_id);
     else if(action==='remove'&&f.gid)removeFromGroup(f.gid,f.file_id);
 }
-function cardHtml(f,nested){
+function cardHtml(f,nested,readOnly){
+    if(readOnly){
+        var preview=Object.assign({},f,{gid:'',group_num:''});
+        return renderMediaFile(preview,pMode,{nested:true,play:"sgWatch(this.closest('.file-card').dataset.fid)"});
+    }
     FILE_DATA[f.file_id]=f;
     var actions='';
     if(isAdminView){
@@ -251,12 +256,22 @@ function groupIdChip(id,pending){
     if(!id&&!pending)return '';
     return '<span class="group-id-chip'+(!id?' pending':'')+'" title="'+(id?'Saved group ID':'Group could not be saved')+'">'+(id?'GROUP #'+esc(id):'ID PENDING')+'</span>';
 }
-function qlabel(f){var m=String(f.res||'').match(/(\\d{3,5})\\D+(\\d{3,5})/);if(m){var h=Math.max(+m[2],Math.round(+m[1]*9/16));var L=[[4000,'8K'],[2000,'2160p'],[1300,'1440p'],[1000,'1080p'],[650,'720p'],[450,'480p'],[330,'360p'],[220,'240p']];for(var i=0;i<L.length;i++){if(h>=L[i][0])return L[i][1];}return h+'p';}return f.ql||'?';}
+function qlabel(f){
+    if(f.ql)return f.ql;
+    var value=String(f.res||'');
+    var m=value.match(/^(\\d{3,5})\\s*[x×]\\s*(\\d{3,5})(?=$|\\s|·)/i);
+    if(!m)return value||'?';
+    var w=+m[1],h=+m[2],edge=Math.max(Math.min(w,h),Math.floor(Math.max(w,h)*9/16));
+    var L=[[4000,'8K'],[2000,'2160p'],[1300,'1440p'],[1000,'1080p'],[650,'720p'],[450,'480p'],[330,'360p'],[220,'240p']];
+    for(var i=0;i<L.length;i++){if(edge>=L[i][0])return L[i][1]+value.slice(m[0].length);}
+    return edge+'p'+value.slice(m[0].length);
+}
 
 
 function groupHtml(g){
     GROUP_DATA[g.key]=g;
-    g.variants.forEach(function(v){FILE_DATA[v.file_id]=v;});
+    if(!g.read_only_group)g.variants.forEach(function(v){FILE_DATA[v.file_id]=v;});
+    var canManage=isAdminView&&!g.read_only_group;
     var open=openGroups[g.key]?' open':'';
     var series=g.group_type==='series',chips='';
     if(series){
@@ -272,9 +287,10 @@ function groupHtml(g){
     var pill=\'<span class="source-pill master"><span class="source-dot"></span>ALL</span>\';
     var dur=!series&&g.duration?'<span class="dur-chip">'+esc(g.duration)+'</span>':'';
     var idChip=groupIdChip(g.num||g.gid,true);
-    var badge='<span class="grp-badge">'+(series?(g.episode_count==null?g.count:g.episode_count):g.count)+(series?' EPISODES':' QUALITY')+'</span>';
+    var badge=series?'<span class="grp-badge">'+(g.episode_count==null?g.count:g.episode_count)+' EPISODES</span>':'';
+    badge+='<span class="grp-badge grp-file-count">'+g.count+(g.count===1?' FILE':' FILES')+'</span>';
     var adm='';
-    if(isAdminView){
+    if(canManage){
         adm='<button class="btn-edit" onclick="event.stopPropagation();editGroup(\\''+g.key+'\\')">&#9999; '+(g.manual?'Edit Group':'Save / Edit')+'</button>'+
             '<button class="btn-edit" onclick="event.stopPropagation();mergeGroup(\\''+g.key+'\\')">&#128256; Merge</button>'+
             (g.manual?'<button class="btn-del" onclick="event.stopPropagation();ungroup(\\''+g.gid+'\\')">&#128465; Ungroup</button>':'');
@@ -285,23 +301,24 @@ function groupHtml(g){
             (g.tg_thumb?'<img src="'+g.tg_thumb+'" class="fc-poster" onload="this.classList.add(\\'loaded\\')" onerror="this.style.display=\\'none\\'" loading="lazy" decoding="async">':'')+
             '<div class="poster-top">'+idChip+badge+dur+pill+'</div>'+
             '<div class="grp-bottom">'+chips+'</div>'+
-            '<button type="button" class="group-poster-trigger" aria-label="'+(isAdminView?'Show group editing options':'Open group')+'" aria-expanded="'+(!isAdminView&&open?'true':'false')+'" onclick="grpPoster(this,event)"></button>'+
-            (isAdminView?'<div class="poster-admin">'+adm+'</div>':'')+
+            '<button type="button" class="group-poster-trigger" aria-label="'+(canManage?'Show group editing options':'Open group')+'" aria-expanded="'+(!canManage&&open?'true':'false')+'" onclick="grpPoster(this,event)"></button>'+
+            (canManage?'<div class="poster-admin">'+adm+'</div>':'')+
         '</div>';
     }
-    var textTrigger=isAdminView&&pMode==='none'?' role="button" tabindex="0" aria-label="Show group editing options" aria-expanded="false" onkeydown="textGroupKey(this.closest(\\'.grp-card\\'),event)"':'';
+    var textTrigger=canManage&&pMode==='none'?' role="button" tabindex="0" aria-label="Show group editing options" aria-expanded="false" onkeydown="textGroupKey(this.closest(\\'.grp-card\\'),event)"':'';
     var textInfo='<div class="grp-textinfo"'+textTrigger+'>'+idChip+badge+dur+chips+pill+'</div>'+
-        ((isAdminView&&pMode==='none')?'<div class="grp-textadmin">'+adm+'</div>':'');
+        ((canManage&&pMode==='none')?'<div class="grp-textadmin">'+adm+'</div>':'');
     var inner='';
-    g.variants.forEach(function(v){inner+=cardHtml(v,true);});
-    var textCard=isAdminView&&pMode==='none';
+    g.variants.forEach(function(v){inner+=cardHtml(v,true,!!g.read_only_group);});
+    var textCard=canManage&&pMode==='none';
     var textCardClick=textCard?' onclick="textGroupClick(this,event)"':'';
     var headControl=textCard?' data-text-trigger role="button" tabindex="0" aria-label="Show group editing options" aria-expanded="false" onkeydown="textGroupKey(this.closest(\\'.grp-card\\'),event)"':' role="button" tabindex="0" aria-label="Collapse group" onclick="toggleGroup(this.parentNode)" onkeydown="if(event.target===this &amp;&amp; (event.key===\\'Enter\\' || event.key===\\' \\')){event.preventDefault();toggleGroup(this.parentNode)}"';
     return '<div class="grp-card card-enter'+open+'" data-gk="'+g.key+'"'+textCardClick+'>'+
         '<div class="grp-master">'+poster+
             '<div class="grp-body"><button type="button" class="grp-title grp-title-button" aria-expanded="'+(open?'true':'false')+'" aria-controls="gv-'+esc(g.key)+'" onclick="event.stopPropagation();toggleGroup(this.closest(\\'.grp-card\\'))">'+g.title+'</button>'+textInfo+'</div>'+
         '</div>'+
-        '<div class="grp-openhead"'+headControl+'>'+idChip+badge+dur+'<button type="button" class="grp-title grp-open-title" onclick="event.stopPropagation();toggleGroup(this.closest(\\'.grp-card\\'))">'+g.title+'</button>'+(isAdminView?'<span class="grp-oadmin">'+adm+'</span>':'')+'<span class="grp-arrow">&#9662;</span></div>'+
+        '<div class="grp-openhead"'+headControl+'>'+idChip+badge+dur+'<button type="button" class="grp-title grp-open-title" onclick="event.stopPropagation();toggleGroup(this.closest(\\'.grp-card\\'))">'+g.title+'</button>'+(canManage?'<span class="grp-oadmin">'+adm+'</span>':'')+'<span class="grp-arrow">&#9662;</span></div>'+
+        (g.read_only_group?'<div class="sg-preview-note">'+(g.truncated?'Only part of this group is shown. ':'')+'File preview only. To edit or merge, open the saved group in search.</div>':'')+
         '<div class="grp-variants" id="gv-'+esc(g.key)+'">'+inner+'</div>'+
     '</div>';
 }
@@ -309,7 +326,7 @@ function groupHtml(g){
 function grpPoster(el,e){
     var card=el.closest('.grp-card');
     e.stopPropagation();
-    if(!isAdminView){toggleGroup(card);return;}
+    if(!isAdminView||(GROUP_DATA[card.dataset.gk]||{}).read_only_group){toggleGroup(card);return;}
     var was=card.classList.contains('grp-active');
     document.querySelectorAll('.grp-card.grp-active').forEach(function(c){setGroupMenu(c,false);});
     document.querySelectorAll('.file-card.admin-active').forEach(function(c){setFileMenu(c,false);});
@@ -410,6 +427,7 @@ document.addEventListener('click',function(e){
     var c=e.target.closest&&e.target.closest('.file-card[data-fid]');
     if(!c)return;
     e.preventDefault();e.stopPropagation();
+    if(c.closest('.sg-inline'))return;
     toggleSel(c);
 },true);
 
@@ -417,7 +435,7 @@ function openSelectedGroup(){
     var m=Object.keys(SEL).map(function(k){return FILE_DATA[k]||SEL[k];});
     if(!m.length)return;
     var nm=String(m[0].name||'').replace(/[.](mp4|mkv|avi|mov|webm|m4v|ts)$/i,'').replace(/(^|[^A-Za-z0-9])(240|360|480|540|576|720|1080|1440|2160)[pP]([^A-Za-z0-9]|$)/g,' ').replace(/ +/g,' ').trim();
-    openGroupModal({mode:'create',name:nm,members:m});
+    openGroupModal({mode:'create',name:nm,files:m});
 }
 function gmChipsHtml(){
     return GM.actors.map(function(a,i){
@@ -468,9 +486,9 @@ async function gmActorSuggestRun(){
     }catch(e){}
 }
 function editGroup(key){
-    var g=GROUP_DATA[key];if(!g)return;
+    var g=GROUP_DATA[key];if(!g||g.read_only_group)return;
     openGroupModal({mode:g.manual?'edit':'create',gid:g.gid,num:g.num,name:unesc(g.title),
-        members:g.variants.slice(),groupType:g.group_type||'quality',thumbFid:g.thumb_fid||'',custom:!!g.custom_thumb,
+        files:g.variants.slice(),groupType:g.group_type||'quality',thumbFid:g.thumb_fid||'',custom:!!g.custom_thumb,
         actors:(g.actors||[]).slice(),caption:g.caption||''});
 }
 var MERGE=null,mergeTimer=null,mergeSeq=0,mergeAbort=null;
@@ -518,7 +536,7 @@ function openMergeModal(source){
     document.getElementById('mergeId').focus();
 }
 function mergeGroup(key){
-    var g=GROUP_DATA[key];if(!g)return;
+    var g=GROUP_DATA[key];if(!g||g.read_only_group)return;
     openMergeModal({kind:'group',name:unesc(g.title),gid:g.manual?String(g.gid||''):'',manual:!!g.manual,
         items:g.variants.map(function(f){return {id:f.file_id,name:f.name};})});
 }
@@ -556,7 +574,7 @@ function mergeLookup(immediate,notice){
             if(MERGE!==state||seq!==mergeSeq||mergeTargetId()!==id)return;
             state.target=group;preview.innerHTML=targetPreviewHtml(group);preview.hidden=false;
             document.getElementById('mergeConfirmWrap').hidden=false;
-            mergeStatus(notice||'Check the name, type and files below, then confirm.');mergeConfirmChanged();
+            mergeStatus(notice||'Check the name, type and file count below, then confirm.');mergeConfirmChanged();
         }catch(e){
             if(e.name==='AbortError'||MERGE!==state||seq!==mergeSeq)return;
             mergeStatus(e.message||'Could not load the group. Try again.',true);
@@ -616,7 +634,7 @@ function openGroupModal(o){
     if(gmSaveInProgress)return;
     gmImageReading=false;
     var mode0=o.custom?'custom':(o.thumbFid?'member':'auto');
-    GM={mode:o.mode,gid:o.gid||'',num:o.num||'',members:(o.members||[]).map(function(f){return Object.assign({},f);}),
+    GM={mode:o.mode,gid:o.gid||'',num:o.num||'',files:(o.files||[]).map(function(f){return Object.assign({},f);}),
         type:o.groupType==='series'?'series':'quality',seriesOrdered:o.groupType==='series',thumbFid:o.thumbFid||'',thumbMode:mode0,
         hasCustom:!!o.custom,actors:(o.actors||[]).filter(function(a){return !!a;}).slice(),caption:String(o.caption||''),
         pick:null,pickTarget:null,pickConfirmed:false,savedGid:'',ts:Date.now()+'-'+Math.random().toString(36).slice(2)};
@@ -624,7 +642,7 @@ function openGroupModal(o){
     var edit=o.mode==='edit';
     var h='<div class="edit-modal open" id="grpModal" role="dialog" aria-modal="true" aria-label="Group editor" onclick="if(event.target===this)closeGroupModal()"><div class="em-card gm-card">'+
         '<div class="gm-heading"><div><div class="gm-eyebrow">Library groups</div><div class="gm-title">'+(edit?'Edit group #'+esc(GM.num):'Create a group')+'</div>'+
-        '<div class="gm-sub">'+GM.members.length+' files · Choose how this collection should appear.</div></div>'+
+        '<div class="gm-sub"><span id="gmFileCount" aria-live="polite"></span> · Choose how this collection should appear.</div></div>'+
         '<button class="gm-close" aria-label="Close group editor" onclick="closeGroupModal()">&times;</button></div>';
     h+='<div class="gm-label">GROUP NAME</div><input class="gm-input" id="gmName" value="'+esc(o.name||'')+'" placeholder="e.g. The Last Story">';
     h+='<div class="gm-label">ACTORS <span style="font-weight:500">(Actor list se — search me naam/tags milenge)</span></div>'+
@@ -644,7 +662,7 @@ function openGroupModal(o){
        '<span class="gm-type-option"><strong>🎞️ Quality versions</strong><small>Same title in different resolutions or formats.</small></span></label>'+
        '<label><input type="radio" name="gmType" value="series"'+(GM.type==='series'?' checked':'')+' onchange="gmChangeType(this.value)">'+
        '<span class="gm-type-option"><strong>📺 Series / episodes</strong><small>Multiple episodes, even when filenames are identical.</small></span></label></fieldset>'+
-       '<div class="gm-note">Automatic groups start as quality versions. Change the type anytime.</div></div>';
+       '<div class="gm-note">Automatic groups can be quality versions or series. Change the type anytime.</div></div>';
     h+='<div class="gm-label">COVER IMAGE</div><div class="gm-thumbs" id="gmThumbs"></div>'+
        '<input type="file" id="gmFile" accept="image/*" style="display:none" onchange="gmLocalPreview(this)">'+
        '<div id="gmCropWrap" class="cropper-container-box" style="display:none;margin-top:10px"></div>';
@@ -659,7 +677,7 @@ function openGroupModal(o){
 }
 function gmChangeType(type){
     if(type==='series'&&!GM.seriesOrdered){
-        GM.members.sort(function(a,b){return (a.episode_position||999999)-(b.episode_position||999999);});
+        GM.files.sort(function(a,b){return (a.episode_position||999999)-(b.episode_position||999999);});
         GM.seriesOrdered=true;
     }
     GM.type=type==='series'?'series':'quality';
@@ -673,7 +691,7 @@ function gmRenderThumbs(){
         h+='<div class="gm-th'+(tm==='custom'?' on':'')+'" onclick="gmPickThumb(\\'custom\\',\\'\\')"><img src="/api/group/thumb?gid='+encodeURIComponent(GM.gid)+'&v='+GM.ts+'"><em>CUSTOM</em></div>';
     }
     h+='<div class="gm-th gm-auto'+(tm==='newupload'?' on':'')+'" onclick="document.getElementById(\\'gmFile\\').click()">&#128206; UPLOAD</div>';
-    GM.members.forEach(function(f,i){
+    GM.files.forEach(function(f,i){
         var label=GM.type==='series'?(f.episode_custom_label||f.episode_detected_label||('File '+(i+1))):qlabel(f);
         h+='<div class="gm-th'+(tm==='member'&&GM.thumbFid===f.file_id?' on':'')+'" onclick="gmPickThumb(\\'member\\',\\''+f.file_id+'\\')">'+
            '<img src="'+gmThumbUrl(f)+'" loading="lazy"><em>'+esc(label)+'</em></div>';
@@ -707,40 +725,42 @@ function gmLocalPreview(input){
     reader.readAsDataURL(selected);
 }
 function gmRenderMembers(){
+    var count=document.getElementById('gmFileCount');
+    if(count)count.textContent=GM.files.length+(GM.files.length===1?' file':' files');
     var series=GM.type==='series'&&!GM.pick,h='';
     var label=document.getElementById('gmMembersLabel'),hint=document.getElementById('gmMemberHint');
     if(label)label.textContent=series?'SERIES FILES & EPISODE ORDER':'FILES';
     if(hint)hint.textContent=series?'Use the arrows to arrange files. Add an optional episode label if filenames are the same.':'Choose a cover above or remove files from this group.';
-    GM.members.forEach(function(f,i){
+    GM.files.forEach(function(f,i){
         var input=series?'<input class="gm-episode-input" maxlength="80" aria-label="Episode label for file '+(i+1)+'" placeholder="'+esc(f.episode_detected_label||'e.g. S01E01 or Episode 1')+'" value="'+esc(f.episode_custom_label||'')+'" oninput="gmSetEpisodeLabel('+i+',this.value)">':'';
         var arrows=series?'<button type="button" aria-label="Move file up" onclick="gmMoveMember('+i+',-1)"'+(i===0?' disabled':'')+'>&uarr;</button>'+
-                          '<button type="button" aria-label="Move file down" onclick="gmMoveMember('+i+',1)"'+(i===GM.members.length-1?' disabled':'')+'>&darr;</button>':'';
+                          '<button type="button" aria-label="Move file down" onclick="gmMoveMember('+i+',1)"'+(i===GM.files.length-1?' disabled':'')+'>&darr;</button>':'';
         h+='<div class="gm-mem"><b>'+esc(series?String(i+1).padStart(2,'0'):qlabel(f))+'</b><div class="gm-mem-main">'+
            '<span class="gm-mem-name" title="'+esc(f.name||'')+'">'+esc(f.name||'Unknown file')+'</span>'+input+'</div>'+
            '<div class="gm-mem-actions">'+arrows+'<button type="button" class="gm-remove" aria-label="Remove file" onclick="gmRemoveMember('+i+')">&times;</button></div></div>';
     });
     var el=document.getElementById('gmMembers');if(el)el.innerHTML=h;
 }
-function gmSetEpisodeLabel(i,value){if(GM.members[i])GM.members[i].episode_custom_label=value;}
+function gmSetEpisodeLabel(i,value){if(GM.files[i])GM.files[i].episode_custom_label=value;}
 function gmMoveMember(i,direction){
-    var j=i+direction;if(j<0||j>=GM.members.length)return;
-    var tmp=GM.members[i];GM.members[i]=GM.members[j];GM.members[j]=tmp;
+    var j=i+direction;if(j<0||j>=GM.files.length)return;
+    var tmp=GM.files[i];GM.files[i]=GM.files[j];GM.files[j]=tmp;
     gmRenderMembers();gmRenderThumbs();
 }
 async function gmRemoveMember(i){
-    var f=GM.members[i];if(!f)return;
+    var f=GM.files[i];if(!f)return;
     var dissolved=false;
     if(GM.mode==='edit'){
-        if(!confirm(GM.members.length<=2?'A group needs at least 2 files. Removing this file will dissolve the group, not delete its files. Continue?':'Remove this file from the group?'))return;
+        if(!confirm(GM.files.length<=2?'A group needs at least 2 files. Removing this file will dissolve the group, not delete its files. Continue?':'Remove this file from the group?'))return;
         try{var result=await grpPost('/api/group/remove_file',{group_id:GM.gid,file_id:f.file_id});dissolved=!!result.group_deleted;}
         catch(e){showToast(e.message,'error');return;}
     }
-    GM.members.splice(i,1);
+    GM.files.splice(i,1);
     if(GM.thumbFid===f.file_id){GM.thumbFid='';GM.thumbMode='auto';}
     gmRenderThumbs();gmRenderMembers();
     if(GM.mode==='edit'){
         showToast(dissolved?'Group dissolved; files were kept':'File removed from group');
-        if(dissolved||!GM.members.length)closeGroupModal();
+        if(dissolved||!GM.files.length)closeGroupModal();
         refreshGridAfterEdit();
     }
 }
@@ -824,11 +844,11 @@ async function saveGroupModal(){
     if(create&&!joining&&search&&search.value.trim()){showToast('Select a destination or clear the group search.','error');return;}
     if(joining&&(!GM.pickTarget||!GM.pickConfirmed||GM.pickTarget.id!==GM.pick)){showToast('Please review and confirm the destination group.','error');return;}
     if(!joining&&!name){showToast('Group ka naam likhiye','error');return;}
-    if(create&&!joining&&GM.members.length<2){showToast('Kam se kam 2 files chunein','error');return;}
-    if(!GM.members.length){showToast('Koi file select nahi hai','error');return;}
+    if(create&&!joining&&GM.files.length<2){showToast('Kam se kam 2 files chunein','error');return;}
+    if(!GM.files.length){showToast('Koi file select nahi hai','error');return;}
     var episodes=GM.type==='series'?{
-        episode_order:GM.members.map(function(f){return f.file_id;}),
-        episode_labels:GM.members.filter(function(f){return (f.episode_custom_label||'').trim();}).map(function(f){return {id:f.file_id,label:f.episode_custom_label.trim()};})
+        episode_order:GM.files.map(function(f){return f.file_id;}),
+        episode_labels:GM.files.filter(function(f){return (f.episode_custom_label||'').trim();}).map(function(f){return {id:f.file_id,label:f.episode_custom_label.trim()};})
     }:{};
     gmSaveInProgress=true;gmSetBusy(true);btn.textContent='Saving...';
     var savedAny=false,gid=GM.gid,num=GM.num,tm=GM.thumbMode,blob=null;
@@ -839,7 +859,7 @@ async function saveGroupModal(){
             if(!blob)throw new Error('Could not prepare the group cover');
         }
         if(create){
-            var body={items:GM.members.map(function(f){return {id:f.file_id,name:f.name};}),group_id:GM.pick||'',name:name};
+            var body={items:GM.files.map(function(f){return {id:f.file_id,name:f.name};}),group_id:GM.pick||'',name:name};
             if(joining)body.expected_target=GM.pickTarget.signature;
             else Object.assign(body,{group_type:GM.type},episodes);
             var d=await grpPost('/api/group/save',body);
@@ -849,7 +869,7 @@ async function saveGroupModal(){
         if(!joining){upd.name=name;upd.group_type=GM.type;Object.assign(upd,episodes);
             upd.actors=GM.actors.slice();upd.caption=(document.getElementById('gmCaption')||{}).value||'';}
         if(tm==='member'){
-            var tf=GM.members.filter(function(f){return f.file_id===GM.thumbFid;})[0];
+            var tf=GM.files.filter(function(f){return f.file_id===GM.thumbFid;})[0];
             upd.thumb_file_id=GM.thumbFid;upd.thumb_col=(tf&&tf.raw_collection)||'primary';upd.clear_custom=true;
         }else if(tm==='auto'){
             if(!joining){upd.thumb_file_id='';upd.clear_custom=true;}

@@ -16,7 +16,7 @@ from utils import temp
 
 
 def group(members, kind='quality', order=None):
-    return {'_id': '7', 'name': 'Film', 'members': members,
+    return {'_id': '7', 'name': 'Film', 'file_ids': members,
             'group_type': kind, 'episode_order': order or []}
 
 
@@ -77,7 +77,7 @@ class GroupSendTests(unittest.IsolatedAsyncioTestCase):
     def test_group_button_is_blue_and_skips_single_member(self):
         row = commands._group_button(group(['a', 'b'], 'series', ['a', 'b']))
         self.assertEqual(row[0].callback_data, 'grp#7')
-        self.assertEqual(row[0].text, '⚡Send All 2 Episode')
+        self.assertEqual(row[0].text, '⚡Send All 2 Files')
         self.assertEqual(row[0].style, enums.ButtonStyle.PRIMARY)
         self.assertIsNone(commands._group_button(group(['a'])))
 
@@ -101,7 +101,7 @@ class GroupSendTests(unittest.IsolatedAsyncioTestCase):
 
         markup = client.send_cached_media.await_args.kwargs['reply_markup']
         self.assertEqual(markup.inline_keyboard[0][0].callback_data, 'grp#7')
-        self.assertEqual(markup.inline_keyboard[0][0].text, '♻️Send All 2 Quality')
+        self.assertEqual(markup.inline_keyboard[0][0].text, '♻️Send All 2 Files')
         self.assertEqual(markup.inline_keyboard[0][0].style, enums.ButtonStyle.PRIMARY)
         self.assertEqual(markup.inline_keyboard[1][0].style, enums.ButtonStyle.SUCCESS)
         self.assertEqual(markup.inline_keyboard[2][0].style, enums.ButtonStyle.DANGER)

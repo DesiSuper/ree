@@ -154,7 +154,8 @@ class IbbUrlTests(unittest.IsolatedAsyncioTestCase):
 class IndexIteratorTests(unittest.IsolatedAsyncioTestCase):
     async def test_includes_last_message_and_deleted_placeholders(self):
         from bot import Bot
-        async def get_messages(_chat, ids):
+        async def get_messages(_chat, ids, *, replies):
+            self.assertEqual(replies, 0)
             return [SimpleNamespace(id=i, empty=(i == 50)) for i in ids]
         fake = SimpleNamespace(get_messages=AsyncMock(side_effect=get_messages))
         messages = [m async for m in Bot.iter_messages(fake, 'channel', 201, 0)]
@@ -165,6 +166,30 @@ class IndexIteratorTests(unittest.IsolatedAsyncioTestCase):
         fake.get_messages.reset_mock()
         messages = [m async for m in Bot.iter_messages(fake, 'channel', 10, 8)]
         self.assertEqual([m.id for m in messages], [9, 10])
+
+    async def test_paces_batches_and_consecutive_jobs_without_fetching_replies(self):
+        import bot as bot_module
+        times = []
+        async def get_messages(_chat, ids, *, replies):
+            self.assertEqual(replies, 0)
+            times.append(asyncio.get_running_loop().time())
+            return [SimpleNamespace(id=i) for i in ids]
+        fake = SimpleNamespace(get_messages=AsyncMock(side_effect=get_messages))
+        with patch.object(bot_module, 'INDEX_REQUEST_INTERVAL', 0.03), patch.object(temp, 'CANCEL', False):
+            self.assertEqual(len([m async for m in bot_module.Bot.iter_messages(fake, 'a', 201)]), 201)
+            self.assertEqual(len([m async for m in bot_module.Bot.iter_messages(fake, 'b', 1)]), 1)
+        self.assertEqual(len(times), 3)
+        self.assertGreaterEqual(times[1] - times[0], 0.025)
+        self.assertGreaterEqual(times[2] - times[1], 0.025)
+
+    async def test_cancel_during_pacing_does_not_fetch_another_batch(self):
+        import bot as bot_module
+        fake = SimpleNamespace(get_messages=AsyncMock())
+        async def cancel(_client):
+            temp.CANCEL = True
+        with patch.object(temp, 'CANCEL', False), patch.object(bot_module, '_pace_index_requests', side_effect=cancel):
+            self.assertEqual([m async for m in bot_module.Bot.iter_messages(fake, 'a', 200)], [])
+        fake.get_messages.assert_not_awaited()
 
     async def test_fetch_error_propagates_instead_of_reporting_success(self):
         from bot import Bot

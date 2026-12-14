@@ -87,6 +87,22 @@ async def auto_delete_worker(bot):
 
         await asyncio.sleep(15)
 
+# Space out indexing batches across consecutive jobs in this process. Telegram
+# does not publish a fixed limit, so this reduces load rather than guaranteeing
+# that FloodWait will never occur.
+INDEX_REQUEST_INTERVAL = 2.0
+
+
+async def _pace_index_requests(client):
+    loop = asyncio.get_running_loop()
+    last = getattr(client, "_index_last_request_at", None)
+    if last is not None:
+        delay = INDEX_REQUEST_INTERVAL - (loop.time() - last)
+        if delay > 0:
+            await asyncio.sleep(delay)
+    client._index_last_request_at = loop.time()
+
+
 class Bot(Client):
     def __init__(self):
         has_persistent_dir = bool(SESSION_DIR or os.path.isdir("/data"))
@@ -357,9 +373,18 @@ class Bot(Client):
     async def iter_messages(self, chat_id: Union[int, str], limit: int, offset: int = 0) -> AsyncGenerator["types.Message", None]:
         current = offset
         while current < limit:
+            if temp.CANCEL:
+                return
             diff = min(200, limit - current)
             try:
-                messages = await self.get_messages(chat_id, list(range(current + 1, current + diff + 1)))
+                await _pace_index_requests(self)
+                if temp.CANCEL:
+                    return
+                # Reply chains are not needed for indexing and trigger extra API calls.
+                messages = await self.get_messages(chat_id, list(range(current + 1, current + diff + 1)), replies=0)
+                # Leave a gap after the response too, including after Telegram's
+                # internal FloodWait sleep, before starting the next batch.
+                self._index_last_request_at = asyncio.get_running_loop().time()
             except Exception:
                 logger.exception("Error fetching indexing messages")
                 raise

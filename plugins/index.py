@@ -294,13 +294,16 @@ async def index_files(bot, query):
 
 @Client.on_message(filters.private & filters.user(ADMINS) & (filters.forwarded | filters.text))
 async def auto_index(bot, message):
-    if message.text and not message.text.startswith("https://t.me"):
-        if not message.forward_from_chat:
-            raise ContinuePropagation
+    origin = getattr(message, "forward_origin", None)
+    forward_chat = getattr(origin, "chat", None)
+    if message.text and not message.text.startswith("https://t.me") and not forward_chat:
+        raise ContinuePropagation
 
-    if message.forward_from_chat and message.forward_from_chat.type == enums.ChatType.CHANNEL:
-        last_msg_id = message.forward_from_message_id
-        chat_id = message.forward_from_chat.username or message.forward_from_chat.id
+    if forward_chat and forward_chat.type == enums.ChatType.CHANNEL:
+        last_msg_id = getattr(origin, "message_id", None)
+        if not isinstance(last_msg_id, int) or last_msg_id <= 0:
+            return await message.reply("❌ Original channel message ID is unavailable. Send a message link instead.")
+        chat_id = forward_chat.username or forward_chat.id
 
     elif message.text and message.text.startswith("https://t.me"):
         try:

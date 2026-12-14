@@ -60,6 +60,16 @@ restored or previewed record still depends on Telegram access; if the original
 media/file reference is no longer valid, the database record is restored but playback
 can still fail.
 
+Indexing fetches up to 200 IDs per batch without reply chains and waits at least
+two seconds between batches, including consecutive queued jobs within the same
+process. Streaming defaults to two prefetched chunks and two concurrent Telegram
+file requests (`STREAM_PREFETCH` and `STREAM_FETCH_CONCURRENCY` can override these);
+a Telegram file FloodWait pauses new in-process file requests for the shared cooldown.
+These measures trade throughput for reduced request pressure. Telegram controls
+its own rate limits, so neither FloodWait nor delays can be eliminated or coordinated
+across separate bot processes. Unit tests simulate pacing, cancellation and cooldown;
+real Telegram limits and throughput require production observation.
+
 The PM search Stream Online button opens the signed `/watch/{message_id}` player
 in Telegram's Mini App directly. Previously sent `/open-watch/{message_id}` links
 validate the same signature and redirect to that local player; invalid and expired

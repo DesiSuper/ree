@@ -2,6 +2,7 @@ import asyncio
 import logging
 import math
 import os
+import time
 from collections import deque
 
 from pyrogram import Client, utils, raw
@@ -13,10 +14,11 @@ from utils import temp
 
 logger = logging.getLogger(__name__)
 
-PREFETCH = max(1, int(os.environ.get("STREAM_PREFETCH", "4")))
-FETCH_CONCURRENCY = max(1, int(os.environ.get("STREAM_FETCH_CONCURRENCY", "8")))
+PREFETCH = max(1, int(os.environ.get("STREAM_PREFETCH", "2")))
+FETCH_CONCURRENCY = max(1, int(os.environ.get("STREAM_FETCH_CONCURRENCY", "2")))
 
 _fetch_sem = None
+_fetch_cooldown_until = 0.0
 
 
 def _sem() -> asyncio.Semaphore:
@@ -24,6 +26,15 @@ def _sem() -> asyncio.Semaphore:
     if _fetch_sem is None:
         _fetch_sem = asyncio.Semaphore(FETCH_CONCURRENCY)
     return _fetch_sem
+
+
+async def _wait_for_fetch_cooldown():
+    # Another in-flight request can extend the shared deadline while we sleep.
+    while True:
+        remaining = _fetch_cooldown_until - time.monotonic()
+        if remaining <= 0:
+            return
+        await asyncio.sleep(remaining)
 
 
 _RETRY_ERRORS = tuple(
@@ -120,16 +131,23 @@ class TGCustomYield:
         )
 
     async def _get_chunk(self, ms, loc, offset, limit) -> bytes:
+        global _fetch_cooldown_until
         query = raw.functions.upload.GetFile(location=loc, offset=offset, limit=limit)
         use_invoke = hasattr(ms, "invoke")
         attempts = 2 if use_invoke else 4
         for attempt in range(attempts):
             try:
                 async with _sem():
-                    if use_invoke:
-                        r = await ms.invoke(query, retries=2, sleep_threshold=0)
-                    else:
-                        r = await ms.send(query)
+                    await _wait_for_fetch_cooldown()
+                    try:
+                        if use_invoke:
+                            r = await ms.invoke(query, retries=2, sleep_threshold=0)
+                        else:
+                            r = await ms.send(query)
+                    except FloodWait as e:
+                        wait = int(getattr(e, "value", None) or getattr(e, "seconds", 0) or 0)
+                        _fetch_cooldown_until = max(_fetch_cooldown_until, time.monotonic() + wait + 0.5)
+                        raise
                 if isinstance(r, raw.types.upload.File):
                     return r.bytes
                 logger.warning(f"GetFile unexpected response {type(r).__name__} @ {offset}")
@@ -138,8 +156,7 @@ class TGCustomYield:
                 wait = int(getattr(e, "value", None) or getattr(e, "seconds", 0) or 0)
                 if attempt == attempts - 1 or wait > 20:
                     raise
-                logger.warning(f"GetFile FloodWait {wait}s @ {offset}")
-                await asyncio.sleep(wait + 0.5)
+                logger.warning(f"GetFile FloodWait {wait}s @ {offset}; cooling down concurrent requests")
             except _RETRY_ERRORS as e:
                 if attempt == attempts - 1:
                     raise

@@ -60,9 +60,35 @@ def strip_release_segments(name):
     # itself be the title. Never discard the last remaining title segment.
     while len(parts) > 1 and _is_release_segment(parts[0], require_resolution=True):
         removed.append(parts.pop(0))
-    while len(parts) > 1 and _is_release_segment(parts[-1]):
-        removed.append(parts.pop())
+    # A generic suffix before an explicit quality may be part of the title.
+    # Only remove generic trailing segments when a resolution marks their start.
+    anchor = next((i for i, part in enumerate(parts)
+                   if (i == 0 and _RESOLUTION.search(part))
+                   or (i > 0 and _is_release_segment(part, require_resolution=True))), None)
+    if anchor is not None:
+        while len(parts) > max(1, anchor) and _is_release_segment(parts[-1]):
+            removed.append(parts.pop())
     return " | ".join(parts), removed
+
+
+def ambiguous_release(name):
+    """Do not auto-group unidentified separated suffixes as release labels."""
+    text = str(name or "")
+    # Episode positions provide their own boundary for series recognition.
+    if episode_identity(text):
+        return False
+    split = _RELEASE_SEPARATOR.split(text)
+    parts = [part.strip() for part in split if part.strip() and not _FILE_EXTENSION.fullmatch(part.strip())]
+    while len(parts) > 1 and _is_release_segment(parts[0], require_resolution=True):
+        parts.pop(0)
+    if len(parts) < 2:
+        return False
+    if _RESOLUTION.search(parts[0]) or any(_is_release_segment(part, require_resolution=True) for part in parts[1:]):
+        return False
+    # Unknown suffixes may be subtitles even when they are long, punctuation
+    # only or resemble a release word. Numeric title parts remain explicit.
+    return any(not re.fullmatch(r"[\s\[\](){}]*\d+[\s\[\](){}]*",
+                                _FILE_EXTENSION.sub("", part)) for part in parts[1:])
 
 
 def filename_release_label(name):
@@ -102,6 +128,7 @@ def duration_seconds(value):
 
 def _normalized_title(text):
     text = unicodedata.normalize("NFKC", strip_release_segments(text)[0]).casefold()
+
     def bracket_metadata(match):
         content = (match.group(1) or match.group(2) or "").strip()
         if content.isdigit():
@@ -111,12 +138,19 @@ def _normalized_title(text):
         years = re.findall(r"(?<!\d)(?:19|20)\d{2}(?!\d)", content)
         return " " + " ".join(years) + " "
 
-    text = re.sub(r"\[([^\[\]]*)\]|\(([^()]*)\)", bracket_metadata, text)
-    text = _RESOLUTION.sub(" ", text)
-    chars = [ch if ch.isalnum() or unicodedata.category(ch).startswith("M") else " " for ch in text]
-    words = [word for word in "".join(chars).split() if word not in _RELEASE_WORDS]
+    normalized = []
+    for index, part in enumerate(_RELEASE_SEPARATOR.split(text)):
+        part = _FILE_EXTENSION.sub("", part)
+        if index == 0:
+            part = re.sub(r"\[([^\[\]]*)\]|\(([^()]*)\)", bracket_metadata, part)
+        # Separated title segments are not release tags: keep their words and
+        # bracket contents, even if a word such as "Original" resembles a tag.
+        part = _RESOLUTION.sub(" ", part)
+        chars = [ch if ch.isalnum() or unicodedata.category(ch).startswith("M") else " " for ch in part]
+        words = "".join(chars).split()
+        normalized.extend(word for word in words if index or word not in _RELEASE_WORDS)
     # Comparing only a prefix can merge different long titles into one group.
-    return " ".join(words)
+    return " ".join(normalized)
 
 
 def group_type(group):
@@ -240,7 +274,8 @@ def auto_group_plan(rows, blocked=()):
         fid = row.get("file_id") or row.get("_id")
         if not fid:
             continue
-        if row.get("group_auto_excluded") or ambiguous_episode(row.get("name") or row.get("file_name")):
+        if (row.get("group_auto_excluded") or ambiguous_episode(row.get("name") or row.get("file_name"))
+                or ambiguous_release(row.get("name") or row.get("file_name"))):
             blocked.add(fid)
         unique.setdefault(fid, row)
     available = {fid: row for fid, row in unique.items() if fid not in blocked}

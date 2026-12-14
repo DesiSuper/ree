@@ -15,13 +15,17 @@ are not treated as episode ranges. Quality labels prefer a manual override, then
 video dimensions, then explicit filename quality; unknown overrides use video
 metadata only for sorting. These are conservative heuristics, not proof of the
 content. For explicitly separated filename segments (` | ` or ` l `), matching
-recognizes multiple segments such as `Iron Man l 720p l ullu`, optional final
-separators (even before the file extension), resolution before or after the
-title and short arbitrary release labels after the title; explicit years, numbered parts and episode markers are
-preserved. Labels are displayed as labels, not inferred resolutions. A suffix
-could also be a subtitle, so this rule can still merge different titles with
-the same runtime: review ambiguous results or group manually. Quality
-auto-grouping still requires the same nonzero duration and episode identity. Existing saved groups are not automatically split by a rescan. Bot startup schedules the full scan in the background after database
+recognizes multiple segments such as `Iron Man l 720p l ullu` and optional final
+separators (even before the file extension). Separated title segments before a
+resolution are preserved, including words resembling release labels; generic
+segments after the quality boundary are treated as labels. Unmarked separated
+suffixes, including a suffix following a leading-only resolution, are ambiguous
+and excluded from automatic grouping and joining; they can be grouped manually.
+Episode markers are handled separately. Labels are not inferred resolutions.
+Quality auto-grouping still requires the same nonzero duration and episode
+identity. These heuristics are not guaranteed: a true title segment after a
+quality marker may still be treated as a label. Existing saved groups are not
+automatically split by a rescan. Bot startup schedules the full scan in the background after database
 indexes and the web server are ready; the admin Scan button shares its status and
 cannot start another scan while it runs. Shutdown, interrupted-write repair and
 subsequent restart scans are covered with mocked services. Removing, moving or deleting a member can dissolve its affected group

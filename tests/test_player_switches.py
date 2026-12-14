@@ -178,7 +178,7 @@ class SwitchTests(unittest.IsolatedAsyncioTestCase):
         await self.groups.insert_one({"_id": "23", "group_type": "quality", "file_ids": ["sky", "untuch", "hd"]})
         _, data = await self.get("sky")
         labels = {item["file_id"]: item["label"] for item in data["items"]}
-        self.assertEqual(labels, {"sky": "RandomSource", "untuch": "720p · UnTuch", "hd": "360p"})
+        self.assertEqual(labels, {"sky": "", "untuch": "720p", "hd": "360p"})
         self.assertEqual([item["file_id"] for item in data["items"]], ["hd", "untuch", "sky"])
 
     async def test_switch_items_expose_quality_identity_separate_from_display_label(self):

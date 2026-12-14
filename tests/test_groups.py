@@ -21,7 +21,7 @@ from mongomock_motor import AsyncMongoMockClient
 
 from database import ia_filterdb as db
 from web import search_api as api
-from web.grouping import (ambiguous_episode, auto_group_plan, duration_seconds, episode_identity, episode_number,
+from web.grouping import (ambiguous_episode, ambiguous_release, auto_group_plan, duration_seconds, episode_identity, episode_number,
                           order_series, quality_title_key, series_key, series_title)
 
 
@@ -199,26 +199,27 @@ class GroupingUnitTests(unittest.TestCase):
         self.assertEqual(duration_seconds({"duration_seconds": 0, "duration": "2:30"}), 150)
         self.assertEqual(duration_seconds("unknown"), 0)
 
-    def test_user_release_labels_group_as_variants_without_guessing_resolution(self):
-        names = ["Iron Man l 720p", "Iron Man l 1080p", "Iron Man l 480p", "360p l Iron Man",
-                 "Iron Man l Sky", "Iron Man l UnTuch", "Iron Man l FreeMasx", "Iron Man l MyDesi"]
-        docs = [doc(str(i), name) for i, name in enumerate(names)]
-        self.assertEqual({quality_title_key(name) for name in names}, {"iron man"})
+    def test_user_release_labels_need_a_quality_boundary_for_automatic_grouping(self):
+        certain = ["Iron Man l 720p l Sky", "Iron Man l 1080p l UnTuch", "Iron Man l 480p l FreeMasx", "360p l Iron Man"]
+        uncertain = ["Iron Man l Sky", "Iron Man l UnTuch", "Iron Man l FreeMasx", "Iron Man l MyDesi"]
+        docs = [doc(str(i), name) for i, name in enumerate(certain + uncertain)]
         plans = auto_group_plan(docs)
         self.assertEqual(len(plans), 1)
-        self.assertEqual((plans[0]["kind"], len(plans[0]["items"])), ("quality", 8))
+        self.assertEqual({fid for fid, _ in plans[0]["items"]}, {"0", "1", "2", "3"})
         cards = api.group_results(api._build_results_list(docs, "none"))
-        self.assertEqual((len(cards), cards[0]["title"], cards[0]["count"]), (1, "Iron Man", 8))
-        self.assertEqual({c["label"] for c in cards[0]["chips"]},
-                         {"720p", "1080p", "480p", "360p", "Sky", "UnTuch", "FreeMasx", "MyDesi"})
-        self.assertEqual(api._quality_description("", "", "Iron Man l Sky"), ("Sky", 0))
-        self.assertEqual(api._quality_description("", "1280×720", "Iron Man l Sky"), ("720p · Sky", 720))
+        group = next(card for card in cards if card.get("group"))
+        self.assertEqual((group["title"], group["count"]), ("Iron Man", 4))
+        self.assertEqual({c["label"] for c in group["chips"]},
+                         {"720p · Sky", "1080p · UnTuch", "480p · FreeMasx", "360p"})
+        self.assertTrue(all(ambiguous_release(name) for name in uncertain))
+        self.assertEqual(api._quality_description("", "", "Iron Man l Sky"), ("", 0))
+        self.assertEqual(api._quality_description("", "1280×720", "Iron Man l Sky"), ("720p", 720))
         self.assertEqual(api._quality_description("4K", "1280×720", "Iron Man l Sky"), ("4K", 2160))
         self.assertEqual(api._group_title("360p l Iron Man"), "Iron Man")
 
     def test_l_separated_quality_source_and_final_separator(self):
         names = ["Iron Man l 720p l ullu", "Iron Man l 1080p l AnotherSource.mkv",
-                 "Iron Man l 480p l NewService l", "360p l Iron Man l Brand l.mp4"]
+                 "Iron Man l 480p l NewService l", "360p l Iron Man l.mp4"]
         rows = [doc(str(i), name) for i, name in enumerate(names)]
         self.assertEqual({quality_title_key(name) for name in names}, {"iron man"})
         plan = auto_group_plan(rows)
@@ -226,7 +227,7 @@ class GroupingUnitTests(unittest.TestCase):
         card = api.group_results(api._build_results_list(rows, "none"))[0]
         self.assertEqual((card["title"], card["count"]), ("Iron Man", 4))
         self.assertEqual({chip["label"] for chip in card["chips"]},
-                         {"720p · ullu", "1080p · AnotherSource", "480p · NewService", "360p · Brand"})
+                         {"720p · ullu", "1080p · AnotherSource", "480p · NewService", "360p"})
         self.assertEqual(api._group_title("Iron Man l"), "Iron Man")
         self.assertEqual(quality_title_key("Iron Man l 720p l 2023 l ullu"), "iron man 2023")
         self.assertNotEqual(quality_title_key("Iron Man l 720p l 2023 l ullu"),
@@ -244,7 +245,7 @@ class GroupingUnitTests(unittest.TestCase):
         self.assertEqual(quality_title_key("Sky | 1080p"), "sky")
         self.assertEqual(quality_title_key("720p | Sky"), "sky")
         self.assertEqual(quality_title_key("Iron Man | 1080p | Sky.mkv"), "iron man")
-        self.assertEqual(quality_title_key("Iron Man l AnySource"), quality_title_key("Iron Man l Sky"))
+        self.assertNotEqual(quality_title_key("Iron Man l AnySource"), quality_title_key("Iron Man l Sky"))
         self.assertNotEqual(episode_identity("Iron Man | Part 2"), episode_identity("Iron Man | Part 3"))
         self.assertEqual(auto_group_plan([doc("a", "Iron Man | Part 2"), doc("b", "Iron Man | Part 3")])[0]["kind"], "series")
         self.assertNotEqual(quality_title_key("Iron Man | 2023"), quality_title_key("Iron Man | 2024"))
@@ -256,6 +257,43 @@ class GroupingUnitTests(unittest.TestCase):
         self.assertEqual(auto_group_plan([doc("a", "Iron Man l Sky", duration=0),
                                           doc("b", "Iron Man l 720p", duration=0)]), [])
 
+    def test_subtitles_before_quality_are_not_removed_or_merged(self):
+        first = "Spider-Man l No Way Home l 720p l Source"
+        same = "Spider-Man l No Way Home l 1080p l Other"
+        second = "Spider-Man l Far From Home l 1080p l Source"
+        self.assertEqual(quality_title_key(first), "spider man no way home")
+        self.assertEqual(quality_title_key(first), quality_title_key(same))
+        self.assertNotEqual(quality_title_key(first), quality_title_key(second))
+        self.assertNotEqual(quality_title_key("Movie l Original l 720p"), quality_title_key("Movie l 1080p"))
+        self.assertNotEqual(quality_title_key("Movie l [The Cut] l 720p"), quality_title_key("Movie l 1080p"))
+        self.assertEqual(api._group_title(first), "Spider-Man | No Way Home")
+        self.assertEqual(api._quality_description("", "", first), ("720p · Source", 720))
+        rows = [doc("a", first), doc("b", same), doc("c", second)]
+        plans = auto_group_plan(rows)
+        self.assertEqual(len(plans), 1)
+        self.assertEqual({fid for fid, _ in plans[0]["items"]}, {"a", "b"})
+        self.assertFalse(api._join_compatible({"group_type": "quality", "file_ids": ["a", "b"]},
+                                               rows[2], {r["_id"]: r for r in rows}))
+        self.assertEqual(auto_group_plan([rows[0], rows[2]]), [])
+
+    def test_unmarked_separated_suffixes_are_not_guessed(self):
+        rows = [doc("a", "Movie | WEB-DL"), doc("b", "Movie | WEB-DL | 720p"),
+                doc("c", "360p | Movie | Sky")]
+        self.assertTrue(ambiguous_release(rows[0]["file_name"]))
+        self.assertTrue(ambiguous_release(rows[2]["file_name"]))
+        self.assertFalse(ambiguous_release(rows[1]["file_name"]))
+        self.assertEqual(quality_title_key(rows[0]["file_name"]), quality_title_key(rows[1]["file_name"]))
+        self.assertEqual(auto_group_plan(rows), [])
+        self.assertFalse(api._join_compatible({"group_type": "quality", "file_ids": ["b"]}, rows[0],
+                                               {"b": rows[1]}))
+        self.assertFalse(api._join_compatible({"group_type": "quality", "file_ids": ["a"]}, rows[1],
+                                               {"a": rows[0]}))
+        self.assertFalse(ambiguous_release("Movie | 2024"))
+        self.assertTrue(ambiguous_release("Movie | A Very Long Separated Subtitle With Several More Words"))
+        self.assertTrue(ambiguous_release("Movie | 🔥"))
+        self.assertEqual(auto_group_plan([doc("x", "Movie | 🔥"), doc("y", "Movie 720p")]), [])
+        self.assertFalse(ambiguous_release("Show | S01E01 | Source"))
+
     def test_preview_signature_distinguishes_reused_group_ids(self):
         group = {"_id": "7", "name": "Film", "file_ids": ["a", "b"], "instance_id": "first"}
         replacement = {**group, "instance_id": "second"}
@@ -263,16 +301,16 @@ class GroupingUnitTests(unittest.TestCase):
         self.assertEqual(api._preview_write_filter(group, True)["instance_id"], {"$eq": "first"})
 
     def test_generic_separated_labels_match_without_known_uploader_names(self):
-        names = ["Title Name | 720p", "Title Name | NewSource", "Title Name l Brand99",
-                 "Title Name | कोई नाम.mkv", "360p l Title Name"]
+        names = ["Title Name | 720p", "Title Name | 720p | NewSource", "Title Name l 720p l Brand99",
+                 "Title Name | 720p | कोई नाम.mkv", "360p l Title Name"]
         rows = [doc(str(i), n) for i, n in enumerate(names)]
         self.assertEqual({quality_title_key(n) for n in names}, {"title name"})
         plan = auto_group_plan(rows)
         self.assertEqual((len(plan), len(plan[0]["items"])), (1, 5))
         card = api.group_results(api._build_results_list(rows, "none"))[0]
         self.assertEqual({c["label"] for c in card["chips"]},
-                         {"720p", "NewSource", "Brand99", "कोई नाम", "360p"})
-        self.assertEqual(api._quality_description("", "1920×1080", "Title Name | NewSource.mkv"),
+                         {"720p", "720p · NewSource", "720p · Brand99", "720p · कोई नाम", "360p"})
+        self.assertEqual(api._quality_description("", "1920×1080", "Title Name | 720p | NewSource.mkv"),
                          ("1080p · NewSource", 1080))
         self.assertEqual(auto_group_plan([rows[0], doc("other", names[1], duration=3599)]), [])
         self.assertEqual(auto_group_plan([doc("a", names[0], duration=0), doc("b", names[1], duration=0)]), [])
@@ -451,21 +489,45 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.cols["cloud"].find_one({"_id": "b"}))["group_id"], group["_id"])
         self.assertEqual((await self.cols["archive"].find_one({"_id": "c"}))["group_id"], group["_id"])
 
-    async def test_scan_and_rescan_group_user_filename_examples(self):
+    async def test_scan_and_rescan_leave_ambiguous_suffixes_for_manual_grouping(self):
         names = ["Iron Man l 720p", "Iron Man l 1080p", "Iron Man l 480p", "360p l Iron Man",
                  "Iron Man l RandomSource", "Iron Man l UnTuch", "Iron Man l FreeMasx", "Iron Man l AnotherLabel"]
         await self.insert_files(*(doc(str(i), name, ("primary", "cloud", "archive")[i % 3])
-                                  for i, name in enumerate(names[:7])))
+                                  for i, name in enumerate(names)))
         await api._scan_all_groups()
         self.assertEqual(api.SCAN_STATE.get("error"), "")
         group = await self.groups.find_one({})
         self.assertEqual((group["group_type"], group["name"]), ("quality", "Iron Man"))
-        self.assertEqual(set(group["file_ids"]), {str(i) for i in range(7)})
-        await self.insert_files(doc("7", names[7], "cloud"))
+        self.assertEqual(set(group["file_ids"]), {str(i) for i in range(4)})
         await api._scan_all_groups()
         self.assertEqual(await self.groups.count_documents({}), 1)
-        self.assertEqual(set((await self.groups.find_one({}))["file_ids"]), {str(i) for i in range(8)})
-        self.assertEqual((await self.cols["cloud"].find_one({"_id": "7"}))["group_id"], group["_id"])
+        self.assertEqual(set((await self.groups.find_one({}))["file_ids"]), {str(i) for i in range(4)})
+        for i in range(4, 8):
+            self.assertNotIn("group_id", await self.cols[("primary", "cloud", "archive")[i % 3]].find_one({"_id": str(i)}))
+        status, result = await self.post("/api/group/save", {"group_id": group["_id"], "items": [{"id": "4"}]})
+        self.assertEqual(status, 200, result)
+        self.assertIn("4", (await self.groups.find_one({"_id": group["_id"]}))["file_ids"])
+
+    async def test_scan_keeps_different_subtitles_separate_and_rejects_ambiguous_join(self):
+        docs = [doc("a1", "Spider-Man l No Way Home l 720p l Source"),
+                doc("a2", "Spider-Man l No Way Home l 1080p l Other", "cloud"),
+                doc("b1", "Spider-Man l Far From Home l 720p l Source", "archive"),
+                doc("b2", "Spider-Man l Far From Home l 1080p l Other"),
+                doc("uncertain", "Spider-Man l No Way Home", "cloud")]
+        await self.insert_files(*docs)
+        await api._scan_all_groups()
+        self.assertEqual(api.SCAN_STATE.get("error"), "")
+        groups = await self.groups.find({}).to_list(length=10)
+        self.assertEqual({frozenset(group["file_ids"]) for group in groups},
+                         {frozenset(("a1", "a2")), frozenset(("b1", "b2"))})
+        self.assertNotIn("group_id", await self.cols["cloud"].find_one({"_id": "uncertain"}))
+        await self.insert_files(doc("a3", "Spider-Man l No Way Home l 480p l Brand", "archive"),
+                                doc("b3", "Spider-Man l Far From Home l 480p l Brand", "cloud"))
+        await api._scan_all_groups()
+        groups = await self.groups.find({}).to_list(length=10)
+        self.assertEqual({frozenset(group["file_ids"]) for group in groups},
+                         {frozenset(("a1", "a2", "a3")), frozenset(("b1", "b2", "b3"))})
+        self.assertNotIn("group_id", await self.cols["cloud"].find_one({"_id": "uncertain"}))
 
     async def test_scan_and_live_join_l_separated_quality_and_source(self):
         await self.insert_files(doc("a", "Iron Man l 720p l ullu"),

@@ -34,7 +34,7 @@ from web.media_cards import MEDIA_CARD_JS
 from web.brand import BRAND_MARKUP, BRAND_CSS
 from web.player_assets import PLAYER_UI
 from web.grouping import (AUTO_QUALITY_MAX, AUTO_SERIES_MAX, GROUP_TYPES,
-                          ambiguous_episode, auto_group_plan, duration_seconds, episode_identity, filename_release_label, group_type,
+                          ambiguous_episode, ambiguous_release, auto_group_plan, duration_seconds, episode_identity, filename_release_label, group_type,
                           order_series, quality_title_key, series_key, series_title, strip_release_segments)
 
 logger = logging.getLogger(__name__)
@@ -523,7 +523,9 @@ def _join_compatible(group, incoming, members):
     if not ids or any(fid not in members for fid in ids):
         return False
     name = _row_name(incoming)
-    if ambiguous_episode(name) or any(ambiguous_episode(_row_name(members[fid])) for fid in ids):
+    if (ambiguous_episode(name) or ambiguous_release(name)
+            or any(ambiguous_episode(_row_name(members[fid])) or ambiguous_release(_row_name(members[fid]))
+                   for fid in ids)):
         return False
     episode = episode_identity(name)
     if group_type(group) == "series":

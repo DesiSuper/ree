@@ -48,6 +48,7 @@ body.light .inline-player-chip[aria-current="true"],html.light .inline-player-ch
 .inline-player-action-btn[hidden]{display:none}
 .inline-player-action-btn:hover{border-color:var(--accent);color:var(--accent);background:var(--bg2)}
 .inline-player-action-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.inline-player-open-btn{white-space:normal;line-height:1.25}
 .inline-player-note{color:var(--muted);font-size:11px;line-height:1.4;text-align:center}
 @media(max-width:500px){.inline-player-backdrop{padding:10px}.inline-player-card{border-radius:14px}.inline-player-head{padding:12px 13px}.inline-player-switcher{padding:13px 13px 12px}.inline-player-actions{padding:11px 13px 13px}.inline-player-screen video{max-height:50vh}}
 @media(max-width:340px){.inline-player-switch-row,.inline-player-btn-row{grid-template-columns:1fr}}
@@ -175,6 +176,7 @@ function inlinePlayerDownloadLink(download,streamUrl){
         if(target){copy.dataset.url=target;copy.hidden=false;copy.textContent='🔗 Copy link';}
         else{copy.hidden=true;delete copy.dataset.url;}
     }
+    inlinePlayerAdaptCopyButton();
 }
 var inlinePlayerCopyTimer=null;
 function inlinePlayerCopyLink(){
@@ -196,6 +198,23 @@ function inlinePlayerCopyLink(){
         try{document.execCommand('copy');done();}catch(_){}
         document.body.removeChild(ta);
     }
+}
+function inlinePlayerOpenExternal(){
+    var copy=document.getElementById('inlinePlayerCopy');
+    var url=(copy&&copy.dataset&&copy.dataset.url)||window.location.href;
+    var tg=window.Telegram&&window.Telegram.WebApp;
+    if(tg&&typeof tg.openLink==='function'){try{tg.openLink(url);return;}catch(_){}}
+    window.open(url,'_blank','noopener');
+}
+function inlinePlayerAdaptCopyButton(){
+    var copy=document.getElementById('inlinePlayerCopy');
+    if(!copy||!inlinePlayerWatch)return;
+    var tg=window.Telegram&&window.Telegram.WebApp;
+    if(!(tg&&typeof tg.initData==='string'&&tg.initData.length>0))return;
+    copy.textContent='\u{1F310} Open in browser';
+    copy.title='Open in other browser';
+    copy.classList.add('inline-player-open-btn');
+    copy.onclick=function(e){e.preventDefault();inlinePlayerOpenExternal();};
 }
 async function inlinePlayerPrepareStream(fileId,recycle){
     var endpoint=inlinePlayerWatch?'/api/watch/switch':(recycle?'/api/recycle/stream':'/setup_stream');

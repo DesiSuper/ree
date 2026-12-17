@@ -168,6 +168,142 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('data-fid="b"', html_body)
         self.assertIn('▶ 1080p', html_body)
 
+    async def _bulk_fixture(self, group_id='31', missing=False):
+        group = {'_id': group_id, 'name': 'Bulk Series', 'group_type': 'series',
+                 'file_ids': ['bulk-e1', 'bulk-e2'], 'episode_order': ['bulk-e1', 'bulk-e2']}
+        await self.groups.insert_one(group)
+        docs = [{'_id': 'bulk-e1', 'file_name': 'Series S01E01 720p', 'meta': {'w': 1280, 'h': 720}}]
+        if not missing:
+            docs.append({'_id': 'bulk-e2', 'file_name': 'Series S01E02 1080p', 'meta': {'w': 1920, 'h': 1080}})
+        await self.cols['primary'].insert_many(docs)
+        response = await self.client.get('/api/post/bulk/groups')
+        data = await response.json()
+        info = next(g for g in data['groups'] if g['id'] == group_id)
+        item = {'id': group_id, 'title': 'Reviewed title', 'category': 'Web Series',
+                'description': 'Reviewed description', 'signature': info['signature']}
+        return item
+
+    async def test_bulk_groups_are_paginated_and_read_only(self):
+        await self.groups.insert_many([{'_id': f'{i:03}', 'name': f'Group {i}', 'file_ids': ['a','b']}
+                                       for i in range(101)])
+        ids, cursor = [], ''
+        while True:
+            r = await self.client.get('/api/post/bulk/groups', params={'after': cursor})
+            self.assertEqual(r.status, 200)
+            data = await r.json()
+            ids.extend(g['id'] for g in data['groups'])
+            cursor = data['next']
+            if not cursor: break
+        self.assertEqual(len(ids), 101)
+        self.assertEqual(len(set(ids)), 101)
+        self.assertEqual(await self.posts.count_documents({}), 0)
+        self.assertEqual((await self.client.get('/api/post/bulk/groups?after=wrong')).status, 400)
+
+    async def test_bulk_requires_auth_and_complete_details_before_any_write(self):
+        item = await self._bulk_fixture()
+        with patch.object(post, 'get_auth', AsyncMock(return_value=('user', 5))):
+            self.assertEqual((await self.client.get('/api/post/bulk/groups')).status, 403)
+            self.assertEqual((await self.client.post('/api/post/bulk/publish', json={'groups': [item]})).status, 403)
+            self.assertEqual((await self.client.get('/admin/bulk_posts', allow_redirects=False)).status, 302)
+        for replacement in ({'description': ''}, {'category': ''}, {'title': ' '}, {'signature': 'bad'}):
+            bad = dict(item, **replacement)
+            result = await self.client.post('/api/post/bulk/publish', json={'groups': [item, bad]})
+            self.assertEqual(result.status, 400)
+        self.assertEqual(await self.posts.count_documents({}), 0)
+
+    async def test_bulk_publish_creates_group_snapshot_and_retry_is_idempotent(self):
+        item = await self._bulk_fixture()
+        r = await self.client.post('/api/post/bulk/publish', json={'groups': [item]})
+        self.assertEqual(r.status, 200)
+        result = (await r.json())['results'][0]
+        self.assertEqual(result['status'], 'created')
+        doc = await self.posts.find_one({'_id': ObjectId(result['post_id'])})
+        self.assertEqual((doc['title'], doc['description'], doc['category'], doc['source_group_id']),
+                         ('Reviewed title', 'Reviewed description', 'Web Series', '31'))
+        self.assertEqual([(v['heading'], v['custom_name']) for v in doc['videos']], [('S01E01', '720p'), ('S01E02', '1080p')])
+        again = await self.client.post('/api/post/bulk/publish', json={'groups': [item]})
+        self.assertEqual((await again.json())['results'][0]['status'], 'exists')
+        self.assertEqual(await self.posts.count_documents({}), 1)
+        listing = await (await self.client.get('/api/post/bulk/groups')).json()
+        self.assertTrue(listing['groups'][0]['published'])
+        page = await self.client.get('/post/' + result['post_id'])
+        self.assertIn('data-fid="bulk-e1"', await page.text())
+
+    async def test_bulk_simultaneous_requests_do_not_duplicate(self):
+        item = await self._bulk_fixture()
+        calls = [self.client.post('/api/post/bulk/publish', json={'groups': [item]}) for _ in range(2)]
+        replies = await asyncio.gather(*calls)
+        statuses = [(await r.json())['results'][0]['status'] for r in replies]
+        self.assertEqual(sorted(statuses), ['created', 'exists'])
+        self.assertEqual(await self.posts.count_documents({}), 1)
+
+    async def test_bulk_skips_missing_files_and_changed_groups(self):
+        item = await self._bulk_fixture(missing=True)
+        r = await self.client.post('/api/post/bulk/publish', json={'groups': [item]})
+        result = (await r.json())['results'][0]
+        self.assertEqual(result['status'], 'error')
+        self.assertIn('missing files', result['error'])
+        self.assertEqual(await self.posts.count_documents({}), 0)
+        await self.groups.update_one({'_id': '31'}, {'$set': {'name': 'Changed'}})
+        r = await self.client.post('/api/post/bulk/publish', json={'groups': [item]})
+        self.assertIn('changed', (await r.json())['results'][0]['error'])
+        self.assertEqual(await self.posts.count_documents({}), 0)
+
+    async def test_bulk_partial_failure_does_not_hide_success(self):
+        good = await self._bulk_fixture()
+        await self.groups.insert_one({'_id': '32', 'name': 'Empty', 'file_ids': []})
+        listing = await (await self.client.get('/api/post/bulk/groups')).json()
+        sig = next(g['signature'] for g in listing['groups'] if g['id'] == '32')
+        bad = dict(good, id='32', signature=sig)
+        r = await self.client.post('/api/post/bulk/publish', json={'groups': [good, bad]})
+        results = (await r.json())['results']
+        self.assertEqual([x['status'] for x in results], ['created', 'error'])
+        self.assertEqual(await self.posts.count_documents({}), 1)
+
+    async def test_bulk_does_not_publish_if_group_changes_during_snapshot(self):
+        item = await self._bulk_fixture()
+        original = post._post_group_snapshot
+        async def change_group(group):
+            snapshot = await original(group)
+            await self.groups.update_one({'_id': group['_id']}, {'$set': {'name': 'Changed during load'}})
+            return snapshot
+        with patch.object(post, '_post_group_snapshot', side_effect=change_group):
+            response = await self.client.post('/api/post/bulk/publish', json={'groups': [item]})
+        result = (await response.json())['results'][0]
+        self.assertEqual(result['status'], 'error')
+        self.assertIn('changed', result['error'])
+        self.assertEqual(await self.posts.count_documents({}), 0)
+
+    async def test_bulk_race_duplicate_key_is_reported_as_already_published(self):
+        from pymongo.errors import DuplicateKeyError
+        item = await self._bulk_fixture()
+        original_insert = self.posts.insert_one
+        async def concurrent_insert(doc):
+            await original_insert(doc)
+            raise DuplicateKeyError('simulated concurrent insert')
+        with patch.object(self.posts, 'insert_one', side_effect=concurrent_insert):
+            response = await self.client.post('/api/post/bulk/publish', json={'groups': [item]})
+        self.assertEqual((await response.json())['results'][0]['status'], 'exists')
+        self.assertEqual(await self.posts.count_documents({}), 1)
+
+    async def test_bulk_rejects_invalid_batch_without_writing_any_posts(self):
+        item = await self._bulk_fixture()
+        cases = [[], [item]*26, [item, item], [dict(item, category='unknown')],
+                 [dict(item, title='x'*251)], [dict(item, description='x'*4001)]]
+        for groups in cases:
+            response = await self.client.post('/api/post/bulk/publish', json={'groups': groups})
+            self.assertEqual(response.status, 400)
+        self.assertEqual(await self.posts.count_documents({}), 0)
+
+    async def test_bulk_existing_unrelated_post_id_is_never_overwritten(self):
+        item = await self._bulk_fixture()
+        await self.posts.insert_one({'_id': post._group_post_id(item['id']), 'title': 'Existing unrelated'})
+        listing = await (await self.client.get('/api/post/bulk/groups')).json()
+        self.assertTrue(listing['groups'][0]['conflict'])
+        r = await self.client.post('/api/post/bulk/publish', json={'groups': [item]})
+        self.assertIn('conflict', (await r.json())['results'][0]['error'])
+        self.assertEqual((await self.posts.find_one({}))['title'], 'Existing unrelated')
+
     async def test_inline_setup_signed_ranges_and_normal_download(self):
         await self.cols["primary"].insert_one({"_id": "stored-id", "file_ref": "telegram-ref", "file_name": "movie.mp4"})
         response = await self.client.post('/setup_stream', json={"file_id": "stored-id", "mode": "inline"})

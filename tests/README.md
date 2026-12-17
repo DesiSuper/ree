@@ -358,3 +358,22 @@ or restart the bot. The admin help entry disappears on restart; indexing, search
 streaming and shared metadata/probe helpers remain installed. The regression
 tests for the plugin skip if it has been removed. Live Telegram and MongoDB
 behavior must still be verified separately.
+
+## Post group picker
+
+The post editor can import a snapshot of a saved quality or series group. It
+keeps existing edits, skips duplicate file IDs, warns about missing members, and
+lets the admin edit labels, ordering and category before publishing. Saved posts
+do not automatically follow later group changes. The group import endpoint is
+admin-only and refuses oversized groups rather than silently truncating them.
+Python integration tests cover ordering, missing members, permissions, failure
+and publishing. An optional DOM integration test can be run against
+`tests/group_ui_fixture.py` with Node and `jsdom` available:
+
+```sh
+# In one terminal: .venv/bin/python tests/group_ui_fixture.py
+# In another (with jsdom installed):
+node tests/post_group_ui_check.cjs
+```
+
+The DOM test does not replace testing layout in a real mobile browser.

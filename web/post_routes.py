@@ -11,6 +11,8 @@ from web.web_assets import build_page, get_auth, fast_json, DIRECTORY_CSS, DEFAU
 from web.post_editor import build_post_editor, post_image_src
 from web.catalog_cards import render_catalog_card
 from web.catalog_search import CATALOG_PAGE_SIZE, catalog_page
+from web import search_api
+from web.grouping import group_type, order_series
 
 post_routes = web.RouteTableDef()
 
@@ -48,6 +50,59 @@ async def create_post_page(req):
         return web.HTTPFound('/dashboard')
     body = build_post_editor(err=req.query.get('err', ''), msg=req.query.get('msg', ''))
     return build_page("Create Post", body, "", "posts", role)
+
+
+@post_routes.get('/api/post/group')
+async def api_post_group(req):
+    """Return an editable snapshot of every available member of a saved group."""
+    role, _ = await get_auth(req)
+    if role != 'admin':
+        return web.json_response({'error': 'Admin only.'}, status=403, dumps=fast_json)
+    gid = str(req.query.get('id') or '').strip().lstrip('#')
+    if not re.fullmatch(r'[0-9]{1,64}', gid):
+        return web.json_response({'error': 'Invalid group number.'}, status=400, dumps=fast_json)
+    try:
+        group = await search_api.groups.find_one({'_id': gid})
+        if not group:
+            return web.json_response({'error': 'Group not found. Search again.'}, status=404, dumps=fast_json)
+        ids = list(dict.fromkeys(str(fid) for fid in (group.get('file_ids') or []) if fid))
+        if len(ids) > 1000:
+            return web.json_response({'error': 'This group has more than 1000 files; add files manually instead.'}, status=400, dumps=fast_json)
+        remaining, docs = set(ids), {}
+        columns = search_api.FILE_COLLECTIONS
+        # Prefer the canonical Master record, then find any missing source copies.
+        for name in sorted(columns, key=lambda value: value != 'master'):
+            if not remaining:
+                break
+            async for doc in columns[name].find({'_id': {'$in': list(remaining)}}, search_api.FILE_PROJECTION):
+                docs[doc['_id']] = doc
+                remaining.discard(doc['_id'])
+        live = [{'file_id': fid, 'name': str(docs[fid].get('file_name') or 'Untitled file')}
+                for fid in ids if fid in docs]
+        kind = group_type(group)
+        if kind == 'series':
+            live = order_series(live, group)
+        else:
+            live.sort(key=lambda row: (search_api._switch_quality(docs[row['file_id']])[0], row['name'].casefold()))
+        files = []
+        for row in live:
+            _, quality = search_api._switch_quality(docs[row['file_id']])
+            heading = (row.get('episode_label') or row['name']) if kind == 'series' else 'Download Links'
+            files.append({'file_id': row['file_id'], 'name': row['name'], 'heading': heading,
+                          'label': quality or ('Play' if kind == 'series' else row['name'])})
+        cover = str(group.get('thumb_url') or '')
+        if not post_image_src(cover):
+            cover_doc = docs.get(group.get('thumb_fid')) or {}
+            cover = str(cover_doc.get('thumb_url') or '')
+        if not post_image_src(cover):
+            cover = ''
+        return web.json_response({'group': {'id': gid, 'name': search_api._display_group_name(group, docs.values()),
+                                           'type': kind, 'cover': cover},
+                                  'videos': files, 'missing': len(remaining)}, dumps=fast_json,
+                                 headers={'Cache-Control': 'no-store'})
+    except Exception:
+        search_api.logger.exception('Could not prepare post group')
+        return web.json_response({'error': 'Could not load the group. Please retry.'}, status=503, dumps=fast_json)
 
 
 @post_routes.get('/admin/edit_post/{id}')

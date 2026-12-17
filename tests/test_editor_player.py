@@ -73,6 +73,101 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
         await self.client.close()
         self.mongo.close()
 
+    async def test_post_group_import_orders_series_and_preserves_custom_labels(self):
+        await self.groups.insert_one({'_id': '23', 'name': 'Example Series', 'group_type': 'series',
+            'file_ids': ['e2', 'e1', 'missing'], 'episode_order': ['e1', 'e2', 'missing'],
+            'episode_labels': [{'id': 'e1', 'label': 'First episode'}], 'thumb_url': 'TG_ID:cover123'})
+        await self.cols['archive'].insert_many([
+            {'_id': 'e1', 'file_name': 'Example S01E01 720p.mp4', 'meta': {'w': 1280, 'h': 720}},
+            {'_id': 'e2', 'file_name': 'Example S01E02 1080p.mp4', 'meta': {'w': 1920, 'h': 1080}},
+        ])
+        response = await self.client.get('/api/post/group?id=23')
+        self.assertEqual(response.status, 200)
+        data = await response.json()
+        self.assertEqual((data['group']['name'], data['group']['type'], data['group']['cover']), ('Example Series', 'series', 'TG_ID:cover123'))
+        self.assertEqual(data['missing'], 1)
+        self.assertEqual([(v['file_id'], v['heading'], v['label']) for v in data['videos']],
+                         [('e1', 'First episode', '720p'), ('e2', 'S01E02', '1080p')])
+        self.assertEqual(response.headers['Cache-Control'], 'no-store')
+
+    async def test_post_group_series_variants_same_episode_keep_same_heading(self):
+        await self.groups.insert_one({'_id': '28', 'name': 'Series', 'group_type': 'series',
+            'file_ids': ['one-high', 'one-low', 'two'], 'episode_order': ['one-low', 'one-high', 'two']})
+        await self.cols['primary'].insert_many([
+            {'_id': 'one-low', 'file_name': 'Series S01E01 720p', 'meta': {'w': 1280, 'h': 720}},
+            {'_id': 'one-high', 'file_name': 'Series S01E01 1080p', 'meta': {'w': 1920, 'h': 1080}},
+            {'_id': 'two', 'file_name': 'Series S01E02 720p', 'meta': {'w': 1280, 'h': 720}},
+        ])
+        data = await (await self.client.get('/api/post/group?id=28')).json()
+        self.assertEqual([(v['heading'], v['label']) for v in data['videos']],
+                         [('S01E01', '720p'), ('S01E01', '1080p'), ('S01E02', '720p')])
+
+    async def test_post_group_uses_saved_member_cover_when_no_custom_cover(self):
+        await self.groups.insert_one({'_id': '29', 'name': 'Cover', 'group_type': 'quality',
+                                      'file_ids': ['a'], 'thumb_fid': 'a'})
+        await self.cols['primary'].insert_one({'_id': 'a', 'file_name': 'Cover 720p', 'thumb_url': 'TG_ID:poster'})
+        data = await (await self.client.get('/api/post/group?id=29')).json()
+        self.assertEqual(data['group']['cover'], 'TG_ID:poster')
+
+    async def test_post_group_import_quality_and_unidentified_episode(self):
+        await self.groups.insert_many([
+            {'_id': '24', 'name': 'A movie', 'group_type': 'quality', 'file_ids': ['high', 'low']},
+            {'_id': '25', 'name': 'A series', 'group_type': 'series', 'file_ids': ['mystery']},
+        ])
+        await self.cols['primary'].insert_many([
+            {'_id': 'high', 'file_name': 'A movie 1080p mp4', 'meta': {'w': 1920, 'h': 1080}},
+            {'_id': 'low', 'file_name': 'A movie 480p mp4', 'meta': {'w': 854, 'h': 480}, 'quality_override': 'Special'},
+            {'_id': 'mystery', 'file_name': 'Special interview.mp4'},
+        ])
+        quality = await (await self.client.get('/api/post/group?id=24')).json()
+        self.assertEqual([(v['file_id'], v['heading'], v['label']) for v in quality['videos']],
+                         [('low', 'Download Links', 'Special'), ('high', 'Download Links', '1080p')])
+        series = await (await self.client.get('/api/post/group?id=25')).json()
+        self.assertEqual(series['videos'][0]['heading'], 'Special interview.mp4')
+        self.assertEqual(series['videos'][0]['label'], 'Play')
+
+    async def test_post_group_import_validates_and_is_admin_only(self):
+        self.assertEqual((await self.client.get('/api/post/group?id=no')).status, 400)
+        self.assertEqual((await self.client.get('/api/post/group?id=99')).status, 404)
+        await self.groups.insert_one({'_id': '2', 'file_ids': [str(n) for n in range(1001)]})
+        self.assertEqual((await self.client.get('/api/post/group?id=2')).status, 400)
+        with patch.object(post, 'get_auth', AsyncMock(return_value=('user', 2))):
+            self.assertEqual((await self.client.get('/api/post/group?id=2')).status, 403)
+
+    async def test_post_group_import_database_failure_is_not_a_partial_success(self):
+        await self.groups.insert_one({'_id': '26', 'name': 'Test', 'file_ids': ['one']})
+        with patch.object(self.cols['primary'], 'find', side_effect=RuntimeError('offline')), \
+             self.assertLogs('web.search_api', level='ERROR'):
+            resp = await self.client.get('/api/post/group?id=26')
+        self.assertEqual(resp.status, 503)
+        self.assertNotIn('videos', await resp.json())
+
+    async def test_post_group_snapshot_saves_and_renders_playable_buttons(self):
+        await self.groups.insert_one({'_id': '27', 'name': 'Film', 'group_type': 'quality', 'file_ids': ['a', 'b']})
+        await self.cols['primary'].insert_many([
+            {'_id': 'a', 'file_name': 'Film 720p', 'meta': {'w': 1280, 'h': 720}},
+            {'_id': 'b', 'file_name': 'Film 1080p', 'meta': {'w': 1920, 'h': 1080}},
+        ])
+        data = await (await self.client.get('/api/post/group?id=27')).json()
+        form = FormData()
+        for key, value in [('title', 'Film'), ('description', 'About this film'), ('category', 'Movies')]:
+            form.add_field(key, value)
+        for v in data['videos']:
+            for key, value in [('video_id', v['file_id']), ('video_heading', v['heading']), ('video_name', v['label'])]:
+                form.add_field(key, value)
+        # Multipart is mandatory even without uploaded artwork.
+        form.add_field('unused', b'1', filename='unused.txt')
+        response = await self.client.post('/api/post/publish', data=form, headers={'Accept': 'application/json'})
+        self.assertEqual(response.status, 200)
+        saved = await self.posts.find_one({'title': 'Film'})
+        self.assertEqual([v['custom_name'] for v in saved['videos']], ['720p', '1080p'])
+        await self.groups.delete_one({'_id': '27'})
+        page = await self.client.get('/post/' + str(saved['_id']))
+        html_body = await page.text()
+        self.assertIn('data-fid="a"', html_body)
+        self.assertIn('data-fid="b"', html_body)
+        self.assertIn('▶ 1080p', html_body)
+
     async def test_inline_setup_signed_ranges_and_normal_download(self):
         await self.cols["primary"].insert_one({"_id": "stored-id", "file_ref": "telegram-ref", "file_name": "movie.mp4"})
         response = await self.client.post('/setup_stream', json={"file_id": "stored-id", "mode": "inline"})

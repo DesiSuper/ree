@@ -64,7 +64,7 @@ class SwitchTests(unittest.IsolatedAsyncioTestCase):
         await self.add("cloud", "q720", "Aurora Rising 720p.mkv", 720, file_size=1400 * 1024 * 1024)
         await self.add("archive", "q1080", "Aurora Rising 1080p.mkv", 1080, file_size=3 * 1024 * 1024 * 1024)
         await self.groups.insert_one({"_id": "11", "num": 11, "name": "Aurora Rising", "group_type": "quality",
-                                      "members": ["q1080", "q480", "q720"]})
+                                      "file_ids": ["q1080", "q480", "q720"]})
         response, data = await self.get("q720")
         self.assertEqual(response.status, 200)
         self.assertEqual(response.headers["Cache-Control"], "no-store")
@@ -82,7 +82,7 @@ class SwitchTests(unittest.IsolatedAsyncioTestCase):
             await self.add("primary", fid, f"The Long Way Home {episode}.mp4", 1080)
         await self.groups.insert_one({
             "_id": "12", "num": 12, "name": "The Long Way Home <b>", "group_type": "series",
-            "members": ["s1", "s2", "s3"], "episode_order": ["s3", "s1", "s2"],
+            "file_ids": ["s1", "s2", "s3"], "episode_order": ["s3", "s1", "s2"],
             "episode_labels": [{"id": "s1", "label": "S01E01"}, {"id": "s3", "label": "Finale"}]})
         _, data = await self.get("s1")
         self.assertEqual(data["group"]["type"], "series")
@@ -103,7 +103,7 @@ class SwitchTests(unittest.IsolatedAsyncioTestCase):
                 members.append(fid)
                 await self.add("cloud", fid, f"Show S01E0{episode} {suffix}p.mkv", height)
         await self.groups.insert_one({"_id": "70", "name": "Show", "group_type": "series",
-                                      "members": members})
+                                      "file_ids": members})
         _, data = await self.get("e2-720")
         self.assertEqual([episode["label"] for episode in data["episodes"]],
                          ["S01E01", "S01E02", "S01E03"])
@@ -124,7 +124,7 @@ class SwitchTests(unittest.IsolatedAsyncioTestCase):
         await self.add("primary", "e1a", "Show S01E01 720p.mkv", 720)
         await self.add("primary", "e1b", "Show S01E01 1080p.mkv", 1080)
         await self.groups.insert_one({"_id": "71", "name": "Show", "group_type": "series",
-                                      "members": ["u1", "u2", "e1a", "e1b"]})
+                                      "file_ids": ["u1", "u2", "e1a", "e1b"]})
         _, data = await self.get("u1")
         self.assertEqual(len(data["episodes"]), 3)
         self.assertEqual(sum(len(episode["items"]) for episode in data["episodes"]), 4)
@@ -135,7 +135,7 @@ class SwitchTests(unittest.IsolatedAsyncioTestCase):
         await self.add("primary", "l2", "Show S01E01 1080p.mkv", 1080)
         await self.add("primary", "l3", "Show S01E02 720p.mkv", 720)
         await self.groups.insert_one({"_id": "72", "name": "Show", "group_type": "series",
-                                      "members": ["l1", "l2", "l3"],
+                                      "file_ids": ["l1", "l2", "l3"],
                                       "episode_labels": [{"id": "l2", "label": "Pilot"}]})
         _, data = await self.get("l1")
         self.assertEqual(data["episodes"][0]["label"], "Pilot")
@@ -145,19 +145,71 @@ class SwitchTests(unittest.IsolatedAsyncioTestCase):
         await self.add("primary", "o1", "Movie.mkv", 480)
         await self.add("primary", "o2", "Movie.mkv", 480, quality_override="4K HDR")
         await self.groups.insert_one({"_id": "20", "name": "Movie", "group_type": "quality",
-                                      "members": ["o1", "o2"]})
+                                      "file_ids": ["o1", "o2"]})
         _, data = await self.get("o1")
         labels = {item["file_id"]: item["label"] for item in data["items"]}
         self.assertEqual(labels["o2"], "4K HDR")
+
+    async def test_override_controls_sort_and_unknown_override_uses_video_metadata(self):
+        await self.add("primary", "low", "Movie 720p.mkv", 720)
+        await self.add("primary", "high", "Movie 360p.mkv", 360, quality_override="4K HDR")
+        await self.add("primary", "mid", "Movie 480p.mkv", 1080, quality_override="WEB-DL")
+        await self.groups.insert_one({"_id": "21", "group_type": "quality", "file_ids": ["high", "low", "mid"]})
+        _, data = await self.get("low")
+        self.assertEqual([item["file_id"] for item in data["items"]], ["low", "mid", "high"])
+        self.assertEqual([item["label"] for item in data["items"]], ["720p", "WEB-DL", "4K HDR"])
+
+    async def test_combined_episode_does_not_get_merged_into_single_episode(self):
+        for fid, name in (("one", "Show S01E01 720p.mkv"),
+                          ("two", "Show S01E02 720p.mkv"),
+                          ("both", "Show S01E01-E02 1080p.mkv")):
+            await self.add("primary", fid, name, 720)
+        await self.groups.insert_one({"_id": "22", "group_type": "series", "file_ids": ["one", "two", "both"]})
+        _, data = await self.get("both")
+        self.assertEqual(data["group"]["episode_count"], 3)
+        self.assertEqual(sorted(len(ep["items"]) for ep in data["episodes"]), [1, 1, 1])
+        current = next(ep for ep in data["episodes"] if ep["current"])
+        self.assertEqual(current["items"][0]["file_id"], "both")
+
+    async def test_filename_release_labels_are_visible_without_inventing_resolution(self):
+        await self.add("primary", "sky", "Iron Man l RandomSource", None)
+        await self.add("cloud", "untuch", "Iron Man l UnTuch", 720)
+        await self.add("archive", "hd", "360p l Iron Man", None)
+        await self.groups.insert_one({"_id": "23", "group_type": "quality", "file_ids": ["sky", "untuch", "hd"]})
+        _, data = await self.get("sky")
+        labels = {item["file_id"]: item["label"] for item in data["items"]}
+        self.assertEqual(labels, {"sky": "", "untuch": "720p", "hd": "360p"})
+        self.assertEqual([item["file_id"] for item in data["items"]], ["hd", "untuch", "sky"])
+
+    async def test_switch_items_expose_quality_identity_separate_from_display_label(self):
+        await self.add("primary", "a", "Show S01E01 l 720p l SourceA", 720)
+        await self.add("cloud", "b", "Show S01E02 l 720p l SourceB", 720)
+        await self.add("cloud", "c", "Show S01E02 l Unknown", None)
+        await self.add("cloud", "d", "Show S01E02 l SomeLabel", 720, quality_override="4K HDR")
+        await self.groups.insert_one({"_id": "25", "group_type": "series", "file_ids": ["a", "b", "c", "d"]})
+        _, data = await self.get("a")
+        items = {i["file_id"]: i for e in data["episodes"] for i in e["items"]}
+        self.assertEqual((items["a"]["label"], items["a"]["quality_key"]), ("720p", "720p"))
+        self.assertEqual((items["b"]["label"], items["b"]["quality_key"]), ("720p", "720p"))
+        self.assertEqual(items["c"]["quality_key"], "")
+        self.assertEqual((items["d"]["label"], items["d"]["quality_key"]), ("4K HDR", "2160p"))
+
+    async def test_multiple_l_segments_show_resolution_and_source(self):
+        await self.add("primary", "a", "Iron Man l 720p l ullu", 720)
+        await self.add("cloud", "b", "Iron Man l 1080p l Other l.mkv", 1080)
+        await self.groups.insert_one({"_id": "24", "group_type": "quality", "file_ids": ["a", "b"]})
+        _, data = await self.get("a")
+        self.assertEqual([(item["file_id"], item["label"]) for item in data["items"]],
+                         [("a", "720p"), ("b", "1080p")])
 
     async def test_stale_group_mark_cannot_expose_another_group(self):
         await self.add("primary", "mine", "Mine.mkv", 720, group_id="999")
         await self.add("primary", "other", "Other.mkv", 1080)
         await self.add("primary", "sibling", "Mine 480p.mkv", 480)
         await self.groups.insert_one({"_id": "30", "name": "Mine", "group_type": "quality",
-                                      "members": ["mine", "sibling"]})
+                                      "file_ids": ["mine", "sibling"]})
         await self.groups.insert_one({"_id": "999", "name": "Other", "group_type": "quality",
-                                      "members": ["other"]})
+                                      "file_ids": ["other"]})
         _, data = await self.get("mine")
         self.assertEqual(data["group"]["id"], "30")
         self.assertEqual([item["file_id"] for item in data["items"]], ["sibling", "mine"])
@@ -167,9 +219,9 @@ class SwitchTests(unittest.IsolatedAsyncioTestCase):
         await self.add("primary", "ep2", "Show S01E02.mp4", 720)
         await self.add("primary", "quality-dup", "Show S01E01 1080p.mp4", 1080)
         await self.groups.insert_one({"_id": "60", "name": "Show", "group_type": "quality",
-                                      "members": ["both", "quality-dup"]})
+                                      "file_ids": ["both", "quality-dup"]})
         await self.groups.insert_one({"_id": "61", "name": "Show", "group_type": "series",
-                                      "members": ["both", "ep2"], "episode_order": ["both", "ep2"]})
+                                      "file_ids": ["both", "ep2"], "episode_order": ["both", "ep2"]})
         _, data = await self.get("both")
         self.assertEqual((data["group"]["id"], data["group"]["type"]), ("61", "series"))
 
@@ -179,7 +231,7 @@ class SwitchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data, {"group": None, "items": []})
         await self.add("primary", "ghost", "Ghost.mkv", 720, group_id="40")
         await self.groups.insert_one({"_id": "40", "name": "Ghost", "group_type": "quality",
-                                      "members": ["ghost", "deleted-file"]})
+                                      "file_ids": ["ghost", "deleted-file"]})
         _, data = await self.get("ghost")
         self.assertEqual(data, {"group": None, "items": []})
 
@@ -188,7 +240,7 @@ class SwitchTests(unittest.IsolatedAsyncioTestCase):
         for index, fid in enumerate(members):
             await self.add("primary", fid, f"Daily Show Episode {index + 1}.mp4", 720)
         await self.groups.insert_one({"_id": "50", "name": "Daily Show", "group_type": "series",
-                                      "members": members})
+                                      "file_ids": members})
         _, data = await self.get(members[-1])
         self.assertTrue(data["group"]["truncated"])
         self.assertEqual(data["group"]["episode_count"], api.SWITCH_EPISODE_LIMIT + 2)
@@ -281,7 +333,7 @@ class SwitchTests(unittest.IsolatedAsyncioTestCase):
         ])
         await self.groups.insert_one({
             "_id": ObjectId(), "num": 1, "name": "3 idiots 2009", "group_type": "quality",
-            "members": ["f720", "f1080"],
+            "file_ids": ["f720", "f1080"],
         })
         signed = sign_params(555)
         qs = dict(part.split("=", 1) for part in signed.split("&"))

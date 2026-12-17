@@ -61,22 +61,24 @@ class RecycleBinTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_restore_puts_file_back_and_rejoins_surviving_group(self):
         await self._file(group_id="7")
-        await self.groups.insert_one({"_id": "7", "members": ["b"], "group_type": "quality"})
+        await self.groups.insert_one({"_id": "7", "instance_id": "original", "file_ids": ["a", "b"], "files": [{"id": "a", "name": "Film 1080p.mkv"}], "group_type": "quality"})
         await db_layer.delete_single_file("a", "primary", deleted_by=1)
+        await self.groups.update_one({"_id": "7"}, {"$pull": {"file_ids": "a", "files": {"id": "a"}}})
         _, docs = await db_layer.list_recycle_files()
         result = await db_layer.restore_recycle_file(str(docs[0]["_id"]))
         self.assertTrue(result["ok"])
         restored = await self.cols["primary"].find_one({"_id": "a"})
         self.assertEqual(restored["file_name"], "Film 1080p.mkv")
         group = await self.groups.find_one({"_id": "7"})
-        self.assertIn("a", group["members"])
+        self.assertIn("a", group["file_ids"])
+        self.assertIn({"id": "a", "name": "Film 1080p.mkv"}, group["files"])
         self.assertEqual(await self.recycle.count_documents({}), 0)
 
     async def test_restore_rebuilds_a_dissolved_two_member_group(self):
         await self._file(group_id="7")
         await self._file(fid="b", name="Film 1080p.mkv", group_id="7")
-        await self.groups.insert_one({"_id": "7", "num": 7, "name": "Film",
-                                      "members": ["a", "b"],
+        await self.groups.insert_one({"_id": "7", "instance_id": "original", "num": 7, "name": "Film",
+                                      "file_ids": ["a", "b"],
                                       "files": [{"id": "a", "name": "Film 720p.mkv"},
                                                 {"id": "b", "name": "Film 1080p.mkv"}],
                                       "group_type": "quality"})
@@ -88,9 +90,59 @@ class RecycleBinTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["ok"])
         group = await self.groups.find_one({"_id": "7"})
         self.assertIsNotNone(group)
-        self.assertEqual(set(group["members"]), {"a", "b"})
+        self.assertEqual(set(group["file_ids"]), {"a", "b"})
         survivor = await self.cols["primary"].find_one({"_id": "b"})
         self.assertEqual(survivor["group_id"], "7")
+
+    async def test_restore_does_not_join_a_reused_group_number(self):
+        await self._file(group_id="7")
+        await self.groups.insert_one({"_id": "7", "instance_id": "original", "file_ids": ["a", "b"]})
+        await db_layer.delete_single_file("a", "primary")
+        await self.groups.delete_one({"_id": "7"})
+        await self.groups.insert_one({"_id": "7", "instance_id": "different", "file_ids": ["x", "y"]})
+        entry = await self.recycle.find_one({"file_id": "a"})
+        result = await db_layer.restore_recycle_file(entry["_id"])
+        self.assertTrue(result["ok"])
+        self.assertEqual((await self.groups.find_one({"_id": "7"}))["file_ids"], ["x", "y"])
+        self.assertNotIn("group_id", await self.cols["primary"].find_one({"_id": "a"}))
+
+    async def test_restore_does_not_rebuild_group_after_survivor_moves(self):
+        await self._file(group_id="7")
+        await self._file(fid="b", group_id="7")
+        await self.groups.insert_one({"_id": "7", "instance_id": "original", "file_ids": ["a", "b"]})
+        await db_layer.delete_single_file("a", "primary")
+        await self.groups.delete_one({"_id": "7"})
+        await self.groups.insert_one({"_id": "8", "instance_id": "different", "file_ids": ["b", "c"]})
+        await self.cols["primary"].update_one({"_id": "b"}, {"$set": {"group_id": "8"}})
+        entry = await self.recycle.find_one({"file_id": "a"})
+        self.assertTrue((await db_layer.restore_recycle_file(entry["_id"]))["ok"])
+        self.assertIsNone(await self.groups.find_one({"_id": "7"}))
+        self.assertEqual((await self.cols["primary"].find_one({"_id": "b"}))["group_id"], "8")
+        self.assertNotIn("group_id", await self.cols["primary"].find_one({"_id": "a"}))
+
+    async def test_restore_respects_explicit_ungroup(self):
+        await self._file(group_id="7")
+        await self._file(fid="b", group_id="7")
+        await self.groups.insert_one({"_id": "7", "instance_id": "original", "file_ids": ["a", "b"]})
+        await db_layer.delete_single_file("a", "primary")
+        await self.groups.delete_one({"_id": "7"})
+        await self.cols["primary"].update_one({"_id": "b"}, {"$set": {"group_auto_excluded": True}, "$unset": {"group_id": ""}})
+        entry = await self.recycle.find_one({"file_id": "a"})
+        self.assertTrue((await db_layer.restore_recycle_file(entry["_id"]))["ok"])
+        self.assertIsNone(await self.groups.find_one({"_id": "7"}))
+        self.assertNotIn("group_id", await self.cols["primary"].find_one({"_id": "a"}))
+
+    async def test_restore_does_not_rebuild_when_any_survivor_copy_is_excluded(self):
+        await self._file(group_id="7")
+        await self._file(fid="b", group_id="7")
+        await self._file("cloud", fid="b", group_auto_excluded=True)
+        await self.groups.insert_one({"_id": "7", "instance_id": "original", "file_ids": ["a", "b"]})
+        await db_layer.delete_single_file("a", "primary")
+        await self.groups.delete_one({"_id": "7"})
+        entry = await self.recycle.find_one({"file_id": "a"})
+        self.assertTrue((await db_layer.restore_recycle_file(entry["_id"]))["ok"])
+        self.assertIsNone(await self.groups.find_one({"_id": "7"}))
+        self.assertNotIn("group_id", await self.cols["primary"].find_one({"_id": "a"}))
 
     async def test_restore_does_not_duplicate_a_live_copy(self):
         await self._file("primary")

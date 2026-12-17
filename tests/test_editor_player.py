@@ -107,7 +107,7 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_upload_revisions_update_file_and_selected_group_cover(self):
         await self.cols['primary'].insert_one({'_id': 'f1', 'file_name': 'Film', 'thumb_url': 'TG_ID:same-photo'})
-        await self.groups.insert_one({'_id': '5', 'members': ['f1'], 'thumb_fid': 'f1', 'thumb_col': 'primary'})
+        await self.groups.insert_one({'_id': '5', 'file_ids': ['f1'], 'thumb_fid': 'f1', 'thumb_col': 'primary'})
         revisions = []
         for _ in range(2):
             fd = FormData()
@@ -131,7 +131,7 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
         store_cols["master"] = master
         for col in store_cols.values():
             await col.insert_one({'_id': 'f1', 'file_name': 'Film'})
-        await self.groups.insert_one({'_id': '5', 'members': ['f1'], 'thumb_fid': 'f1', 'thumb_col': 'master'})
+        await self.groups.insert_one({'_id': '5', 'file_ids': ['f1'], 'thumb_fid': 'f1', 'thumb_col': 'master'})
         fd = FormData()
         fd.add_field('file_id', 'f1')
         fd.add_field('collection', 'primary')
@@ -158,7 +158,7 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
         for fid in ("f1", "f2", "f3"):
             for col in store_cols.values():
                 await col.insert_one({'_id': fid, 'file_name': 'Film ' + fid})
-        await self.groups.insert_one({'_id': '5', 'members': ['f1'], 'thumb_fid': 'f1', 'thumb_col': 'primary'})
+        await self.groups.insert_one({'_id': '5', 'file_ids': ['f1'], 'thumb_fid': 'f1', 'thumb_col': 'primary'})
         with patch.object(api, 'FILE_COLLECTIONS', store_cols), \
                 patch.object(db, 'FILE_COLLECTIONS', store_cols), \
                 patch.object(db, 'COLLECTIONS', {**store_cols, 'actors': self.actors}), \
@@ -173,7 +173,7 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIs(doc.get('master_hidden'), True, key)
             self.assertIsNotNone(await recycle.find_one({'source_col': 'master', 'file_id': 'f1'}))
             group = await self.groups.find_one({'_id': '5'})
-            self.assertTrue(group is None or 'f1' not in (group.get('members') or []))
+            self.assertTrue(group is None or 'f1' not in (group.get('file_ids') or []))
 
             r = await self.client.post('/api/delete', json={'file_id': 'f2', 'scope': 'all'})
             self.assertEqual(r.status, 200)
@@ -431,7 +431,7 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
     async def test_file_editor_quality_and_authoritative_group(self):
         await self.cols['primary'].insert_one({'_id': 'f1', 'file_name': 'Old 480p.mkv', 'caption': 'old',
                                                'meta': {'w': 1280, 'h': 720}, 'group_id': 'stale'})
-        await self.groups.insert_one({'_id': '7', 'num': 7, 'members': ['f1', 'f2'], 'name': 'Group'})
+        await self.groups.insert_one({'_id': '7', 'num': 7, 'file_ids': ['f1', 'f2'], 'name': 'Group'})
         response = await self.client.get('/api/file/editor?file_id=f1&collection=primary')
         self.assertEqual(response.status, 200)
         self.assertEqual(await response.json(), {'group_id': '7', 'quality_override': '', 'detected_quality': '1280×720'})
@@ -448,11 +448,11 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(api._build_results_list(rows, 'none')[0]['quality_override'], '1080p')
         grouped = api.group_results([api._build_results_list(rows, 'none')[0],
                                      {'file_id': 'f2', 'name': 'Other', 'res': '640×360'}],
-                                    manual={'f1': {'_id': '7', 'name': 'Group', 'members': ['f1', 'f2']},
-                                            'f2': {'_id': '7', 'name': 'Group', 'members': ['f1', 'f2']}})
+                                    manual={'f1': {'_id': '7', 'name': 'Group', 'file_ids': ['f1', 'f2']},
+                                            'f2': {'_id': '7', 'name': 'Group', 'file_ids': ['f1', 'f2']}})
         self.assertEqual(next(v for v in grouped[0]['variants'] if v['file_id'] == 'f1')['ql'], '1080p')
         preview = await self.client.get('/api/group/preview?id=7')
-        self.assertEqual((await preview.json())['group']['members'][0]['label'], '1080p')
+        self.assertEqual((await preview.json())['group']['files'][0]['label'], '1080p')
         before = await self.cols['cloud'].find_one({'_id': 'f1'})
         payload.update(collection='cloud', target_collection='cloud', quality_override='x' * 41)
         r = await self.client.post('/api/edit_name', json=payload)

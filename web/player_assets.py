@@ -266,19 +266,25 @@ function inlinePlayerChip(row,label,meta,current,title,onClick,showName){
     else if(onClick)chip.addEventListener('click',onClick);
     row.appendChild(chip);return chip;
 }
-function inlinePlayerQualityItem(episode,preferredLabel){
+function inlinePlayerQualityItem(episode,preferred){
     var items=(episode&&episode.items)||[];
     if(!items.length)return null;
-    if(preferredLabel){for(var i=0;i<items.length;i++){if(items[i].label===preferredLabel)return items[i];}}
+    if(preferred&&preferred.label){for(var i=0;i<items.length;i++){
+        if(items[i].label===preferred.label&&(!preferred.quality_key||!items[i].quality_key||items[i].quality_key===preferred.quality_key))return items[i];
+    }}
+    if(preferred&&preferred.quality_key){for(var j=0;j<items.length;j++){if(items[j].quality_key===preferred.quality_key)return items[j];}}
+    // Unknown-quality versions sort last for display; prefer the highest known
+    // quality over an unknown one when no matching version is available.
+    for(var k=items.length-1;k>=0;k--){if(items[k].quality_key)return items[k];}
     return items[items.length-1];
 }
-function inlinePlayerQualityLabelForFile(fileId,data){
+function inlinePlayerQualityForFile(fileId,data){
     var episodes=(data&&data.episodes)||[];
     for(var i=0;i<episodes.length;i++){
         var items=episodes[i].items||[];
-        for(var j=0;j<items.length;j++){if(items[j].file_id===fileId)return items[j].label||'';}
+        for(var j=0;j<items.length;j++){if(items[j].file_id===fileId)return items[j];}
     }
-    return '';
+    return null;
 }
 function inlinePlayerPaintSwitches(){
     var box=document.getElementById('inlinePlayerSwitcher');
@@ -354,7 +360,7 @@ async function inlinePlayerPickEpisode(key){
     var data=inlinePlayerSwitches, episodes=(data&&data.episodes)||[], target=null, previous=inlinePlayerEpisode;
     for(var i=0;i<episodes.length;i++){if(episodes[i].key===key){target=episodes[i];break;}}
     if(!target||key===previous)return;
-    var item=inlinePlayerQualityItem(target,inlinePlayerQualityLabelForFile(inlinePlayerFileId,data));
+    var item=inlinePlayerQualityItem(target,inlinePlayerQualityForFile(inlinePlayerFileId,data));
     if(!item)return;
     inlinePlayerEpisode=key;
     inlinePlayerPaintSwitches();

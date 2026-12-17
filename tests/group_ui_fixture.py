@@ -93,11 +93,11 @@ async def seed(_app):
         await cols[source].insert_one(doc)
     await store.QualityGroups.insert_many([
         {"_id": "11", "num": 11, "name": "Aurora Rising", "group_type": "quality",
-         "members": ["a1", "a2", "a3"],
+         "file_ids": ["a1", "a2", "a3"],
          "files": [{"id": fid, "name": name} for fid, name, _, _ in specs[:3]],
          "auto_keys": ["aurora rising"], "excluded": [], "scanned_at": now, "updated_at": now},
         {"_id": "12", "num": 12, "name": "The Long Way Home", "group_type": "series",
-         "members": ["s1", "s2"], "files": [{"id": fid, "name": name} for fid, name, _, _ in specs[3:5]],
+         "file_ids": ["s1", "s2"], "files": [{"id": fid, "name": name} for fid, name, _, _ in specs[3:5]],
          "auto_keys": ["the long way home"], "excluded": [], "episode_order": ["s1", "s2"],
          "episode_labels": [{"id": "s1", "label": "S01E01"}, {"id": "s2", "label": "S01E02"}],
          "scanned_at": now, "updated_at": now},
@@ -154,11 +154,11 @@ async def seed_mixed_recent(_req):
                                           'file_name': f'Standalone {i:02}', 'file_type': 'video',
                                           'file_size': 1000, 'duration': 3, 'added_on': now + i + 1})
     await store.QualityGroups.insert_one({'_id': '19', 'num': 19, 'name': 'Mixed Recent Group',
-        'group_type': 'series', 'members': members,
+        'group_type': 'series', 'file_ids': members,
         'files': [{'id': fid, 'name': f'Mixed Group Member {i:02}'} for i, fid in enumerate(members)],
         'auto_keys': [], 'excluded': [], 'scanned_at': now, 'updated_at': now})
     api._invalidate_search_caches()
-    return web.json_response({'members': members, 'singles': [f'standalone{i:02}' for i in range(12)]})
+    return web.json_response({'file_ids': members, 'singles': [f'standalone{i:02}' for i in range(12)]})
 
 
 async def dashboard(_req):
@@ -200,6 +200,14 @@ async def actor_cards(_req):
     return build_page("Mock Actor Cards", body, "", "actors", "admin")
 
 
+async def source_card(_req):
+    rows = [{"_id": f"quality{i}", "file_ref": f"quality{i}", "file_name": name,
+             "file_size": 1000, "file_type": "video", "duration": 60}
+            for i, name in enumerate(("Test l 360p l HotXVip mp4", "Test l 720p l HotXVip.mp4",
+                                      "Test l 1080p l HotXVip mp4"))]
+    return web.json_response(api.group_results(api._build_results_list(rows, "none"))[0])
+
+
 async def thumb(_req):
     return web.Response(body=bytes.fromhex("47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b"),
                         content_type="image/gif")
@@ -216,6 +224,7 @@ app.router.add_post("/fixture/seed_auto", seed_automatic_examples)
 app.router.add_post("/fixture/seed_scan", seed_scan_examples)
 app.router.add_post("/fixture/seed_mixed_recent", seed_mixed_recent)
 app.router.add_get("/api/thumb", thumb)
+app.router.add_get("/fixture/source-card", source_card)
 app.add_routes(api.search_routes)
 app.add_routes(actor.actor_routes)
 app.add_routes(post.post_routes)

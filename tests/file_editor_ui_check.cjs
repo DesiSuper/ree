@@ -108,7 +108,7 @@ const assert=require('node:assert/strict');
  r=await page.request.get(base+'/api/file/editor?file_id=actor-file&collection=primary');const actorData=await r.json();
  assert.equal(actorData.group_id,'11');assert.equal(actorData.quality_override,'4K');
  r=await page.request.get(base+'/api/group/preview?id=11');
- assert.equal((await r.json()).group.members.find(m=>m.name==='Actor file').label,'4K');
+ assert.equal((await r.json()).group.files.find(m=>m.name==='Actor file').label,'4K');
  assert.deepEqual(errors,[]);console.log('File editor: quality override, group preview, stale destination, moves, actor cards and 320px layout OK');
  await browser.close();
 })().catch(e=>{console.error(e);process.exit(1)});

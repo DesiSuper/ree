@@ -47,9 +47,9 @@ class GroupStatsTests(unittest.IsolatedAsyncioTestCase):
     async def test_empty_and_live_type_counts(self):
         self.assertEqual(await db.get_saved_group_counts(), {'total': 0, 'quality': 0, 'series': 0})
         await self.store.QualityGroups.insert_many([
-            {'_id': '1', 'group_type': 'quality', 'members': ['a', 'b']},
-            {'_id': '2', 'group_type': 'series', 'members': ['c', 'd']},
-            {'_id': '3', 'members': ['legacy']},
+            {'_id': '1', 'group_type': 'quality', 'file_ids': ['a', 'b']},
+            {'_id': '2', 'group_type': 'series', 'file_ids': ['c', 'd']},
+            {'_id': '3', 'file_ids': ['legacy']},
             {'_id': '4', 'group_type': 'unexpected'},
         ])
         await self.store.Groups.insert_many([{'_id': 1}, {'_id': 2}, {'_id': 3}])

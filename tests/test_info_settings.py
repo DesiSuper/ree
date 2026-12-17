@@ -101,7 +101,7 @@ class ProtectContentTests(unittest.IsolatedAsyncioTestCase):
             data="grp#7", from_user=SimpleNamespace(id=5),
             message=SimpleNamespace(chat=SimpleNamespace(id=5)),
             answer=AsyncMock())
-        group = {"_id": "7", "name": "Film", "members": ["a", "b"],
+        group = {"_id": "7", "name": "Film", "file_ids": ["a", "b"],
                  "group_type": "quality", "episode_order": []}
         with \
                 patch.object(commands, "PM_FILE_DELETE_TIME", 0), \

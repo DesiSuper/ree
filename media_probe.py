@@ -641,8 +641,10 @@ async def probe_telegram_file(client, file_ref, file_size=0, file_name="",
         is_mp4 = len(head) >= 12 and bytes(head[4:8]) == b"ftyp"
         if not is_mp4 and file_name:
             is_mp4 = _name_ext(file_name) in ("mp4", "m4v", "mov")
-        if is_mp4 and file_size and file_size > (head_mb + 1) * 1024 * 1024:
-            total_mb = max(int(file_size) // (1024 * 1024), 1)
+        if is_mp4 and file_size and file_size > head_mb * 1024 * 1024:
+            # Include the final partial MiB: MP4 moov metadata is often at
+            # the very end of the file, after the last whole MiB boundary.
+            total_mb = max((int(file_size) + 1024 * 1024 - 1) // (1024 * 1024), 1)
             tail_off = max(0, total_mb - tail_mb)
             try:
                 tail = await fetch_file_range(

@@ -1,5 +1,5 @@
 import math, os, secrets, mimetypes, logging, gc, ctypes, asyncio, time
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 from aiohttp import web
 from utils import temp
 from web.utils.custom_dl import TGCustomYield, chunk_size, offset_fix
@@ -104,6 +104,23 @@ document.getElementById('searchInput').addEventListener('keydown',e=>{
 </html>""".replace("BOT_USERNAME_PLACEHOLDER", bot_username).replace("__BRAND_CSS__", BRAND_CSS).replace("__BRAND_MARKUP__", BRAND_MARKUP)
 
     return web.Response(text=html_content, content_type='text/html')
+
+
+# Previously sent PM buttons may still use this path. Validate their existing
+# signatures and navigate directly to the local player without a handoff page.
+@routes.get("/open-watch/{message_id}")
+async def open_watch_handler(request):
+    try:
+        mid = int(request.match_info["message_id"])
+        exp, signature = request.query.get("e"), request.query.get("s")
+        if not verify(mid, exp, signature):
+            return web.Response(status=403, text="Link expired or invalid", content_type="text/plain",
+                                headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+        query = urlencode({"e": str(int(exp)), "s": signature})
+        raise web.HTTPFound(f"/watch/{mid}?{query}", headers={"Cache-Control": "no-store",
+                                                               "Referrer-Policy": "no-referrer"})
+    except ValueError:
+        return web.Response(status=400, text="Invalid Message ID", content_type="text/plain")
 
 
 @routes.get("/watch/{message_id}")

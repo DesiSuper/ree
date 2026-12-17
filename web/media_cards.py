@@ -52,7 +52,7 @@ function renderMediaFile(f, mode, opts) {
     }
     var actions = opts.actions || '';
     var hasGroup = !!(f.gid || f.group_num);
-    var showGroupBtn = (hasGroup && !opts.nested) ? `<button type="button" class="show-group-btn" onclick="toggleShowGroup(this,'${fid}')">&#128101; Show Group</button>` : '';
+    var showGroupBtn = (hasGroup && !opts.nested) ? `<button type="button" class="show-group-btn" onclick="toggleShowGroup(this,'${fid}')">&#128193; Show Group</button>` : '';
     var trigger = (opts.admin || hasGroup) ? `<button type="button" class="file-poster-trigger" aria-label="${opts.admin ? 'Show file editing options' : 'Show group options'}" aria-expanded="false" onclick="posterTap(this.closest('.file-card'),event)"></button>` : '';
     if(!text&&showGroupBtn&&actions.indexOf('<!--row-->')>=0){
         actions=actions.split('<!--row-->').map(function(r){return '<div class="admin-row">'+r.split('__SG__').join(showGroupBtn)+'</div>';}).join('');

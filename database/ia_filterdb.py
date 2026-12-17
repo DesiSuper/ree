@@ -16,6 +16,7 @@ from pyrogram.errors import FloodWait
 from info import DATABASE_URL, DATABASE_NAME, USE_CAPTION_FILTER, DELETE_CHANNEL
 from utils import temp
 from media_probe import should_probe_media
+import library_maintenance
 
 logger = logging.getLogger(__name__)
 
@@ -170,7 +171,7 @@ async def ensure_indexes():
         except Exception:
             pass
     try:
-        await groups.create_index("members", name="qg_members_idx")
+        await groups.create_index("file_ids", name="qg_file_ids_idx")
         await groups.create_index("auto_keys", name="qg_autokeys_idx")
         await groups.create_index("name", name="qg_name_idx")
         await groups.create_index([("name", "text"), ("files.name", "text")], name="qg_text_idx", default_language="none")
@@ -331,9 +332,11 @@ def build_meta_migration_query():
         ],
     }
 
-async def apply_media_meta_update(col, file_id, media, current_type=None, probed=None):
+async def apply_media_meta_update(col, file_id, media, current_type=None, probed=None, *, extra_meta=None):
     meta = build_media_meta(media, probed)
     set_payload = {f"meta.{k}": v for k, v in meta.items()}
+    if extra_meta:
+        set_payload.update({f"meta.{k}": v for k, v in extra_meta.items()})
 
     probed_dur = 0
     if probed:
@@ -469,6 +472,8 @@ def is_master_sync_running():
 
 
 async def sync_master_collection(batch_size=500):
+    if library_maintenance.is_wiping():
+        return {"error": "library wipe in progress"}
     mcol = _master_col()
     if mcol is None:
         return None
@@ -588,7 +593,8 @@ FILE_PROJECTION = {"_id": 1, "file_name": 1, "file_size": 1, "file_type": 1,
                    "duration_seconds": 1, "meta": 1, "quality_override": 1, "group_id": 1, "group_auto_excluded": 1}
 FILE_PROJECTION_SCORED = {**FILE_PROJECTION, "score": {"$meta": "textScore"}}
 
-_FILENAME_RES_RE = re.compile(r"\b(\d{3,4})[x×](\d{3,4})\b", re.IGNORECASE)
+_FILENAME_RES_RE = re.compile(r"(?<![A-Za-z0-9])(\d{3,4})[x×](\d{3,4})(?![A-Za-z0-9])", re.IGNORECASE)
+_FILENAME_QUALITY_RE = re.compile(r"(?<![A-Za-z0-9])((?:240|360|480|540|576|720|1080|1440|2160|4320)\s*p|[48]k|uhd)(?![A-Za-z0-9])", re.IGNORECASE)
 _RES_MIN_W, _RES_MAX_W = 320, 7680
 _RES_MIN_H, _RES_MAX_H = 200, 4320
 
@@ -596,8 +602,8 @@ def get_resolution_text(width, height, file_name=""):
     try:
         w = int(width or 0)
         h = int(height or 0)
-    except (TypeError, ValueError):
-        return ""
+    except (TypeError, ValueError, OverflowError):
+        w = h = 0
 
     if w > 0 and h > 0:
         return f"{w}×{h}"
@@ -608,6 +614,10 @@ def get_resolution_text(width, height, file_name=""):
             fw, fh = int(m.group(1)), int(m.group(2))
             if _RES_MIN_W <= fw <= _RES_MAX_W and _RES_MIN_H <= fh <= _RES_MAX_H:
                 return f"{fw}×{fh}"
+        m = _FILENAME_QUALITY_RE.search(str(file_name))
+        if m:
+            value = re.sub(r"\s+", "", m.group(1)).lower()
+            return value.upper() if value.endswith("k") or value == "uhd" else value
     return ""
 
 def doc_resolution_text(doc):
@@ -1086,7 +1096,7 @@ async def hide_from_master(file_id, deleted_by=None):
         original = master_doc or source_doc
         if not original:
             return False
-        group_snapshot = await groups.find_one({"members": file_id})
+        group_snapshot = await groups.find_one({"file_ids": file_id})
         await propagate_file_fields(file_id, set_fields={"master_hidden": True},
                                     skip_collections=["master"])
         await _move_to_recycle("master", [original], deleted_by,
@@ -1143,7 +1153,7 @@ async def delete_single_file(file_id, collection_type="primary", deleted_by=None
             return False
         await _backup_before_delete(doc)
         if collection_type in FILE_COLLECTIONS:
-            group_snapshot = await groups.find_one({"members": file_id})
+            group_snapshot = await groups.find_one({"file_ids": file_id})
             ids = await _move_to_recycle(collection_type, [doc], deleted_by,
                                          group_snapshot=group_snapshot)
             if not ids:
@@ -1192,65 +1202,76 @@ async def recycle_file_count():
 
 
 async def _restore_group_membership(snapshot, original, fid):
-    gid = (snapshot or {}).get("_id") or original.get("group_id")
-    if gid in (None, ""):
+    # A numeric group ID may have been reused while the file was in the bin.
+    # Rejoin only the exact saved group instance, never a group guessed from group_id.
+    fid = str(fid)
+    owner = await groups.find_one({"file_ids": fid}, {"_id": 1})
+    if owner:
+        await propagate_file_fields(fid, set_fields={"group_id": str(owner["_id"])})
         return
 
-    existing = None
-    for candidate in (gid, str(gid)):
-        existing = await groups.find_one({"_id": candidate}, {"members": 1})
-        if existing:
-            break
+    async def leave_ungrouped():
+        await propagate_file_fields(fid, unset_fields=["group_id"])
+
+    if not snapshot or not snapshot.get("instance_id"):
+        await leave_ungrouped()
+        return
+    gid, token = snapshot.get("_id"), snapshot["instance_id"]
+    if gid in (None, "") or fid not in (snapshot.get("file_ids") or []):
+        await leave_ungrouped()
+        return
+
+    existing = await groups.find_one({"_id": gid})
     if existing:
-        await groups.update_one({"_id": existing["_id"]},
-                                {"$addToSet": {"members": str(fid)}})
+        if existing.get("instance_id") != token or fid in (existing.get("excluded") or []):
+            await leave_ungrouped()
+            return
+        add = {"file_ids": fid}
+        if not any(item.get("id") == fid for item in (existing.get("files") or []) if isinstance(item, dict)):
+            add["files"] = {"id": fid, "name": str(original.get("file_name") or "")}
+        result = await groups.update_one({"_id": gid, "instance_id": token, "excluded": {"$ne": fid}},
+                                         {"$addToSet": add})
+        if result.matched_count:
+            await propagate_file_fields(fid, set_fields={"group_id": str(gid)}, unset_fields=["group_auto_excluded"])
+        else:
+            await leave_ungrouped()
         return
 
-    if not snapshot:
-        return
-
-    live = {str(fid)}
-    for member in snapshot.get("members") or []:
-        mid = str(member)
-        for col in source_file_collections().values():
-            if await col.find_one({"_id": member}, {"_id": 1}):
-                live.add(mid)
-                break
+    live = {fid}
+    for member in snapshot.get("file_ids") or []:
+        if str(member) == fid:
+            continue
+        if await groups.find_one({"file_ids": member}, {"_id": 1}):
+            continue
+        copies = [doc for col in source_file_collections().values()
+                  if (doc := await col.find_one({"_id": member}, {"group_auto_excluded": 1}))]
+        if copies and not any(doc.get("group_auto_excluded") for doc in copies):
+            live.add(str(member))
     if len(live) < 2:
+        await leave_ungrouped()
         return
 
     rebuilt = dict(snapshot)
-    rebuilt["members"] = [str(m) for m in (snapshot.get("members") or [])
-                          if str(m) in live]
-    if str(fid) not in rebuilt["members"]:
-        rebuilt["members"].append(str(fid))
-    if rebuilt.get("files"):
-        rebuilt["files"] = [f for f in rebuilt["files"] if str(f.get("id")) in live]
-        if not any(str(f.get("id")) == str(fid) for f in rebuilt["files"]):
-            rebuilt["files"].append({"id": str(fid),
-                                     "name": str(original.get("file_name") or "")})
+    rebuilt["file_ids"] = [str(m) for m in (snapshot.get("file_ids") or []) if str(m) in live]
+    rebuilt["files"] = [f for f in (snapshot.get("files") or [])
+                        if isinstance(f, dict) and str(f.get("id")) in live]
+    if not any(str(f.get("id")) == fid for f in rebuilt["files"]):
+        rebuilt["files"].append({"id": fid, "name": str(original.get("file_name") or "")})
     if rebuilt.get("episode_order"):
-        rebuilt["episode_order"] = [str(x) for x in rebuilt["episode_order"]
-                                    if str(x) in live]
+        rebuilt["episode_order"] = [str(x) for x in rebuilt["episode_order"] if str(x) in live]
     if rebuilt.get("episode_labels"):
-        rebuilt["episode_labels"] = [x for x in rebuilt["episode_labels"]
-                                     if str(x.get("id")) in live]
+        rebuilt["episode_labels"] = [x for x in rebuilt["episode_labels"] if str(x.get("id")) in live]
     if str(rebuilt.get("thumb_fid") or "") not in live:
-        rebuilt["thumb_fid"] = str(fid)
+        rebuilt["thumb_fid"] = ""
+        rebuilt["thumb_col"] = ""
 
     try:
         await groups.insert_one(rebuilt)
     except DuplicateKeyError:
-        await groups.update_one({"_id": snapshot["_id"]},
-                                {"$addToSet": {"members": str(fid)}})
+        await leave_ungrouped()
         return
-
     for member in live:
-        for col in FILE_COLLECTIONS.values():
-            try:
-                await col.update_one({"_id": member}, {"$set": {"group_id": gid}})
-            except Exception:
-                logger.warning("Restore group mark failed (%s)", col.name, exc_info=True)
+        await propagate_file_fields(member, set_fields={"group_id": str(gid)}, unset_fields=["group_auto_excluded"])
 
 
 async def get_recycle_original(recycle_id):
@@ -1353,7 +1374,8 @@ async def get_file_details(file_id):
         logger.error(f"get_file_details error: {e}")
         return None
 
-GROUP_PROJECTION = {"name": 1, "num": 1, "members": 1, "auto_keys": 1, "excluded": 1,
+# file_ids is the authoritative ordered list; files stores searchable ID/name snapshots.
+GROUP_PROJECTION = {"name": 1, "num": 1, "file_ids": 1, "files": 1, "auto_created": 1, "auto_keys": 1, "excluded": 1,
                     "group_type": 1, "episode_order": 1, "episode_labels": 1,
                     "actors": 1, "caption": 1,
                     "thumb_fid": 1, "thumb_col": 1, "thumb_url": 1, "thumb_revision": 1, "updated_at": 1,
@@ -1517,10 +1539,10 @@ async def get_group_for_file(file_id, group_id=None):
         return None
     try:
         if gid:
-            group = await groups.find_one({"_id": gid, "members": fid}, GROUP_PROJECTION)
+            group = await groups.find_one({"_id": gid, "file_ids": fid}, GROUP_PROJECTION)
             if group:
                 return group
-        return await groups.find_one({"members": fid}, GROUP_PROJECTION)
+        return await groups.find_one({"file_ids": fid}, GROUP_PROJECTION)
     except Exception as e:
         logger.warning(f"get_group_for_file error: {e}")
         return None

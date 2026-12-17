@@ -8,7 +8,24 @@ upgrade checks also exercise the real PyMongo async driver against a mock MongoD
 wire-protocol server. Grouping
 checks cover the two-distinct-file group threshold, runtime/episode matching,
 legacy/manual groups, exclusions, live joins, full scans and pagination across
-collections. Bot startup schedules the full scan in the background after database
+collections. Explicit episode forms include `S01E02`, `1x02`, `Season.01.Episode.02`
+and `Episode 2`. Multi-episode or conflicting episode markers are left out of
+automatic groups and remain separate in manually curated player groups. Full dates
+are not treated as episode ranges. Quality labels prefer a manual override, then
+video dimensions, then explicit filename quality; unknown overrides use video
+metadata only for sorting. These are conservative heuristics, not proof of the
+content. For explicitly separated filename segments (` | ` or ` l `), matching
+recognizes multiple segments such as `Iron Man l 720p l ullu` and optional final
+separators (even before the file extension). Separated title segments before a
+resolution are preserved, including words resembling release labels; generic
+segments after the quality boundary are treated as labels. Unmarked separated
+suffixes, including a suffix following a leading-only resolution, are ambiguous
+and excluded from automatic grouping and joining; they can be grouped manually.
+Episode markers are handled separately. Labels are not inferred resolutions.
+Quality auto-grouping still requires the same nonzero duration and episode
+identity. These heuristics are not guaranteed: a true title segment after a
+quality marker may still be treated as a label. Existing saved groups are not
+automatically split by a rescan. Bot startup schedules the full scan in the background after database
 indexes and the web server are ready; the admin Scan button shares its status and
 cannot start another scan while it runs. Shutdown, interrupted-write repair and
 subsequent restart scans are covered with mocked services. Removing, moving or deleting a member can dissolve its affected group
@@ -26,14 +43,15 @@ scans, completion, failures and status retry with the in-memory fixture. Saved-g
 changes, admin access and database failures. Counts represent stored records,
 including preserved legacy singletons, not the number of visible search cards.
 
+Group records use `file_ids` for the authoritative ordered file IDs and `files` for searchable ID/name snapshots. A unique `instance_id` distinguishes groups when numeric IDs are reused. This schema is for fresh databases; old `members` records are not migrated.
+
 The admin Recycle Bin is a separate MongoDB collection (`RecycleBin`), not a flag on
 searchable files. Targeted bot deletes, whole-collection bot deletes and web deletes
 move the full file document (including its group snapshot) out of Primary/Cloud/Archive
 before removing it, so bot PM/group search, web search and the mini app cannot return
 it. `/admin/recycle` is admin-only and supports searching, restoring one record and
 permanently purging it. Restore checks every active collection first so a surviving
-copy is not duplicated, and it repairs a dissolved two-member group when the surviving
-member is still live. The admin page has live/debounced search, collection and
+copy is not duplicated, and it repairs a dissolved two-file group only when a surviving file is still live, ungrouped and not explicitly excluded. It never rejoins a reused group number without a matching group instance. The admin page has live/debounced search, collection and
 Poster/Text filters, a thumbnail action popover for restore/permanent delete, and an
 admin-only inline preview that reads the original Telegram file reference server-side.
 The test suite covers moving, hidden search, restore, duplicate protection, group
@@ -41,6 +59,43 @@ rebuild, pagination, filters, playback preparation and admin-only page/API acces
 restored or previewed record still depends on Telegram access; if the original
 media/file reference is no longer valid, the database record is restored but playback
 can still fail.
+
+The temporary `/wipe_library` tool refuses confirmation while indexing (including
+queued jobs), a group scan, or Master sync is active. While a confirmed wipe is in
+progress, new jobs of those kinds are rejected; it also waits for in-flight group
+writes. Expired confirmations do not start deletion, partial failures are reported,
+and counts explicitly distinguish source and Master copies. This coordination is
+process-local and does not stop other bot replicas, external database writers, or
+guarantee an atomic wipe across collections. Stop other writers before using it.
+Mock-based tests cover the indexing/wipe race and failed confirmations.
+
+Indexing's final PM status and cancel/error statuses use a bounded status-edit
+retry and fall back to a separate admin message if editing fails. Terminal status
+updates do not send an empty inline keyboard; failures to update either the old card
+or the fallback are logged rather than silently hidden. Tests simulate edit errors,
+timeouts, fallback delivery and a stale Cancel control. Actual Telegram behavior
+still requires a live test.
+
+Indexing fetches up to 100 IDs per batch without reply chains and waits at least
+four seconds between batches, including consecutive queued jobs within the same
+process. Set `INDEX_REQUEST_INTERVAL` (seconds, 0.1–60; recommended 3–5) to change
+the gap; invalid values use the four-second default. Cancellation is checked during
+the gap, but a Telegram request already in progress can still take time to finish.
+The interval is fixed, not adaptive; Kurigram waits and retries on a Telegram
+FloodWait. There is no persistent indexing checkpoint. Streaming defaults to two prefetched chunks and two concurrent Telegram
+file requests (`STREAM_PREFETCH` and `STREAM_FETCH_CONCURRENCY` can override these);
+a Telegram file FloodWait pauses new in-process file requests for the shared cooldown.
+These measures trade throughput for reduced request pressure. Telegram controls
+its own rate limits, so neither FloodWait nor delays can be eliminated or coordinated
+across separate bot processes. Unit tests simulate pacing, cancellation and cooldown;
+real Telegram limits and throughput require production observation.
+
+The PM search Stream Online button opens the signed `/watch/{message_id}` player
+in Telegram's Mini App directly. Previously sent `/open-watch/{message_id}` links
+validate the same signature and redirect to that local player; invalid and expired
+links are rejected and arbitrary redirect targets are ignored. The group-chat button
+and `/link` watch button are unchanged. Endpoint and Chromium fixture tests cover the
+button and redirect; actual Telegram playback still requires a real-device test.
 
 Opening a file in the web player lists its saved group below the video, with a chip
 for the file being played. `/api/file/switches` requires an authenticated web
@@ -50,13 +105,13 @@ groups are nested for display only: episodes come from explicit filename markers
 quality versions are grouped inside their episode; each quality chip shows its
 duration and file size. Files without an episode marker
 stay in their own bucket, so nothing is hidden or wrongly merged. This is derived on
-read from the existing flat `members` list, so saved groups, scans, deletes and
+read from the saved flat `file_ids` list, so saved groups, scans, deletes and
 merges keep one source of truth and need no migration. Quality groups keep one sorted
 row and are capped at 300 items; series are capped at 100 episodes with the playing
 episode always kept and marked truncated. Membership is never guessed from the title:
 standalone files, deleted members and groups left with fewer than two live files show
 no switcher. A stale loose `group_id` mark cannot expose another group's members; the
-saved members list decides. Changing quality reuses the signed inline stream and
+saved file IDs decide. Changing quality reuses the signed inline stream and
 keeps the playback position and play/pause state. Changing episode prefers the same
 quality label in the new episode, otherwise the best available one, and starts from
 the beginning. Tests cover episode/quality ordering, admin labels, unlabelled files,
@@ -150,6 +205,15 @@ fetch failures, timer cleanup, HTML escaping, ImgBB URL restrictions, OTP
 races and send limits, and registration/password handling. They use mocks; live
 Telegram and MongoDB behavior still needs integration testing.
 
+Index requests in one bot process use a FIFO queue across all collections. A
+queue status update must finish before that job starts, and Cancel only affects
+the matching active status message; delayed acknowledgements and cancellation
+at startup or during batch flush are tested. If a status edit fails, removing
+its stale controls is best-effort. This queue is in memory: a restart loses
+queued work, and separate bot processes or deployments do not share a queue.
+Run a single bot instance for serialized indexing; real Telegram scheduling
+still needs live verification.
+
 New or changed web passwords use salted PBKDF2-SHA256 (600,000 iterations).
 Legacy SHA-256 passwords continue to work and are upgraded after a successful
 login. **Older application versions cannot authenticate these upgraded hashes**:
@@ -227,7 +291,7 @@ The Plyr check loads the installed player locally and uses a browser-generated v
 to test watch and mini-app controls; it does not test real Telegram streams.
 
 The group and file editor browser checks also verify matching destination previews,
-thumbnail fallbacks, absence of member lists, and move confirmation and stale-target safety.
+thumbnail fallbacks, absence of member lists, and move confirmation and stale-target safety. Show Group previews are read-only, do not overwrite full file data, and report when their contents are truncated.
 
 The fixture uses port 8765 by default. Set `ALL2_UI_PORT` on the fixture and
 `ALL2_UI_URL` on the browser test to use a different port. `CHROMIUM_PATH` can
@@ -265,20 +329,29 @@ limits must be measured in the deployment environment.
 (grouped with `plugins/temp/check_db_TEMP.py` so the whole `plugins/temp/`
 folder can be removed cleanly at any time).
 After deploying and restarting the bot, run `/repair_library` in Telegram. It
-combines metadata migration and thumbnail warmup in a single scan of Primary,
-Cloud and Archive. Existing `TG_ID:`, `NO_THUMB`, and web-custom posters are
-preserved; metadata still gets migrated when needed. It reads Telegram media,
-probes eligible video bytes, writes MongoDB, and may upload posters to the
-configured thumbnail storage channel. Back up the database before running it.
+scans Primary, Cloud, Archive and Master for pending metadata, video-resolution
+probes and thumbnails. Existing `TG_ID:`, `NO_THUMB`, web-custom posters and
+manual quality overrides are preserved. Backup the database before running it.
+Stop indexing and other database writers first; only a wipe in the same bot
+process is automatically excluded. Multiple bot instances need external coordination.
 
-Use the run's Cancel button to stop after the current operation. A restart,
-cancellation or individual failure can leave pending work; rerun the command
-and inspect its error/cleanup counts before considering the job finished. Broken
-or inaccessible references are left unchanged so they can be retried. A group
+Video records are selected for a one-time resolution probe even if their metadata
+schema was already current. A successful probe saves dimensions and a versioned
+probe marker to source/Master copies; a failed probe does not replace the existing
+metadata or mark it verified and is counted under `Resolution probe failed (retry)`.
+A subsequent run retries these records. Probe success means the container metadata
+was read, not an independent guarantee that it represents the visible video quality.
+An override still takes precedence. The initial pending count is records across
+collections; propagating a successful result may reduce the number processed.
+
+It reads Telegram media, probes video bytes, writes MongoDB, and may upload posters
+to the configured thumbnail storage channel. It can take a long time and encounter
+Telegram FloodWaits; use the Cancel button to stop after the current operation.
+Inspect probe failures, other errors and cleanup counts; rerun for pending work.
+Broken or inaccessible references are left unchanged so they can be retried. A group
 cover revision failure is reported separately: the thumbnail may already be saved,
 so refresh the affected group cover manually (the bot log records the file ID).
-Some probes fall back to Telegram metadata if byte probing fails. Only one repair can
-run **per bot instance**; don't run it simultaneously from multiple instances.
+Only one repair can run **per bot instance**; never run multiple instances together.
 
 After checking the results, remove `plugins/temp/repair_library_TEMP.py` (or the whole `plugins/temp/` folder) and redeploy
 or restart the bot. The admin help entry disappears on restart; indexing, search,

@@ -344,7 +344,7 @@ class FileFieldSyncTests(unittest.IsolatedAsyncioTestCase):
         for key in ("primary", "cloud", "master"):
             await self.cols[key].insert_one({"_id": "f1", "file_name": "A", "file_ref": "ref-f1"})
         await self.cols["archive"].insert_one({"_id": "f1", "thumb_url": "NO_THUMB"})
-        await self.groups.insert_one({"_id": "g1", "members": ["f1"],
+        await self.groups.insert_one({"_id": "g1", "file_ids": ["f1"],
                                       "thumb_fid": "f1", "thumb_col": "archive"})
         run = SimpleNamespace(errors=0, group_errors=0)
         with patch.object(repair, "groups", self.groups), \

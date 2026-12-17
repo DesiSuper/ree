@@ -15,7 +15,8 @@ from database.ia_filterdb import (
     build_meta_migration_query, msg_media, propagate_file_fields,
 )
 from info import ADMINS, BIN_CHANNEL, LOG_CHANNEL, MEDIA_STORAGE_CHANNEL
-from media_probe import probe_telegram_file, should_probe_media
+from media_probe import VIDEO_EXTS, probe_telegram_file, should_probe_media
+import library_maintenance
 from utils import get_readable_time
 from web.search_api import _invalidate_search_caches, thumb_cache
 
@@ -23,6 +24,18 @@ logger = logging.getLogger(__name__)
 THUMB_QUERY = {"thumb_url": {"$not": re.compile(r"^TG_ID:"), "$ne": "NO_THUMB"},
                "thumb_source": {"$ne": "web"}}
 DELETE_BATCH = 100
+# A schema version only says metadata was stored, not that dimensions were
+# successfully read from the file. Re-probe older records once, including v2.
+RESOLUTION_PROBE_VERSION = 1
+_VIDEO_FILENAME = re.compile(r"(?:\.|\s)(?:" + "|".join(sorted(re.escape(ext[1:]) for ext in VIDEO_EXTS)) + r")\s*$", re.I)
+RESOLUTION_QUERY = {"$and": [
+    {"meta.resolution_probe_v": {"$ne": RESOLUTION_PROBE_VERSION}},
+    {"$or": [
+        {"file_type": {"$in": ["video", "animation", "videonote", "video_note"]}},
+        {"meta.mime": {"$regex": r"^video/", "$options": "i"}},
+        {"file_name": _VIDEO_FILENAME},
+    ]},
+]}
 
 
 @dataclass
@@ -34,6 +47,7 @@ class RepairRun:
     scanned: int = 0
     meta: int = 0
     probed: int = 0
+    probe_failed: int = 0
     thumbs: int = 0
     no_thumb: int = 0
     errors: int = 0
@@ -60,14 +74,32 @@ def _needs_meta(doc):
               and (mime.startswith("video/") or mime.startswith("audio/")))))
 
 
+def _needs_resolution(doc):
+    meta = doc.get("meta") if isinstance(doc.get("meta"), dict) else {}
+    if meta.get("resolution_probe_v") == RESOLUTION_PROBE_VERSION:
+        return False
+    mime = str(meta.get("mime") or "").lower()
+    return (doc.get("file_type") in ("video", "animation", "videonote", "video_note")
+            or mime.startswith("video/") or bool(_VIDEO_FILENAME.search(str(doc.get("file_name") or ""))))
+
+
+def _valid_dimensions(probed):
+    try:
+        w, h = int(probed.get("w") or 0), int(probed.get("h") or 0)
+        return 16 <= w <= 7680 and 16 <= h <= 4320
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return False
+
+
 def _buttons(run):
     return ui_keyboard([[ui_button("🛑 Cancel repair", callback_data=f"repair_cancel:{run.token}")]])
 
 
 def _summary(run, heading):
     return (f"<b>{heading}</b>\n\n"
-            f"📂 Scanned: <code>{run.scanned:,}/{run.total:,}</code>\n"
-            f"🎬 Metadata updated: <code>{run.meta:,}</code> (probed: <code>{run.probed:,}</code>)\n"
+            f"📂 Records processed: <code>{run.scanned:,}</code> (initially pending: <code>{run.total:,}</code>; source/Master counted separately)\n"
+            f"🎬 Metadata updated: <code>{run.meta:,}</code> (resolution probed: <code>{run.probed:,}</code>)\n"
+            f"⚠️ Resolution probe failed (retry): <code>{run.probe_failed:,}</code>\n"
             f"🖼 Thumbnails saved: <code>{run.thumbs:,}</code> (no thumbnail: <code>{run.no_thumb:,}</code>)\n"
             f"⚠️ Errors: <code>{run.errors:,}</code> (group covers: <code>{run.group_errors:,}</code>; cleanup: <code>{run.cleanup_errors:,}</code>)\n"
             f"⏱ Time: <code>{get_readable_time(time.monotonic() - run.started)}</code>")
@@ -141,7 +173,8 @@ async def _update_thumb(collection, doc, value, run):
 
 async def _repair_file(client, collection, doc, run, pending):
     need_meta, need_thumb = _needs_meta(doc), _needs_thumb(doc)
-    if not need_meta and not need_thumb:
+    need_resolution = _needs_resolution(doc)
+    if not need_meta and not need_resolution and not need_thumb:
         return
     fid = doc.get("file_ref") or doc.get("file_id") or doc.get("_id")
     if not fid:
@@ -161,25 +194,35 @@ async def _repair_file(client, collection, doc, run, pending):
             media = msg_media(msg)
             if not media:
                 raise RuntimeError("Cached message did not contain media")
-            if need_meta:
+            if need_meta or need_resolution:
                 probed = {}
-                if should_probe_media(media, doc.get("file_name", "")):
+                probe_needed = should_probe_media(media, doc.get("file_name", ""))
+                if probe_needed:
                     try:
                         probed = await probe_telegram_file(
                             client, getattr(media, "file_id", None) or fid,
                             file_size=doc.get("file_size", 0) or 0,
-                            file_name=str(doc.get("file_name", "")))
+                            file_name=str(doc.get("file_name", ""))) or {}
                     except FloodWait:
                         raise
                     except Exception:
-                        logger.debug("Media probe failed; using Telegram attributes", exc_info=True)
-                await apply_media_meta_update(collection, doc["_id"], media,
-                                              current_type=doc.get("file_type"), probed=probed or None)
-                run.meta += 1
-                _invalidate_search_caches()
-                if probed.get("w") and probed.get("h"):
-                    run.probed += 1
-                need_meta = False
+                        logger.warning("Media probe failed for %s", doc.get("_id"), exc_info=True)
+                if (probe_needed or need_resolution) and not _valid_dimensions(probed):
+                    # Do not overwrite dimensions, migrate v2, or mark this video
+                    # as verified when probing failed. Keep it retryable.
+                    run.probe_failed += 1
+                    logger.warning("Resolution unverified for file %s; retry repair", doc.get("_id"))
+                else:
+                    marker = {"resolution_probe_v": RESOLUTION_PROBE_VERSION} if probe_needed else None
+                    await apply_media_meta_update(collection, doc["_id"], media,
+                                                  current_type=doc.get("file_type"), probed=probed or None,
+                                                  extra_meta=marker)
+                    run.meta += 1
+                    _invalidate_search_caches()
+                    if probe_needed:
+                        run.probed += 1
+                # FloodWait retries for the thumbnail must not re-run this step.
+                need_meta = need_resolution = False
 
             if run.stop.is_set():
                 return
@@ -229,7 +272,7 @@ async def _repair_file(client, collection, doc, run, pending):
 
 
 async def run_repair(client, run):
-    query = {"$or": [build_meta_migration_query(), THUMB_QUERY]}
+    query = {"$or": [build_meta_migration_query(), RESOLUTION_QUERY, THUMB_QUERY]}
     pending = []
     interrupted = False
     try:
@@ -266,7 +309,7 @@ async def run_repair(client, run):
         await _flush_messages(client, pending, run)
         heading = ("🛑 Library repair cancelled" if run.stop.is_set() else
                    "❌ Library repair interrupted" if interrupted else
-                   "⚠️ Library repair finished with errors" if run.errors or run.cleanup_errors else
+                   "⚠️ Library repair finished with errors" if run.errors or run.cleanup_errors or run.probe_failed else
                    "✅ Library repair complete")
         report = _summary(run, heading)
         await _show(run, report, running=False)
@@ -284,6 +327,8 @@ async def repair_library_cmd(client, message):
         return
     if _active_run is not None:
         return await message.reply("⏳ A library repair is already running.")
+    if not library_maintenance.try_begin_repair():
+        return await message.reply("⚠️ A library wipe or repair is already running. Wait for it to finish.")
     run = _active_run = RepairRun()
     try:
         run.status = await message.reply("⚙️ Starting library repair…", reply_markup=_buttons(run))
@@ -291,6 +336,7 @@ async def repair_library_cmd(client, message):
     finally:
         if _active_run is run:
             _active_run = None
+        library_maintenance.end_repair()
 
 
 @Client.on_callback_query(filters.regex(r"^repair_cancel:"))

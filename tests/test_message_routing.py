@@ -13,7 +13,7 @@ for key, value in {
 
 from pyrogram import ContinuePropagation, enums
 from pyrogram.handlers import MessageHandler
-from pyrogram.types import Chat, Message
+from pyrogram.types import Chat, Message, MessageOriginChannel, MessageOriginHiddenUser
 
 from bot import Bot
 from plugins import commands, index
@@ -56,6 +56,43 @@ class CatchAllHelperTests(unittest.IsolatedAsyncioTestCase):
     async def test_index_helper_releases_ordinary_admin_text(self):
         with self.assertRaises(ContinuePropagation):
             await index.auto_index(None, _message('Hello'))
+
+    async def test_channel_forward_uses_new_origin_fields_without_deprecation_warnings(self):
+        channel = Chat(id=-100123, type=enums.ChatType.CHANNEL, username='films', title='Films')
+        msg = _message('Original caption')
+        msg.forward_origin = MessageOriginChannel(chat=channel, message_id=123)
+        msg.reply = AsyncMock()
+        bot = SimpleNamespace(get_chat=AsyncMock(return_value=channel), send_message=AsyncMock())
+        with self.assertNoLogs(level='WARNING'):
+            await index.auto_index(bot, msg)
+        bot.get_chat.assert_awaited_once_with('films')
+        msg.reply.assert_not_awaited()
+        self.assertEqual(bot.send_message.await_args.args[0], msg.chat.id)
+        self.assertIn('Total Messages: <code>123</code>', bot.send_message.await_args.args[1])
+        self.assertNotIn('reply_to_message_id', bot.send_message.await_args.kwargs)
+        buttons = bot.send_message.await_args.kwargs['reply_markup'].inline_keyboard
+        self.assertEqual(buttons[0][0].callback_data, 'index#yes#films#123#0')
+
+    async def test_private_channel_forward_uses_chat_id_and_missing_id_is_reported(self):
+        channel = Chat(id=-100123, type=enums.ChatType.CHANNEL, title='Private')
+        msg = _message(None)
+        msg.forward_origin = MessageOriginChannel(chat=channel, message_id=44)
+        msg.reply = AsyncMock()
+        bot = SimpleNamespace(get_chat=AsyncMock(return_value=channel), send_message=AsyncMock())
+        await index.auto_index(bot, msg)
+        bot.get_chat.assert_awaited_once_with(-100123)
+        self.assertEqual(bot.send_message.await_args.kwargs['reply_markup'].inline_keyboard[0][0].callback_data,
+                         'index#yes#-100123#44#0')
+        msg.forward_origin = MessageOriginChannel(chat=channel, message_id=None)
+        await index.auto_index(bot, msg)
+        self.assertIn('message ID is unavailable', msg.reply.await_args.args[0])
+        self.assertEqual(bot.get_chat.await_count, 1)
+
+    async def test_hidden_sender_forward_is_not_mistaken_for_a_channel(self):
+        msg = _message('Text from hidden sender')
+        msg.forward_origin = MessageOriginHiddenUser(sender_user_name='Someone')
+        with self.assertRaises(ContinuePropagation):
+            await index.auto_index(None, msg)
 
     async def test_search_helper_releases_invalid_search_text(self):
         with self.assertRaises(ContinuePropagation):

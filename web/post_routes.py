@@ -175,20 +175,21 @@ async def api_bulk_post_publish(req):
         for item in items:
             if not isinstance(item, dict):
                 raise ValueError('Invalid group details.')
-            gid, title, category, description, signature = (item.get(k) for k in ('id', 'title', 'category', 'description', 'signature'))
+            gid, title, signature = (item.get(k) for k in ('id', 'title', 'signature'))
+            category, description = item.get('category', ''), item.get('description', '')
             if not isinstance(gid, str) or not re.fullmatch(r'[0-9]{1,64}', gid) or gid in seen:
                 raise ValueError('Invalid or duplicate group number.')
             if not isinstance(title, str) or not title.strip() or len(title) > 250:
                 raise ValueError('Every group needs a title (up to 250 characters).')
-            if not isinstance(category, str) or category not in POST_CATEGORIES:
-                raise ValueError('Choose a category for every group.')
-            if not isinstance(description, str) or not description.strip() or len(description) > 4000:
-                raise ValueError('Every group needs a description (up to 4000 characters).')
+            if not isinstance(category, str) or (category and category not in POST_CATEGORIES):
+                raise ValueError('Invalid category.')
+            if not isinstance(description, str) or len(description) > 4000:
+                raise ValueError('Invalid description.')
             if not isinstance(signature, str) or not re.fullmatch(r'[0-9a-f]{64}', signature):
                 raise ValueError('Group review expired. Reload and review the group again.')
             seen.add(gid)
     except (ValueError, TypeError):
-        return web.json_response({'error': 'Invalid selection. Review titles, categories and descriptions for all selected groups.'}, status=400, dumps=fast_json)
+        return web.json_response({'error': 'Invalid selection. Check the selected groups and titles.'}, status=400, dumps=fast_json)
     except Exception:
         return web.json_response({'error': 'Invalid request.'}, status=400, dumps=fast_json)
 
@@ -214,7 +215,7 @@ async def api_bulk_post_publish(req):
             if not fresh or search_api._group_preview_signature(fresh) != item['signature']:
                 raise ValueError('Group changed while loading. Reload and review it again.')
             post_data = {'_id': oid, 'source_group_id': gid, 'title': item['title'].strip(),
-                         'description': item['description'].strip(), 'category': item['category'],
+                         'description': item.get('description', '').strip(), 'category': item.get('category', ''),
                          'cover_image': snapshot['group']['cover'], 'screenshots': [], 'tags': [],
                          'videos': [{'file_id': v['file_id'], 'heading': v['heading'], 'custom_name': v['label']}
                                     for v in snapshot['videos']], 'created_at': int(time.time())}
@@ -323,7 +324,7 @@ async def process_multipart_post(req, action="publish"):
              if all_results[0]: post_data["cover_image"] = all_results[0][0]
 
     post_data["screenshots"].extend(uploaded_screenshots)
-    if not post_data["title"] or not post_data["description"]:
+    if not post_data["title"] or (action == 'publish' and not post_data["description"]):
         raise ValueError('Title and description are required.')
     if not (len(temp_v_ids) == len(temp_v_headings) == len(temp_v_names)):
         raise ValueError('A selected video is incomplete. Check its episode and label.')
@@ -368,6 +369,8 @@ async def api_update_post(req):
         oid = ObjectId(post_id)
         old_post = await posts_col.find_one({"_id": oid})
         if not old_post: return _post_result(req, '/posts', 'Post not found.', 404)
+        if not old_post.get('source_group_id') and not post_data.get('description'):
+            return _post_result(req, '/posts', 'Title and description are required.')
         if not post_data.get("cover_image") and old_post.get("cover_image"):
             post_data["cover_image"] = old_post["cover_image"]
         result = await posts_col.update_one({"_id": oid}, {"$set": post_data})
@@ -411,6 +414,8 @@ async def posts_directory_page(req):
         admin_btn += '<button onclick="window.location.href=\'/admin/bulk_posts\'" style="background:var(--bg3);color:var(--text);border:1px solid var(--border);padding:10px 15px;border-radius:8px;font-weight:800;cursor:pointer;font-size:13px;flex:1;min-width:130px;">⚡ Group posts</button>'
 
 
+    needs_details_option = ('<div class="cdd-item" onclick="pickPostCat(\'__needs_details\', \'Needs details\', event)">Needs details</div>'
+                            if role == 'admin' else '')
     search_ui = f'''
     {DIRECTORY_CSS}
     
@@ -435,6 +440,8 @@ async def posts_directory_page(req):
                     <div class="cdd-item" onclick="pickPostCat('Web Series', '📺 Web Series', event)">📺 Web Series</div>
                     <div class="cdd-item" onclick="pickPostCat('App Video', '📱 App Video', event)">📱 App Video</div>
                     <div class="cdd-item" onclick="pickPostCat('Porn', '🔞 Porn', event)">🔞 Porn</div>
+                    <div class="cdd-item" onclick="pickPostCat('Uncategorized', 'Uncategorized', event)">Uncategorized</div>
+                    {needs_details_option}
                 </div>
             </div>
             {admin_btn}
@@ -472,7 +479,7 @@ async def posts_directory_page(req):
             pOff = parseInt(sessionStorage.getItem('ff_post_off') || "0");
             pPage = parseInt(sessionStorage.getItem('ff_post_page') || "1");
 
-            const catMap = {{'All':'All', 'Movies':'🎬 Movies', 'Web Series':'📺 Web Series', 'App Video':'📱 App Video', 'Porn':'🔞 Porn'}};
+            const catMap = {{'All':'All', 'Movies':'🎬 Movies', 'Web Series':'📺 Web Series', 'App Video':'📱 App Video', 'Porn':'🔞 Porn', 'Uncategorized':'Uncategorized', '__needs_details':'Needs details'}};
             const viewMap = {{'poster':'🖼️ Poster', 'text':'📄 Text'}};
             document.getElementById('post_cat_lbl').innerText = catMap[currentPCat] || 'All';
             document.getElementById('post_view_lbl').innerText = viewMap[currentPView] || viewMap['{DEFAULT_CATALOG_MODE}'];
@@ -578,7 +585,12 @@ async def api_posts_search(req):
         safe_q = re.escape(q)
         query["$or"] = [{"title": {"$regex": safe_q, "$options": "i"}}, {"tags": {"$regex": safe_q, "$options": "i"}}]
 
-    if category and category != "All":
+    if category == "__needs_details" and role == 'admin':
+        query["$and"] = [{"$or": [{"category": {"$in": ["", None, "Uncategorized"]}},
+                                  {"description": {"$in": ["", None]}}]}]
+    elif category == "Uncategorized":
+        query["category"] = {"$in": ["", None, "Uncategorized"]}
+    elif category and category != "All":
         query["category"] = category
 
     try:

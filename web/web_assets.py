@@ -947,7 +947,7 @@ def _h(html):
     return res
 
 
-def render_category_picker(options, selected_value="", field_class="profile-field"):
+def render_category_picker(options, selected_value="", field_class="profile-field", *, required=True):
     esc = lambda value: html.escape(str(value or ""), quote=True)
     items = list(options)
     selected = str(selected_value or "")
@@ -968,7 +968,7 @@ def render_category_picker(options, selected_value="", field_class="profile-fiel
     return (
         f'<div class="{esc(field_class)}"><span>Category</span>'
         '<div class="cat-cdd" data-cat-picker>'
-        f'<select name="category" class="cat-native-select" aria-hidden="true" tabindex="-1" required>{select_opts}</select>'
+        f'<select name="category" class="cat-native-select" aria-hidden="true" tabindex="-1"{" required" if required else ""}>{select_opts}</select>'
         '<button type="button" class="cat-cdd-btn" aria-haspopup="listbox" aria-expanded="false">'
         f'<span class="cat-cdd-val">{esc(selected_label)}</span>'
         '<span class="cat-cdd-arrow" aria-hidden="true">&#9660;</span>'

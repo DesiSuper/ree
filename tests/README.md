@@ -380,9 +380,13 @@ The DOM test does not replace testing layout in a real mobile browser.
 
 ## Bulk posts from saved groups
 
-The admin Posts page links to Group posts. Admins can load all existing saved
-groups, explicitly enter or apply category and description, preview links,
-select groups and confirm publication. No category or description is guessed.
+The admin Posts page links to Group posts. Admins can load and review saved groups,
+then confirm publishing them with category and description empty. Admins can add
+those fields later, independently, in the post editor. The post directory has a
+Needs details filter for admins and an Uncategorized filter. Existing posts are
+not changed by bulk publication or retries. Normal manual posts still require a
+description; group-generated posts may be edited with either detail still empty.
+
 The client sends batches of at most 25 and can stop between batches; groups with
 missing files, changed group data, database errors or no videos are reported
 individually rather than silently posted. Concurrent retries of this tool use a
@@ -391,9 +395,9 @@ Manually created older posts are not automatically detected and must be checked
 before publishing. Posts are snapshots, and an open page must remain active for
 the full bulk operation. Publication is not atomic across groups.
 
-Python tests cover pagination, validation, permissions, retries, concurrent
-writes and partial failures. The optional DOM test runs against the mock group
-fixture (never a real database):
+Python tests cover pagination, blank metadata, subsequent edits, permissions,
+retries, concurrent writes and partial failures. The optional DOM test runs
+against the mock group fixture (never a real database):
 
 ```sh
 # Start: .venv/bin/python tests/group_ui_fixture.py

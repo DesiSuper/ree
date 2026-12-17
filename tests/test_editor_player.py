@@ -199,15 +199,15 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.posts.count_documents({}), 0)
         self.assertEqual((await self.client.get('/api/post/bulk/groups?after=wrong')).status, 400)
 
-    async def test_bulk_requires_auth_and_complete_details_before_any_write(self):
+    async def test_bulk_requires_auth_and_valid_identity_before_any_write(self):
         item = await self._bulk_fixture()
         with patch.object(post, 'get_auth', AsyncMock(return_value=('user', 5))):
             self.assertEqual((await self.client.get('/api/post/bulk/groups')).status, 403)
             self.assertEqual((await self.client.post('/api/post/bulk/publish', json={'groups': [item]})).status, 403)
             self.assertEqual((await self.client.get('/admin/bulk_posts', allow_redirects=False)).status, 302)
-        for replacement in ({'description': ''}, {'category': ''}, {'title': ' '}, {'signature': 'bad'}):
+        for replacement in ({'title': ' '}, {'signature': 'bad'}, {'description': None}, {'category': None}):
             bad = dict(item, **replacement)
-            result = await self.client.post('/api/post/bulk/publish', json={'groups': [item, bad]})
+            result = await self.client.post('/api/post/bulk/publish', json={'groups': [bad]})
             self.assertEqual(result.status, 400)
         self.assertEqual(await self.posts.count_documents({}), 0)
 
@@ -228,6 +228,66 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(listing['groups'][0]['published'])
         page = await self.client.get('/post/' + result['post_id'])
         self.assertIn('data-fid="bulk-e1"', await page.text())
+
+    async def test_bulk_posts_without_optional_details_can_be_edited_later(self):
+        item = await self._bulk_fixture()
+        del item['category'], item['description']
+        response = await self.client.post('/api/post/bulk/publish', json={'groups': [item]})
+        result = (await response.json())['results'][0]
+        self.assertEqual(result['status'], 'created')
+        pid = ObjectId(result['post_id'])
+        saved = await self.posts.find_one({'_id': pid})
+        self.assertEqual((saved['category'], saved['description']), ('', ''))
+        page = await self.client.get('/post/' + str(pid))
+        self.assertIn('data-fid="bulk-e1"', await page.text())
+        editor = await self.client.get('/admin/edit_post/' + str(pid))
+        html_body = await editor.text()
+        self.assertIn('<option value="" selected>Not set</option>', html_body)
+        self.assertNotIn('placeholder="Write a short description..." required', html_body)
+
+        async def update(category, description):
+            form = FormData()
+            for key, value in [('post_id', str(pid)), ('title', 'Reviewed title'),
+                               ('description', description), ('category', category)]:
+                form.add_field(key, value)
+            for video in saved['videos']:
+                for key, value in [('video_id', video['file_id']), ('video_heading', video['heading']),
+                                   ('video_name', video['custom_name'])]:
+                    form.add_field(key, value)
+            form.add_field('unused', b'x', filename='unused.txt')
+            return await self.client.post('/api/post/update', data=form, headers={'Accept': 'application/json'})
+
+        self.assertEqual((await update('', 'Added description')).status, 200)
+        doc = await self.posts.find_one({'_id': pid})
+        self.assertEqual((doc['category'], doc['description']), ('', 'Added description'))
+        self.assertEqual((await update('Web Series', 'Added description')).status, 200)
+        doc = await self.posts.find_one({'_id': pid})
+        self.assertEqual((doc['category'], doc['description']), ('Web Series', 'Added description'))
+        self.assertEqual(doc['source_group_id'], '31')
+        again = await self.client.post('/api/post/bulk/publish', json={'groups': [item]})
+        self.assertEqual((await again.json())['results'][0]['status'], 'exists')
+        self.assertEqual((await self.posts.find_one({'_id': pid}))['category'], 'Web Series')
+
+    async def test_normal_post_still_requires_description_when_updating(self):
+        pid = ObjectId()
+        await self.posts.insert_one({'_id': pid, 'title': 'Original', 'description': 'Kept', 'category': 'Movies'})
+        form = FormData()
+        for key, value in [('post_id', str(pid)), ('title', 'Original'), ('description', ''), ('category', 'Movies')]:
+            form.add_field(key, value)
+        form.add_field('unused', b'x', filename='unused.txt')
+        response = await self.client.post('/api/post/update', data=form, headers={'Accept': 'application/json'})
+        self.assertEqual(response.status, 400)
+        self.assertEqual((await self.posts.find_one({'_id': pid}))['description'], 'Kept')
+
+    async def test_bulk_accepts_blank_or_supplied_details_but_rejects_invalid_types(self):
+        item = await self._bulk_fixture()
+        for value in (None, [], {}):
+            for field in ('category', 'description'):
+                response = await self.client.post('/api/post/bulk/publish', json={'groups': [dict(item, **{field: value})]})
+                self.assertEqual(response.status, 400)
+        self.assertEqual(await self.posts.count_documents({}), 0)
+        response = await self.client.post('/api/post/bulk/publish', json={'groups': [dict(item, category='', description='')]})
+        self.assertEqual((await response.json())['results'][0]['status'], 'created')
 
     async def test_bulk_simultaneous_requests_do_not_duplicate(self):
         item = await self._bulk_fixture()

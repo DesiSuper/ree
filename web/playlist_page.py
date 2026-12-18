@@ -1,12 +1,14 @@
 """Playlist interface; files are added one at a time from the existing library."""
 
+from web.web_assets import DIRECTORY_CSS
+
 
 def playlist_page_body(default_mode='tg'):
-    return r'''<style>
+    return DIRECTORY_CSS + r'''<style>
 .pl-page{max-width:1360px;margin:0 auto;padding:22px clamp(14px,3vw,36px) 60px}
 .pl-page *{box-sizing:border-box}
-.pl-side-head{display:flex;flex-direction:column;align-items:stretch;gap:10px;padding-bottom:15px;border-bottom:1px solid var(--border)}
-.pl-side-head h1{margin:0;color:var(--text);font-size:21px;font-weight:900;letter-spacing:-.4px;line-height:1.2}.pl-head-actions{display:flex;align-items:center;gap:8px;justify-content:space-between}.pl-head-actions .cdd-wrap{flex:none;min-width:112px;padding:0}.pl-head-actions .cdd-wrap.open{border-color:var(--accent)}.pl-head-actions .cdd-wrap.open .cdd-menu{display:block}.pl-head-actions .cdd-btn{display:flex;align-items:center;justify-content:space-between;gap:8px;flex:1;padding:9px 10px;border:0;background:none;color:inherit;font:inherit;text-align:left;white-space:nowrap;cursor:pointer}.pl-head-actions .cdd-btn:focus-visible,.pl-head-actions .cdd-item:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}.pl-head-actions .cdd-item{display:block;width:100%;background:none;border:0;border-bottom:1px solid var(--border);color:var(--text);font:inherit;text-align:left;white-space:nowrap;cursor:pointer}.pl-head-actions .cdd-item:last-child{border-bottom:0}.pl-head-actions .cdd-item:hover{background:var(--bg3);color:var(--accent)}.pl-head-actions .cdd-item.selected{color:var(--accent)}.pl-list-search{margin:0}.pl-list-search .pl-input{background:var(--bg3)}
+.pl-side-head h1{margin:0 0 14px;color:var(--text);font-size:21px;font-weight:900;letter-spacing:-.4px;line-height:1.2}
+.pl-search-panel{margin-bottom:0}.pl-search-panel .s-input{min-width:0;width:100%}.pl-head-actions .cdd-wrap{min-width:0;padding:0}.pl-head-actions .cdd-wrap.open{border-color:var(--accent)}.pl-head-actions .cdd-wrap.open .cdd-menu{display:block}.pl-head-actions .cdd-btn{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:10px 14px;border:0;background:none;color:inherit;font:inherit;text-align:left;white-space:nowrap;cursor:pointer}.pl-head-actions .cdd-btn:focus-visible,.pl-head-actions .cdd-item:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}.pl-head-actions .cdd-item{display:block;width:100%;background:none;border:0;border-bottom:1px solid var(--border);color:var(--text);font:inherit;text-align:left;white-space:nowrap;cursor:pointer}.pl-head-actions .cdd-item:last-child{border-bottom:0}.pl-head-actions .cdd-item:hover{background:var(--bg3);color:var(--accent)}.pl-head-actions .cdd-item.selected{color:var(--accent)}.pl-head-actions #plCreateToggle{flex:1;min-width:120px;padding:10px 15px;font-size:13px;box-shadow:0 4px 15px rgba(229,9,20,.3)}
 .pl-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:8px 11px;border:1px solid var(--border);border-radius:8px;background:var(--bg3);color:var(--text);font:inherit;font-size:12px;font-weight:800;white-space:nowrap;cursor:pointer;transition:background .15s,border-color .15s}
 .pl-btn:hover:not(:disabled){border-color:var(--accent)}.pl-btn.primary{border-color:var(--accent);background:var(--accent);color:#fff}.pl-btn.primary:hover:not(:disabled){background:var(--accent-hover)}.pl-btn.danger{color:#e36972;background:transparent}.light .pl-btn.danger{color:#ad1f2c}.pl-btn:disabled{opacity:.42;cursor:not-allowed}
 .pl-btn:focus-visible,.pl-choice:focus-visible,.pl-title-toggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -34,13 +36,13 @@ def playlist_page_body(default_mode='tg'):
 @media(min-width:768px){.pl-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(min-width:1100px){.pl-videos{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:700px){.pl-page{padding:14px 12px 45px}.pl-grid{gap:12px;margin-top:14px}.pl-detail{padding:15px}.pl-detail-head{flex-wrap:wrap}.pl-thumb{width:78px}}
-@media(max-width:440px){.pl-side-head h1{font-size:17px}.pl-head-actions{gap:4px}.pl-head-actions .pl-btn{padding:8px 6px}.pl-head-actions .cdd-wrap{min-width:95px;font-size:11px}.pl-head-actions .cdd-btn{padding:9px 6px;gap:4px}.pl-detail-head{gap:10px}.pl-detail-actions{width:100%}.pl-detail-actions .primary{flex:1}.pl-thumb{width:70px}.pl-hit .pl-btn{padding:7px}.pl-toolbar-actions{width:100%;justify-content:space-between}}
+@media(max-width:440px){.pl-side-head h1{font-size:17px}.pl-detail-head{gap:10px}.pl-detail-actions{width:100%}.pl-detail-actions .primary{flex:1}.pl-thumb{width:70px}.pl-hit .pl-btn{padding:7px}.pl-toolbar-actions{width:100%;justify-content:space-between}}
 @media(prefers-reduced-motion:reduce){.pl-page *{transition:none!important}}
 </style>
 <main class="pl-page">
  <div class="pl-side-head"><h1>Playlists</h1>
- <div class="pl-list-search"><input id="plListSearch" class="pl-input" type="search" placeholder="Search playlists…" maxlength="120" autocomplete="off" aria-label="Search playlists"></div>
- <div class="pl-head-actions"><div class="cdd-wrap" id="plViewWrap"><button type="button" class="cdd-btn" id="plView" aria-label="View mode filter: Poster" aria-haspopup="true" aria-expanded="false" aria-controls="plViewMenu"><span id="plViewLabel">🖼️ Poster</span> <span class="cdd-arrow" aria-hidden="true">▼</span></button><div class="cdd-menu" id="plViewMenu"><button type="button" class="cdd-item" data-val="tg">🖼️ Poster</button><button type="button" class="cdd-item" data-val="none">📄 Text</button></div></div><button type="button" id="plCreateToggle" class="pl-btn primary" aria-expanded="false" aria-controls="plCreate">＋ New playlist</button></div></div>
+ <div class="search-box pl-search-panel"><div class="s-row-1 pl-list-search" id="plListSearchRow"><input id="plListSearch" class="s-input" type="search" placeholder="Search playlists…" maxlength="120" autocomplete="off" aria-label="Search playlists"><span class="s-spinner" aria-hidden="true"></span></div>
+ <div class="s-row-2 pl-head-actions"><div class="cdd-wrap" id="plViewWrap"><button type="button" class="cdd-btn" id="plView" aria-label="View mode filter: Poster" aria-haspopup="true" aria-expanded="false" aria-controls="plViewMenu"><span id="plViewLabel">🖼️ Poster</span> <span class="cdd-arrow" aria-hidden="true">▼</span></button><div class="cdd-menu" id="plViewMenu"><button type="button" class="cdd-item" data-val="tg">🖼️ Poster</button><button type="button" class="cdd-item" data-val="none">📄 Text</button></div></div><button type="button" id="plCreateToggle" class="pl-btn primary" aria-expanded="false" aria-controls="plCreate">＋ New playlist</button></div></div></div>
  <form id="plCreate" class="pl-create" hidden><label for="plName">Playlist name</label><input id="plName" class="pl-input" maxlength="120" placeholder="Enter a name" required><p class="pl-hint">The name cannot be changed later.</p><div class="pl-create-actions"><button type="submit" id="plCreateSubmit" class="pl-btn primary">Create</button><button type="button" id="plCreateCancel" class="pl-btn">Cancel</button></div></form>
  <div id="plNotice" class="pl-state" role="status" aria-live="polite"></div>
  <div id="plGrid" class="pl-grid" aria-label="Your playlists">
@@ -63,7 +65,7 @@ def playlist_page_body(default_mode='tg'):
  async function api(url,options){let r=await fetch(url,Object.assign({cache:'no-store'},options||{}));let d=await r.json().catch(()=>({}));if(!r.ok||d.error){let e=new Error(d.error||'Request failed. Please retry.');e.status=r.status;throw e;}return d;}
  function button(label,callback,classes){let b=document.createElement('button');b.type='button';b.className='pl-btn'+(classes?' '+classes:'');b.textContent=label;b.disabled=busy;b.addEventListener('click',callback);return b;}
  function renderList(){
-   updateViewFilter();$('plListSearch').disabled=busy;$('plGrid').classList.toggle('mode-none',viewMode==='none');list.replaceChildren();
+   updateViewFilter();$('plListSearch').disabled=busy;$('plListSearchRow').classList.toggle('loading',listLoading);$('plGrid').classList.toggle('mode-none',viewMode==='none');list.replaceChildren();
    if(!listed.length){let p=document.createElement('p');p.className='pl-list-empty';p.textContent=listLoading?'Searching…':$('plListSearch').value.trim()?'No matching playlists found.':'No playlists yet. Select New playlist to create one.';list.appendChild(p);}
    let selected=-1;
    listed.forEach((p,index)=>{

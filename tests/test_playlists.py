@@ -60,7 +60,7 @@ class PlaylistTests(unittest.IsolatedAsyncioTestCase):
     async def test_admin_access_and_navigation(self):
         page = await self.client.get('/playlists')
         self.assertEqual(page.status, 200)
-        self.assertIn('Shared with admins only', await page.text())
+        self.assertIn('New playlist', await page.text())
         self.assertIn('/playlists', build_page('Admin', '', role='admin').text)
         self.assertNotIn('/playlists', build_page('User', '', role='user').text)
         for auth in ((None, None), ('user', 7)):

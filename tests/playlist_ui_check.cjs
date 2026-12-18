@@ -8,6 +8,7 @@ const wait = async fn => { for(let i=0;i<800;i++){if(await fn()) return; await n
  const dom=new JSDOM(html,{url:base+'/playlists',runScripts:'outside-only',virtualConsole:new VirtualConsole()});
  const w=dom.window, d=w.document, errors=[], queries=[]; let forceMissing=false; w.addEventListener('error',e=>errors.push(e.message));
  w.fetch=async(url,opts)=>{
+  if(String(url)==='/api/playlists'&&opts&&opts.method==='POST'&&JSON.parse(opts.body).name==='Fail')return {ok:false,status:503,json:async()=>({error:'Could not create playlist.'})};
   if(String(url).startsWith('/api/search')) {
    queries.push(String(url));let u=new URL(url,base),q=u.searchParams.get('q');
    if(q==='slow'){await new Promise(r=>setTimeout(r,900));return {ok:true,json:async()=>({results:[{file_id:'slow',name:'Stale result'}],next_offset:''})};}
@@ -27,12 +28,19 @@ const wait = async fn => { for(let i=0;i<800;i++){if(await fn()) return; await n
  const script=[...d.querySelectorAll('script')].find(s=>s.textContent.includes('let current=null, items=[]'));
  assert.ok(script);w.eval(script.textContent);d.dispatchEvent(new w.Event('DOMContentLoaded'));
  await wait(()=>d.querySelector('#plList').textContent.includes('No playlists'));
- assert.ok(d.querySelector('.pl-hero-art[aria-hidden="true"]'));assert.equal(d.querySelector('#plEmpty').hidden,false);assert.equal(d.querySelector('#plDetail').hidden,true);
- d.querySelector('#plEmptyCreate').click();assert.equal(d.activeElement,d.querySelector('#plName'));assert.ok(scrolled.includes('plName'));
+ assert.equal(d.querySelector('.pl-hero'),null);assert.ok(!html.includes('Give your favourite videos a place'));
+ assert.equal(d.querySelector('#plEmpty').hidden,false);assert.equal(d.querySelector('#plDetail').hidden,true);
+ assert.equal(d.querySelector('#plCreate').hidden,true);assert.equal(d.querySelector('#plCreateToggle').getAttribute('aria-expanded'),'false');
+ d.querySelector('#plCreateToggle').click();assert.equal(d.querySelector('#plCreate').hidden,false);assert.equal(d.activeElement,d.querySelector('#plName'));
+ d.querySelector('#plCreateCancel').click();assert.equal(d.querySelector('#plCreate').hidden,true);assert.equal(d.activeElement,d.querySelector('#plCreateToggle'));
+ d.querySelector('#plCreateToggle').click();assert.equal(d.querySelector('#plCreateToggle').getAttribute('aria-expanded'),'true');
+ d.querySelector('#plName').value='Fail';d.querySelector('#plCreate').dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
+ await wait(()=>d.querySelector('#plNotice').textContent.includes('Could not create playlist'));
+ assert.equal(d.querySelector('#plCreate').hidden,false);assert.equal(d.querySelector('#plName').value,'Fail');assert.equal(d.querySelector('#plName').disabled,false);
  d.querySelector('#plName').value='My <b>playlist</b>';
  d.querySelector('#plCreate').dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
  await wait(()=>d.querySelector('#plTitle').textContent==='My <b>playlist</b>');
- assert.equal(d.querySelector('#plTitle b'),null);assert.ok(scrolled.includes('plDetail'));assert.equal(d.querySelector('#plTitle').getAttribute('aria-label'),'Close playlist My <b>playlist</b>');
+ assert.equal(d.querySelector('#plTitle b'),null);assert.equal(d.querySelector('#plCreate').hidden,true);assert.equal(d.querySelector('#plCreateToggle').getAttribute('aria-expanded'),'false');assert.ok(scrolled.includes('plDetail'));assert.equal(d.querySelector('#plTitle').getAttribute('aria-label'),'Close playlist My <b>playlist</b>');
  assert.ok(d.querySelector('.pl-choice-icon svg'));assert.equal(d.querySelector('.pl-choice-name').textContent,'My <b>playlist</b>');assert.equal(d.querySelector('.pl-choice-name b'),null);
  assert.equal(d.querySelector('.pl-choice-meta').textContent,'0 videos');assert.equal(d.querySelector('#plEmpty').hidden,true);
  let input=d.querySelector('#plSearch');input.value='Aurora';input.dispatchEvent(new w.Event('input',{bubbles:true}));

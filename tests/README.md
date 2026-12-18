@@ -415,7 +415,8 @@ Real Telegram/MongoDB deployment and mobile layout need separate verification.
 The Playlists menu is available only to admins. Playlists are shared between all
 admins and contain individually selected library files, not live groups. Add
 videos from their thumbnails in poster view, or search and add them on the
-playlist page. Search results include a thumbnail when available. Use the
+playlist page. The New playlist button opens the creation form. Search results
+include a thumbnail when available. Use the
 playlist page to remove or reorder videos. The playlist video cards use the same
 poster/text view as group members; click the open playlist name again to collapse
 it. Collapsing does not interrupt an active player. The name is fixed when a

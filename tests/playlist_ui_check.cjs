@@ -6,7 +6,7 @@ const wait = async fn => { for(let i=0;i<800;i++){if(await fn()) return; await n
 (async()=>{
  const html=await (await fetch(base+'/playlists')).text();
  const dom=new JSDOM(html,{url:base+'/playlists',runScripts:'outside-only',virtualConsole:new VirtualConsole()});
- const w=dom.window, d=w.document, errors=[], queries=[]; let forceMissing=false; w.addEventListener('error',e=>errors.push(e.message));
+ const w=dom.window, d=w.document, errors=[], queries=[]; let forceMissing=false,forceAddFailure=false; w.addEventListener('error',e=>errors.push(e.message));
  w.fetch=async(url,opts)=>{
   if(String(url)==='/api/playlists'&&opts&&opts.method==='POST'&&JSON.parse(opts.body).name==='Fail')return {ok:false,status:503,json:async()=>({error:'Could not create playlist.'})};
   if(String(url).startsWith('/api/playlists?') && ['reduced','unsupported'].includes(new URL(url,base).searchParams.get('q'))) {
@@ -23,6 +23,7 @@ const wait = async fn => { for(let i=0;i<800;i++){if(await fn()) return; await n
    if(q==='slow'){await new Promise(r=>setTimeout(r,900));return {ok:true,json:async()=>({results:[{file_id:'slow',name:'Stale result'}],next_offset:''})};}
    if(q==='fast')return {ok:true,json:async()=>({results:[{file_id:u.searchParams.get('offset')==='1'?'page2':'page1',name:u.searchParams.get('offset')==='1'?'Second page':'First page',tg_thumb:'https://untrusted.invalid/image'}],next_offset:u.searchParams.get('offset')==='1'?'':'1'})};
   }
+  if(forceAddFailure&&opts.method==='PATCH'&&JSON.parse(opts.body).action==='add')return {ok:false,status:503,json:async()=>({error:'Could not add video.'})};
   const response=await fetch(new URL(url,base),opts);
   if(forceMissing&&String(url).match(/^\/api\/playlists\/[0-9a-f]+$/)&&(!opts.method||opts.method==='GET')){
    const data=await response.json();data.items=data.items.map(item=>({...item,available:false,name:'Unavailable video'}));return {ok:true,json:async()=>data};
@@ -37,6 +38,8 @@ const wait = async fn => { for(let i=0;i<800;i++){if(await fn()) return; await n
  const sharedScript=[...d.querySelectorAll('script')].find(s=>s.textContent.includes('function staggerCards('));assert.ok(sharedScript);const shared=sharedScript.textContent;w.eval(shared.slice(shared.indexOf('function staggerCards('),shared.indexOf('var _prefetchedCatalog=')));
  const revealCards=selector=>{const targets=[...d.querySelectorAll(selector)];for(const obs of observers){const matched=targets.filter(el=>obs.targets.has(el));if(matched.length)obs.fire(matched);}return targets;};
  const common=[...d.querySelectorAll('script')].find(s=>s.textContent.includes('function renderMediaFile('));assert.ok(common);w.eval(common.textContent);
+ const picker=[...d.querySelectorAll('script')].find(s=>s.textContent.includes('window.openPlaylistPicker=function'));assert.ok(picker);w.eval(picker.textContent);
+ const toastMessages=[],actualShowToast=w.showToast;w.showToast=(message,type)=>{toastMessages.push(message);actualShowToast(message,type);};
  let played=[];w.inlinePlayerFileId='';w.openInlinePlayer=(id)=>{played.push(id);w.inlinePlayerFileId=id;d.querySelector('#inlinePlayer').hidden=false;};
  const script=[...d.querySelectorAll('script')].find(s=>s.textContent.includes('let current=null, items=[]'));
  assert.ok(script);w.eval(script.textContent);d.dispatchEvent(new w.Event('DOMContentLoaded'));
@@ -82,13 +85,14 @@ const wait = async fn => { for(let i=0;i<800;i++){if(await fn()) return; await n
   const firstThumb=d.querySelector('.pl-hit .pl-thumb img');firstThumb.dispatchEvent(new w.Event('error'));assert.equal(firstThumb.parentNode,null);
  assert.ok([...d.querySelectorAll('.pl-hit')].every(row=>row.querySelector('button').textContent.includes('Add')));
  const add=()=>[...d.querySelectorAll('.pl-hit button')].find(b=>b.textContent.includes('Add')&&!b.disabled);
- add().click();await wait(()=>d.querySelectorAll('#plVideos .file-card').length===1&&d.querySelector('#plNotice').textContent==='Saved.');
+ add().click();await wait(()=>d.querySelectorAll('#plVideos .file-card').length===1&&d.querySelector('#plNotice').textContent==='Saved.');const toast=d.querySelector('#toast');assert.equal(toast.textContent,'✅ Added to playlist: My <b>playlist</b>');assert.equal(toast.querySelector('b'),null);assert.ok(toast.classList.contains('show'));assert.deepEqual(toastMessages,['✅ Added to playlist: My <b>playlist</b>']);
  await wait(()=>[...d.querySelectorAll('.pl-hit button')].some(b=>b.textContent==='Added'));
  await wait(()=>d.querySelectorAll('.pl-choice').length===3);assert.ok(d.querySelector('.pl-entry.active'));assert.equal(w.getComputedStyle(d.querySelector('.pl-entry.active')).display,'none');
  let displayed=d.querySelector('.pl-entry.active .pl-choice');assert.ok(displayed.children[0].classList.contains('pl-cover'));assert.ok(displayed.children[1].classList.contains('pl-choice-copy'));
  assert.ok(displayed.querySelector('.pl-cover img').getAttribute('src').includes('file_id=a1'));assert.equal(d.querySelector('#plDetail').style.order,'1');
  const coverImage=displayed.querySelector('.pl-cover img');coverImage.dispatchEvent(new w.Event('error'));assert.equal(coverImage.parentNode,null);assert.ok(displayed.querySelector('.pl-choice-icon svg'));
- add().click();await wait(()=>d.querySelectorAll('#plVideos .file-card').length===2&&d.querySelector('#plNotice').textContent==='Saved.');
+ forceAddFailure=true;add().click();await wait(()=>d.querySelector('#plNotice').textContent.includes('Could not add video.'));assert.equal(toast.textContent,'✅ Added to playlist: My <b>playlist</b>');assert.equal(d.querySelectorAll('#plVideos .file-card').length,1);assert.equal(toastMessages.length,1);forceAddFailure=false;await wait(()=>add());
+ add().click();await wait(()=>d.querySelectorAll('#plVideos .file-card').length===2&&d.querySelector('#plNotice').textContent==='Saved.');assert.equal(toastMessages.length,2);
  let titles=()=>[...d.querySelectorAll('#plVideos .file-card .fc-name')].map(x=>x.textContent);
  let animatedVideos=[...d.querySelectorAll('#plVideos .file-card')];assert.equal(animatedVideos.length,2);assert.ok(animatedVideos.every(card=>card.classList.contains('card-enter')));revealCards('#plVideos .file-card.card-enter');assert.ok(animatedVideos.every(card=>card.classList.contains('card-visible')));assert.equal(animatedVideos[1].style.animationDelay,'0.08s');
  assert.equal(d.querySelectorAll('#plVideos .poster-box img').length,2);
@@ -97,7 +101,7 @@ const wait = async fn => { for(let i=0;i<800;i++){if(await fn()) return; await n
  let firstTitles=titles();assert.notEqual(firstTitles[0],firstTitles[1]);
  let up=d.querySelector('#plVideos .file-card:nth-child(2) [data-pl-action="up"]');assert.ok(up);w.playlistCardAction(up,new w.Event('click'));
  assert.ok(d.querySelector('#plVideos .file-card:first-child [data-pl-action="up"]').disabled);
- await wait(()=>titles()[0]===firstTitles[1]);assert.equal(d.querySelectorAll('#plVideos .card-enter').length,0);assert.deepEqual(titles(),firstTitles.reverse());assert.equal(d.querySelector('.pl-cover-count span').textContent,'2');assert.equal(d.querySelector('.pl-choice-meta'),null);assert.equal(d.querySelector('.pl-choice').getAttribute('aria-label'),'My <b>playlist</b>, 2 videos');assert.ok(d.querySelector('.pl-entry.active .pl-cover img').getAttribute('src').includes('file_id=a2'));
+ await wait(()=>titles()[0]===firstTitles[1]);assert.equal(toastMessages.length,2);assert.equal(d.querySelectorAll('#plVideos .card-enter').length,0);assert.deepEqual(titles(),firstTitles.reverse());assert.equal(d.querySelector('.pl-cover-count span').textContent,'2');assert.equal(d.querySelector('.pl-choice-meta'),null);assert.equal(d.querySelector('.pl-choice').getAttribute('aria-label'),'My <b>playlist</b>, 2 videos');assert.ok(d.querySelector('.pl-entry.active .pl-cover img').getAttribute('src').includes('file_id=a2'));
  const firstCard=d.querySelector('#plVideos .file-card');const trigger=firstCard.querySelector('.file-poster-trigger');w.posterTap(firstCard,new w.Event('click'));assert.equal(trigger.getAttribute('aria-expanded'),'true');
  w.playlistCardPlay(firstCard);assert.equal(played.length,1);played=[];
  d.querySelector('#plPlayAll').click(); assert.equal(played.length,1);

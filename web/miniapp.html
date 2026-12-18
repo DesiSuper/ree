@@ -229,7 +229,8 @@ MediaView.subscribe(value=>{
 function Q(s,p=document){return p.querySelectorAll(s)}
 function Q1(s,p=document){return p.querySelector(s)}
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
-function toast(m){let t=Q1('#toast');t.textContent=m;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),3000)}
+var miniToastTimer;
+function toast(m){let t=Q1('#toast');t.textContent=m;t.classList.add('show');clearTimeout(miniToastTimer);miniToastTimer=setTimeout(()=>t.classList.remove('show'),3000)}
 function state(grid,pgId,icon,title,msg=''){
   Q1(grid).innerHTML=`<div class="stb"><div class="sti">${icon}</div><div class="stt">${title}</div><div>${msg}</div></div>`;
   Q1(pgId).style.display='none';

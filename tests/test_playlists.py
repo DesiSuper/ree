@@ -1,0 +1,168 @@
+import asyncio
+import os
+import unittest
+from unittest.mock import AsyncMock, patch
+
+for key, value in {
+    'API_ID': '1', 'API_HASH': 'test', 'BOT_TOKEN': '1:test', 'ADMINS': '1 2',
+    'LOG_CHANNEL': '-1001', 'BIN_CHANNEL': '-1002',
+    'DATABASE_URL': 'mongodb://localhost:27017', 'URL': 'https://example.com',
+}.items():
+    os.environ.setdefault(key, value)
+
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+from bson import ObjectId
+from mongomock_motor import AsyncMongoMockClient
+from web import playlist_routes as routes, search_api
+from web.web_assets import build_page
+
+
+class PlaylistTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.mongo = AsyncMongoMockClient()
+        self.db = self.mongo.test
+        self.files = {'primary': self.db.Primary, 'cloud': self.db.Cloud, 'archive': self.db.Archive}
+        self.patches = [patch.object(routes, 'playlists', self.db.Playlists),
+                        patch.object(search_api, 'FILE_COLLECTIONS', self.files),
+                        patch.object(routes, 'get_auth', AsyncMock(return_value=('admin', 1)))]
+        for p in self.patches:
+            p.start()
+        await self.files['primary'].insert_one({'_id': 'one', 'file_name': 'Movie 720p', 'meta': {'w': 1280, 'h': 720}})
+        await self.files['cloud'].insert_one({'_id': 'two', 'file_name': 'Movie 1080p', 'meta': {'w': 1920, 'h': 1080}})
+        app = web.Application()
+        app.add_routes(routes.playlist_routes)
+        self.client = TestClient(TestServer(app))
+        await self.client.start_server()
+
+    async def asyncTearDown(self):
+        await self.client.close()
+        for p in reversed(self.patches):
+            p.stop()
+        self.mongo.close()
+
+    async def create(self, name='Cinema'):
+        response = await self.client.post('/api/playlists', json={'name': name})
+        self.assertEqual(response.status, 201)
+        return (await response.json())['playlist']
+
+    async def update(self, playlist, action, **fields):
+        return await self.client.patch('/api/playlists/' + playlist['id'],
+            json={'version': playlist['version'], 'action': action, **fields})
+
+    async def test_admin_access_and_navigation(self):
+        page = await self.client.get('/playlists')
+        self.assertEqual(page.status, 200)
+        self.assertIn('Shared with admins only', await page.text())
+        self.assertIn('/playlists', build_page('Admin', '', role='admin').text)
+        self.assertNotIn('/playlists', build_page('User', '', role='user').text)
+        for auth in ((None, None), ('user', 7)):
+            with patch.object(routes, 'get_auth', AsyncMock(return_value=auth)):
+                self.assertEqual((await self.client.get('/playlists', allow_redirects=False)).status, 302)
+                for method, url in [('get', '/api/playlists'), ('post', '/api/playlists'),
+                                    ('get', '/api/playlists/' + str(ObjectId())),
+                                    ('patch', '/api/playlists/' + str(ObjectId())),
+                                    ('delete', '/api/playlists/' + str(ObjectId()))]:
+                    self.assertEqual((await getattr(self.client, method)(url)).status, 403)
+
+    async def test_create_add_reorder_remove_rename_delete(self):
+        playlist = await self.create('<b>Cinema</b>')
+        first = await self.update(playlist, 'add', file_id='one')
+        self.assertEqual(first.status, 200)
+        playlist['version'] = (await first.json())['version']
+        second = await self.update(playlist, 'add', file_id='two')
+        playlist['version'] = (await second.json())['version']
+        duplicate = await self.update(playlist, 'add', file_id='two')
+        self.assertEqual(duplicate.status, 409)
+        self.assertEqual((await self.update(playlist, 'add', file_id='not-in-db')).status, 404)
+        detail = await (await self.client.get('/api/playlists/' + playlist['id'])).json()
+        self.assertEqual([x['file_id'] for x in detail['items']], ['one', 'two'])
+        self.assertEqual([x['res'] for x in detail['items']], ['720p', '1080p'])
+        moved = await self.update(playlist, 'reorder', file_ids=['two', 'one'])
+        playlist['version'] = (await moved.json())['version']
+        self.assertEqual((await self.update(playlist, 'reorder', file_ids=['two', 'two'])).status, 400)
+        deleted = await self.update(playlist, 'remove', file_id='one')
+        playlist['version'] = (await deleted.json())['version']
+        renamed = await self.update(playlist, 'rename', name='New name')
+        playlist['version'] = (await renamed.json())['version']
+        detail = await (await self.client.get('/api/playlists/' + playlist['id'])).json()
+        self.assertEqual(detail['playlist']['name'], 'New name')
+        self.assertEqual([x['file_id'] for x in detail['items']], ['two'])
+        response = await self.client.delete('/api/playlists/' + playlist['id'], json={'version': playlist['version']})
+        self.assertEqual(response.status, 200)
+        self.assertEqual(await self.files['primary'].count_documents({}), 1)
+        self.assertEqual(await self.files['cloud'].count_documents({}), 1)
+        self.assertEqual((await self.client.get('/api/playlists/' + playlist['id'])).status, 404)
+
+    async def test_deleted_file_is_marked_unavailable_and_removable(self):
+        playlist = await self.create()
+        result = await self.update(playlist, 'add', file_id='one')
+        playlist['version'] = (await result.json())['version']
+        await self.files['primary'].delete_one({'_id': 'one'})
+        detail = await (await self.client.get('/api/playlists/' + playlist['id'])).json()
+        self.assertFalse(detail['items'][0]['available'])
+        self.assertEqual((await self.update(playlist, 'remove', file_id='one')).status, 200)
+
+    async def test_admins_share_playlist_and_stale_changes_do_not_overwrite(self):
+        playlist = await self.create()
+        with patch.object(routes, 'get_auth', AsyncMock(return_value=('admin', 2))):
+            self.assertEqual((await self.client.get('/api/playlists/' + playlist['id'])).status, 200)
+            result = await self.update(playlist, 'add', file_id='one')
+        self.assertEqual(result.status, 200)
+        stale = await self.update(playlist, 'add', file_id='two')
+        self.assertEqual(stale.status, 409)
+        self.assertEqual((await self.client.delete('/api/playlists/' + playlist['id'], json={'version': playlist['version']})).status, 409)
+        detail = await (await self.client.get('/api/playlists/' + playlist['id'])).json()
+        self.assertEqual([x['file_id'] for x in detail['items']], ['one'])
+
+    async def test_concurrent_adds_one_succeeds_other_conflicts(self):
+        playlist = await self.create()
+        responses = await asyncio.gather(self.update(playlist, 'add', file_id='one'),
+                                         self.update(playlist, 'add', file_id='two'))
+        self.assertEqual(sorted(r.status for r in responses), [200, 409])
+        detail = await (await self.client.get('/api/playlists/' + playlist['id'])).json()
+        self.assertEqual(len(detail['items']), 1)
+
+    async def test_invalid_input_and_limits(self):
+        for value in ('', ' ', 'a'*121, None, {}):
+            self.assertEqual((await self.client.post('/api/playlists', json={'name': value})).status, 400)
+        self.assertEqual((await self.client.get('/api/playlists?offset=-1')).status, 400)
+        self.assertEqual((await self.client.get('/api/playlists/bad')).status, 400)
+        playlist = await self.create()
+        for payload in ({'version': True, 'action': 'rename', 'name': 'x'},
+                        {'version': 1, 'action': 'add', 'file_id': {'$ne': None}},
+                        {'version': 1, 'action': 'reorder', 'file_ids': ['one']},
+                        {'version': 1, 'action': 'other'}):
+            self.assertEqual((await self.client.patch('/api/playlists/' + playlist['id'], json=payload)).status, 400)
+        self.assertEqual((await self.client.delete('/api/playlists/' + playlist['id'], data='invalid', headers={'Content-Type':'application/json'})).status, 400)
+        await self.db.Playlists.update_one({'_id': ObjectId(playlist['id'])}, {'$set': {'file_ids': [f'f{i}' for i in range(routes.MAX_ITEMS)]}})
+        self.assertEqual((await self.update(playlist, 'add', file_id='one')).status, 400)
+
+    async def test_database_failures_do_not_look_like_missing_files(self):
+        playlist = await self.create()
+        with patch.object(self.files['primary'], 'find', side_effect=RuntimeError('offline')), \
+             self.assertLogs('web.playlist_routes', level='ERROR'):
+            result = await self.update(playlist, 'add', file_id='one')
+        self.assertEqual(result.status, 503)
+        self.assertEqual((await self.db.Playlists.find_one({'_id': ObjectId(playlist['id'])}))['file_ids'], [])
+
+    async def test_playlist_pagination(self):
+        await self.db.Playlists.insert_many([{'name': str(i), 'file_ids': [], 'version': 1,
+                                               'updated_at': i} for i in range(53)])
+        first = await (await self.client.get('/api/playlists')).json()
+        second = await (await self.client.get('/api/playlists?offset=50')).json()
+        self.assertEqual((len(first['playlists']), first['next_offset'], len(second['playlists']), second['next_offset']), (50, 50, 3, None))
+        self.assertEqual(len({p['id'] for p in first['playlists'] + second['playlists']}), 53)
+
+    async def test_master_is_authoritative_for_hidden_or_removed_files(self):
+        master = self.db.Master
+        self.files['master'] = master
+        playlist = await self.create()
+        # A source copy alone must not bring back a file hidden from Master.
+        self.assertEqual((await self.update(playlist, 'add', file_id='one')).status, 404)
+        await master.insert_one({'_id': 'one', 'file_name': 'Visible'})
+        added = await self.update(playlist, 'add', file_id='one')
+        self.assertEqual(added.status, 200)
+        await master.delete_one({'_id': 'one'})
+        detail = await (await self.client.get('/api/playlists/' + playlist['id'])).json()
+        self.assertFalse(detail['items'][0]['available'])

@@ -996,6 +996,7 @@ async def get_auth(req):
 NAV_MENU = (
     ("dash", "/dashboard", "🏠", "Home"),
     ("posts", "/posts", "📝", "Posts"),
+    ("playlists", "/playlists", "🎵", "Playlists"),
     ("actors", "/actors", "🎭", "Actors"),
     ("stats", "/stats", "📊", "Database Stats"),
     ("recycle", "/admin/recycle", "♻️", "Recycle Bin"),
@@ -1066,7 +1067,7 @@ def build_page(title, body, cls="", active_tab="", role=None):
         links = "".join(
             f'<a href="{href}" class="sb-link {"active" if active_tab == tab else ""}"><span class="sb-icon" aria-hidden="true">{icon}</span><span>{label}</span></a>'
             for tab, href, icon, label in NAV_MENU
-            if role == "admin" or tab not in ("stats", "recycle")
+            if role == "admin" or tab not in ("stats", "recycle", "playlists")
         )
         nav = _NAV_SHELL.format(links=links)
     else:

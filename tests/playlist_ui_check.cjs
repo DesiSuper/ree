@@ -36,6 +36,12 @@ const wait = async fn => { for(let i=0;i<800;i++){if(await fn()) return; await n
  class MockObserver {constructor(cb,options){this.cb=cb;this.options=options;this.targets=new Set();this.disconnected=false;observers.push(this);}observe(el){this.targets.add(el);}unobserve(el){this.targets.delete(el);}disconnect(){this.targets.clear();this.disconnected=true;}fire(targets,isIntersecting=true){this.cb(targets.map(target=>({target,isIntersecting})));}}
  w.IntersectionObserver=MockObserver;
  const sharedScript=[...d.querySelectorAll('script')].find(s=>s.textContent.includes('function staggerCards('));assert.ok(sharedScript);const shared=sharedScript.textContent;w.eval(shared.slice(shared.indexOf('function staggerCards('),shared.indexOf('var _prefetchedCatalog=')));
+ // Shared animation must reveal cards even on older WebViews, reduced-motion
+ // browsers, or if an observer cannot be created. The callback still runs.
+ const probe=d.createElement('div');probe.innerHTML='<div class="card-enter"></div>';let revealed=0;
+ delete w.IntersectionObserver;w.staggerCards(probe,()=>revealed++);assert.equal(revealed,1);assert.ok(!probe.firstChild.classList.contains('card-enter'));
+ probe.firstChild.classList.add('card-enter');w.IntersectionObserver=MockObserver;reducedMotion=true;w.staggerCards(probe,()=>revealed++);assert.equal(revealed,2);assert.ok(!probe.firstChild.classList.contains('card-enter'));
+ probe.firstChild.classList.add('card-enter');reducedMotion=false;w.IntersectionObserver=class {constructor(){throw Error('unsupported');}};w.staggerCards(probe,()=>revealed++);assert.equal(revealed,3);assert.ok(!probe.firstChild.classList.contains('card-enter'));w.IntersectionObserver=MockObserver;
  const revealCards=selector=>{const targets=[...d.querySelectorAll(selector)];for(const obs of observers){const matched=targets.filter(el=>obs.targets.has(el));if(matched.length)obs.fire(matched);}return targets;};
  const common=[...d.querySelectorAll('script')].find(s=>s.textContent.includes('function renderMediaFile('));assert.ok(common);w.eval(common.textContent);
  const picker=[...d.querySelectorAll('script')].find(s=>s.textContent.includes('window.openPlaylistPicker=function'));assert.ok(picker);w.eval(picker.textContent);

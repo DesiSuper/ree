@@ -193,6 +193,7 @@ CSS = """
 }
 .card-enter{opacity:0}
 .card-enter.card-visible{animation:cardEnter .6s cubic-bezier(.34,1.2,.64,1) forwards}
+@media(prefers-reduced-motion:reduce){.card-enter{opacity:1}.card-enter.card-visible{animation:none}}
 
 
 .poster-box{position:relative;padding-top:56.25%;background:linear-gradient(90deg, var(--bg3) 0px, var(--bg4) 50%, var(--bg3) 100%);background-size:200% 100%;animation:shimmer 1.5s infinite linear;overflow:hidden;width:100%}
@@ -832,23 +833,38 @@ function refreshGridAfterEdit() {
 }
 function staggerCards(container,onReveal){
     var cards=container.querySelectorAll('.card-enter');
-    if(!cards.length) return;
-    var seen=0;
-    var obs=new IntersectionObserver(function(entries){
-        entries.forEach(function(entry){
-            if(!entry.isIntersecting) return;
-            var c=entry.target;
-            var delay=Math.min(seen,10)*0.08; seen++;
-            c.style.animationDelay=delay+'s';
-            c.classList.add('card-visible');
+    if(!cards.length) return null;
+    function showImmediately(){
+        cards.forEach(function(c){
+            c.classList.remove('card-enter','card-visible');c.style.animationDelay='';
             if(typeof onReveal==='function')onReveal(c);
-            var totalDur=(0.6+delay)*1000;
-            setTimeout(function(){ c.classList.remove('card-enter','card-visible'); c.style.animationDelay=''; },totalDur);
-            obs.unobserve(c);
         });
-    },{threshold:0.08});
-    cards.forEach(function(c){ obs.observe(c); });
-    return obs;
+    }
+    if(typeof window.IntersectionObserver!=='function'||
+       (typeof window.matchMedia==='function'&&window.matchMedia('(prefers-reduced-motion: reduce)').matches)){
+        showImmediately();return null;
+    }
+    var seen=0,obs;
+    try{
+        obs=new window.IntersectionObserver(function(entries){
+            entries.forEach(function(entry){
+                if(!entry.isIntersecting) return;
+                var c=entry.target;
+                var delay=Math.min(seen,10)*0.08; seen++;
+                c.style.animationDelay=delay+'s';
+                c.classList.add('card-visible');
+                if(typeof onReveal==='function')onReveal(c);
+                var totalDur=(0.6+delay)*1000;
+                setTimeout(function(){ c.classList.remove('card-enter','card-visible'); c.style.animationDelay=''; },totalDur);
+                obs.unobserve(c);
+            });
+        },{threshold:0.08});
+        cards.forEach(function(c){ obs.observe(c); });
+        return obs;
+    }catch(_){
+        if(obs)obs.disconnect();
+        showImmediately();return null;
+    }
 }
 var _prefetchedCatalog={};
 function prefetchCatalogUrl(url){

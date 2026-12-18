@@ -18,7 +18,7 @@ def playlist_page_body(default_mode='tg'):
 .pl-input{min-width:0;width:100%;padding:10px 11px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);font:inherit;font-size:13px;outline:none}.pl-input::placeholder{color:var(--muted)}.pl-input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(229,9,20,.1)}
 .pl-grid{display:grid;grid-template-columns:minmax(0,1fr);align-items:start;gap:12px;margin-top:16px}
 .pl-list{display:contents}.pl-list-empty{grid-column:1/-1;margin:0;padding:20px 4px;color:var(--muted);font-size:13px;line-height:1.5}
-.pl-entry{min-width:0}.pl-entry.active{display:none}
+.pl-entry{min-width:0}.pl-entry.active{display:none}.pl-page .card-enter:focus-within{opacity:1}
 .pl-choice{display:block;width:100%;padding:0;overflow:hidden;text-align:left;border:1px solid var(--border);border-radius:10px;background:var(--card);color:var(--text);font:inherit;cursor:pointer;box-shadow:0 4px 10px rgba(0,0,0,.16);transition:border-color .18s,transform .18s}
 .pl-choice:hover{border-color:var(--accent);transform:translateY(-3px)}.pl-choice:disabled{opacity:.6;cursor:wait}
 .pl-cover{position:relative;display:grid;place-items:center;width:100%;aspect-ratio:16/9;overflow:hidden;background:var(--bg3);color:var(--muted)}
@@ -37,7 +37,7 @@ def playlist_page_body(default_mode='tg'):
 @media(min-width:1100px){.pl-videos{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:700px){.pl-page{padding:14px 12px 45px}.pl-grid{gap:12px;margin-top:14px}.pl-detail{padding:15px}.pl-detail-head{flex-wrap:wrap}.pl-thumb{width:78px}}
 @media(max-width:440px){.pl-side-head h1{font-size:17px}.pl-detail-head{gap:10px}.pl-detail-actions{width:100%}.pl-detail-actions .primary{flex:1}.pl-thumb{width:70px}.pl-hit .pl-btn{padding:7px}.pl-toolbar-actions{width:100%;justify-content:space-between}}
-@media(prefers-reduced-motion:reduce){.pl-page *{transition:none!important}}
+@media(prefers-reduced-motion:reduce){.pl-page *{transition:none!important}.pl-page .card-enter{opacity:1;animation:none!important}}
 </style>
 <main class="pl-page">
  <div class="pl-side-head"><h1>Playlists</h1>
@@ -59,18 +59,23 @@ def playlist_page_body(default_mode='tg'):
 <script>
 (function(){
  const $=id=>document.getElementById(id), list=$('plList'), results=$('plResults'), search=$('plSearch');
- let current=null, items=[], listed=[], next=null, busy=false, expanded=false, viewMode=MediaView.media('__DEFAULT_MEDIA_MODE__'), searchToken=0, searchTimer=null, searchOffset='', searchQuery='', activePlayback=null, listToken=0, listTimer=null, listLoading=false;
+ let current=null, items=[], listed=[], next=null, busy=false, expanded=false, viewMode=MediaView.media('__DEFAULT_MEDIA_MODE__'), searchToken=0, searchTimer=null, searchOffset='', searchQuery='', activePlayback=null, listToken=0, listTimer=null, listLoading=false, listObserver=null, videoObserver=null;
+ const seenPlaylists=new Set(), seenVideos=new Set();
  function report(msg){$('plNotice').textContent=msg||'';}
  function reveal(element,block){if(!element||typeof element.scrollIntoView!=='function')return;let reduced=typeof window.matchMedia==='function'&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;element.scrollIntoView({behavior:reduced?'auto':'smooth',block:block});}
  async function api(url,options){let r=await fetch(url,Object.assign({cache:'no-store'},options||{}));let d=await r.json().catch(()=>({}));if(!r.ok||d.error){let e=new Error(d.error||'Request failed. Please retry.');e.status=r.status;throw e;}return d;}
  function button(label,callback,classes){let b=document.createElement('button');b.type='button';b.className='pl-btn'+(classes?' '+classes:'');b.textContent=label;b.disabled=busy;b.addEventListener('click',callback);return b;}
+ function canAnimate(){return typeof staggerCards==='function'&&typeof window.IntersectionObserver==='function'&&!(typeof window.matchMedia==='function'&&window.matchMedia('(prefers-reduced-motion: reduce)').matches);}
+ function queueEntrance(card,key,seen){if(canAnimate()&&!seen.has(key)){card.classList.add('card-enter');card._playlistEntranceKey=key;}}
+ function observeEntrances(container,seen){if(!canAnimate()){container.querySelectorAll('.card-enter').forEach(card=>card.classList.remove('card-enter'));return null;}try{return staggerCards(container,card=>seen.add(card._playlistEntranceKey))||null;}catch(_){container.querySelectorAll('.card-enter').forEach(card=>card.classList.remove('card-enter'));return null;}}
+ function stopObserving(observer){if(observer)observer.disconnect();}
  function renderList(){
-   updateViewFilter();$('plListSearch').disabled=busy;$('plListSearchRow').classList.toggle('loading',listLoading);$('plGrid').classList.toggle('mode-none',viewMode==='none');list.replaceChildren();
+   stopObserving(listObserver);listObserver=null;updateViewFilter();$('plListSearch').disabled=busy;$('plListSearchRow').classList.toggle('loading',listLoading);$('plGrid').classList.toggle('mode-none',viewMode==='none');list.replaceChildren();
    if(!listed.length){let p=document.createElement('p');p.className='pl-list-empty';p.textContent=listLoading?'Searching…':$('plListSearch').value.trim()?'No matching playlists found.':'No playlists yet. Select New playlist to create one.';list.appendChild(p);}
    let selected=-1;
    listed.forEach((p,index)=>{
      let active=!!(expanded&&current&&current.id===p.id);if(active)selected=index;
-     let entry=document.createElement('div');entry.className='pl-entry'+(active?' active':'');entry.dataset.playlistId=p.id;entry.style.order=String(index*2);
+     let entry=document.createElement('div');entry.className='pl-entry'+(active?' active':'');entry.dataset.playlistId=p.id;entry.style.order=String(index*2);if(!active)queueEntrance(entry,p.id,seenPlaylists);
      let b=document.createElement('button');b.type='button';b.className='pl-choice';b.disabled=busy;b.setAttribute('aria-label',p.name+', '+p.count+(p.count===1?' video':' videos'));b.setAttribute('aria-expanded',active?'true':'false');b.setAttribute('aria-controls','plDetail');
      let cover=document.createElement('span');cover.className='pl-cover';
      let icon=document.createElement('span');icon.className='pl-choice-icon';icon.setAttribute('aria-hidden','true');
@@ -81,6 +86,7 @@ def playlist_page_body(default_mode='tg'):
      copy.appendChild(name);let textCount=document.createElement('span');textCount.className='pl-text-count';textCount.setAttribute('aria-hidden','true');textCount.textContent=String(p.count);
      b.append(cover,copy,textCount);b.addEventListener('click',()=>openPlaylist(p.id));entry.appendChild(b);list.appendChild(entry);
    });
+   listObserver=observeEntrances(list,seenPlaylists);
    $('plDetail').style.order=String(selected<0?-1:selected*2+1);
    $('plMore').hidden=next===null;$('plMore').disabled=busy;
  }
@@ -92,20 +98,21 @@ def playlist_page_body(default_mode='tg'):
    $('plEmpty').hidden=!!(current&&expanded);$('plDetail').hidden=!(current&&expanded);renderList();
    $('plDelete').disabled=busy;search.disabled=busy;$('plCreateToggle').disabled=busy;$('plCreateSubmit').disabled=busy;$('plCreateCancel').disabled=busy;$('plName').disabled=busy;
    if(busy)results.querySelectorAll('button').forEach(b=>b.disabled=true);
-   if(!current||!expanded)return;
+   stopObserving(videoObserver);videoObserver=null;if(!current||!expanded)return;
    $('plTitle').textContent=current.name;$('plTitle').setAttribute('aria-label','Close playlist '+current.name);$('plMeta').textContent=items.length+' / 500 videos · Shared with admins';$('plPlayAll').disabled=busy||!items.some(x=>x.available);
    let videos=$('plVideos');videos.replaceChildren();videos.classList.toggle('mode-none',viewMode==='none');if(!items.length){let p=document.createElement('div');p.className='pl-placeholder';p.textContent='No videos yet. Search above to add one.';videos.appendChild(p);return;}
    items.forEach((item,index)=>{
-     if(!item.available){let card=document.createElement('div');card.className='file-card pl-unavailable';let body=document.createElement('div');body.className='fc-body';let title=document.createElement('strong');title.textContent='Unavailable video';let note=document.createElement('small');note.className='pl-muted';note.textContent='No longer in library — remove or restore it.';let actions=document.createElement('div');actions.className='pl-unavailable-actions';let up=button('↑',()=>move(index,-1)),down=button('↓',()=>move(index,1)),remove=button('Remove',()=>mutate({action:'remove',file_id:item.file_id}),'danger');up.disabled=busy||index===0;down.disabled=busy||index===items.length-1;up.setAttribute('aria-label','Move unavailable video up');down.setAttribute('aria-label','Move unavailable video down');actions.append(up,down,remove);body.append(title,note,actions);card.appendChild(body);videos.appendChild(card);return;}
+     if(!item.available){let card=document.createElement('div');card.className='file-card pl-unavailable';queueEntrance(card,JSON.stringify([current.id,item.file_id]),seenVideos);let body=document.createElement('div');body.className='fc-body';let title=document.createElement('strong');title.textContent='Unavailable video';let note=document.createElement('small');note.className='pl-muted';note.textContent='No longer in library — remove or restore it.';let actions=document.createElement('div');actions.className='pl-unavailable-actions';let up=button('↑',()=>move(index,-1)),down=button('↓',()=>move(index,1)),remove=button('Remove',()=>mutate({action:'remove',file_id:item.file_id}),'danger');up.disabled=busy||index===0;down.disabled=busy||index===items.length-1;up.setAttribute('aria-label','Move unavailable video up');down.setAttribute('aria-label','Move unavailable video down');actions.append(up,down,remove);body.append(title,note,actions);card.appendChild(body);videos.appendChild(card);return;}
      let disabled=busy?' disabled':'';
      let actions='<button type="button" class="btn-edit" data-pl-action="up" onclick="playlistCardAction(this,event)"'+(busy||index===0?' disabled':'')+'>↑</button>'+
        '<button type="button" class="btn-edit" data-pl-action="down" onclick="playlistCardAction(this,event)"'+(busy||index===items.length-1?' disabled':'')+'>↓</button>'+
        '<button type="button" class="btn-del" data-pl-action="remove" onclick="playlistCardAction(this,event)"'+disabled+'>Remove</button>';
-     let holder=document.createElement('div');holder.innerHTML=renderMediaFile(item,viewMode,{nested:true,admin:true,actions:actions,play:"playlistCardPlay(this.closest('.file-card'))"});let card=holder.firstElementChild;
+     let holder=document.createElement('div');holder.innerHTML=renderMediaFile(item,viewMode,{nested:true,admin:true,actions:actions,play:"playlistCardPlay(this.closest('.file-card'))"});let card=holder.firstElementChild;queueEntrance(card,JSON.stringify([current.id,item.file_id]),seenVideos);
      card.querySelectorAll('[data-pl-action="up"]').forEach(b=>b.setAttribute('aria-label','Move '+item.name+' up'));
      card.querySelectorAll('[data-pl-action="down"]').forEach(b=>b.setAttribute('aria-label','Move '+item.name+' down'));
      videos.appendChild(card);
    });
+   videoObserver=observeEntrances(videos,seenVideos);
  }
  function closePlaylist(){if(busy||!expanded)return;let id=current&&current.id;expanded=false;clearTimeout(searchTimer);++searchToken;results.hidden=true;paintDetail();let entry=Array.from(list.querySelectorAll('.pl-entry')).find(el=>el.dataset.playlistId===id);let choice=entry&&entry.querySelector('.pl-choice');if(choice)choice.focus();}
  async function openPlaylist(id){if(busy)return;if(current&&current.id===id&&expanded){closePlaylist();return;}let same=current&&current.id===id,opened=false,focusTitle=!!(document.activeElement&&document.activeElement.classList.contains('pl-choice'));busy=true;if(!same)activePlayback=null;clearTimeout(searchTimer);search.value='';results.hidden=true;++searchToken;renderList();try{let data=await api('/api/playlists/'+encodeURIComponent(id));current=data.playlist;items=data.items;expanded=true;opened=true;report('');}catch(e){report(e.message);}finally{busy=false;paintDetail();if(opened&&focusTitle)$('plTitle').focus({preventScroll:true});if(opened&&typeof window.matchMedia==='function'&&window.matchMedia('(max-width: 700px)').matches)reveal($('plDetail'),'start');}}

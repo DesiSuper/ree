@@ -421,7 +421,9 @@ button opens the creation form. Search results include a thumbnail when
 available. Use the playlist page to remove or reorder videos. Playlist cards are one per row on
 mobile and three on desktop, with the name below the cover. The Text/Poster
 filter beside New playlist, below the search bar, changes both the playlist list and its video cards;
-the playlist search finds names across all pages, case-insensitively; click the open playlist name again to collapse
+the playlist search finds names across all pages, case-insensitively. Playlist and
+video cards use the main page’s scroll entrance animation (unless reduced motion
+is enabled). Click the open playlist name again to collapse
 it. Collapsing does not interrupt an active player. The name is fixed when a
 playlist is created; deleting a playlist or removing an item never deletes its
 library video. A playlist holds up to 500 files. A file removed from the visible library is marked unavailable, and the

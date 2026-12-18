@@ -830,7 +830,7 @@ function refreshGridAfterEdit() {
     if(typeof triggerActorSearchAjax==='function')return triggerActorSearchAjax(true);
     window.location.reload();
 }
-function staggerCards(container){
+function staggerCards(container,onReveal){
     var cards=container.querySelectorAll('.card-enter');
     if(!cards.length) return;
     var seen=0;
@@ -841,12 +841,14 @@ function staggerCards(container){
             var delay=Math.min(seen,10)*0.08; seen++;
             c.style.animationDelay=delay+'s';
             c.classList.add('card-visible');
+            if(typeof onReveal==='function')onReveal(c);
             var totalDur=(0.6+delay)*1000;
             setTimeout(function(){ c.classList.remove('card-enter','card-visible'); c.style.animationDelay=''; },totalDur);
             obs.unobserve(c);
         });
     },{threshold:0.08});
     cards.forEach(function(c){ obs.observe(c); });
+    return obs;
 }
 var _prefetchedCatalog={};
 function prefetchCatalogUrl(url){

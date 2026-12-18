@@ -104,6 +104,24 @@ class PlaylistTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.files['cloud'].count_documents({}), 1)
         self.assertEqual((await self.client.get('/api/playlists/' + playlist['id'])).status, 404)
 
+    async def test_create_with_video_is_atomic_and_validated(self):
+        response = await self.client.post('/api/playlists', json={'name': 'New with video', 'file_id': 'one'})
+        self.assertEqual(response.status, 201)
+        created = (await response.json())['playlist']
+        self.assertEqual(created['count'], 1)
+        self.assertEqual(created['version'], 1)
+        detail = await (await self.client.get('/api/playlists/' + created['id'])).json()
+        self.assertEqual([item['file_id'] for item in detail['items']], ['one'])
+        self.assertEqual(await self.files['primary'].count_documents({}), 1)
+        for fid, expected in [(None, 400), ('', 400), ({'$ne': None}, 400), ('missing', 404)]:
+            result = await self.client.post('/api/playlists', json={'name': 'Invalid', 'file_id': fid})
+            self.assertEqual(result.status, expected)
+        with patch.object(self.files['primary'], 'find', side_effect=RuntimeError('offline')), \
+             self.assertLogs('web.playlist_routes', level='ERROR'):
+            result = await self.client.post('/api/playlists', json={'name': 'Offline', 'file_id': 'one'})
+        self.assertEqual(result.status, 503)
+        self.assertEqual(await self.db.Playlists.count_documents({}), 1)
+
     async def test_deleted_file_is_marked_unavailable_and_removable(self):
         playlist = await self.create()
         result = await self.update(playlist, 'add', file_id='one')
@@ -250,6 +268,11 @@ class PlaylistTests(unittest.IsolatedAsyncioTestCase):
              patch.object(search_api, 'ADMINS', [1]):
             response = await self.client.get('/api/playlists', headers={'X-Telegram-Init-Data': signed})
             self.assertEqual(response.status, 200)
+            response = await self.client.post('/api/playlists', headers={'X-Telegram-Init-Data': signed}, json={'name': 'Telegram', 'file_id': 'one'})
+            self.assertEqual(response.status, 201)
+            self.assertEqual((await response.json())['playlist']['count'], 1)
             payload['hash'] = '0' * 64
             response = await self.client.get('/api/playlists', headers={'X-Telegram-Init-Data': urlencode(payload)})
+            self.assertEqual(response.status, 403)
+            response = await self.client.post('/api/playlists', headers={'X-Telegram-Init-Data': urlencode(payload)}, json={'name': 'Denied', 'file_id': 'one'})
             self.assertEqual(response.status, 403)

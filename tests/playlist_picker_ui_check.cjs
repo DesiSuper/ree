@@ -9,8 +9,13 @@ const wait=async fn=>{for(let i=0;i<500;i++){if(await fn())return;await new Prom
  const html=await (await fetch(base+'/dashboard')).text();
  const dom=new JSDOM(html,{url:base+'/dashboard',runScripts:'outside-only',virtualConsole:new VirtualConsole()});const w=dom.window,d=w.document,errors=[];
  w.addEventListener('error',e=>errors.push(e.message));w.PLAYLIST_ADMIN=true;
- let reqs=[];w.INLINE_PLAYER_HEADERS={'X-Telegram-Init-Data':'fixture'};
- w.fetch=async(url,opts={})=>{reqs.push({url:String(url),options:opts});return fetch(new URL(url,base),opts);};
+ let reqs=[],forceEmpty=false;w.INLINE_PLAYER_HEADERS={'X-Telegram-Init-Data':'fixture'};
+ w.fetch=async(url,opts={})=>{reqs.push({url:String(url),options:opts});
+  if(String(url).startsWith('/api/playlists?')&&forceEmpty)return {ok:true,json:async()=>({playlists:[],next_offset:null})};
+  if(String(url)==='/api/playlists'&&opts.method==='POST'&&JSON.parse(opts.body).name==='Network failure')throw Error('network down');
+  if(String(url)==='/api/playlists'&&opts.method==='POST'&&JSON.parse(opts.body).name==='Failure')return {ok:false,status:503,json:async()=>({error:'Could not create playlist. Check before retrying.'})};
+  if(String(url)==='/api/playlists'&&opts.method==='POST'&&JSON.parse(opts.body).name==='Slow creation')await new Promise(r=>setTimeout(r,450));
+  return fetch(new URL(url,base),opts);};
  const common=[...d.querySelectorAll('script')].find(s=>s.textContent.includes('function renderMediaFile('));assert.ok(common);w.eval(common.textContent);
  const picker=[...d.querySelectorAll('script')].find(s=>s.textContent.includes('window.openPlaylistPicker=function'));assert.ok(picker);w.eval(picker.textContent);
  const file={file_id:'a1',name:'Aurora',raw_collection:'primary',tg_thumb:'',size:'1 MB'};
@@ -32,7 +37,25 @@ const wait=async fn=>{for(let i=0;i<500;i++){if(await fn())return;await new Prom
  d.querySelector('.playlist-picker-close').click();holder.querySelector('.playlist-thumb-add').click();await wait(()=>d.querySelector('.playlist-picker-option'));d.querySelector('.playlist-picker-option').click();
  await wait(()=>d.querySelector('.playlist-picker-status').textContent.includes('already'));
  d.querySelector('.playlist-picker-close').click();
+ // Create from the picker, keep the name fixed and add the selected video atomically.
+ holder.querySelector('.playlist-thumb-add').click();await wait(()=>d.querySelector('.playlist-picker-option'));
+ const openNew=d.querySelector('.playlist-picker-new'),form=d.querySelector('#playlistPickerForm'),name=d.querySelector('#playlistPickerName'),status=d.querySelector('.playlist-picker-status');
+ assert.equal(form.hidden,true);openNew.click();assert.equal(form.hidden,false);assert.equal(openNew.getAttribute('aria-expanded'),'true');assert.equal(d.activeElement,name);assert.equal(name.maxLength,120);
+ form.querySelector('.playlist-picker-cancel').click();assert.equal(form.hidden,true);assert.equal(d.activeElement,openNew);openNew.click();
+ name.value='   ';form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));assert.equal(status.textContent,'Enter a playlist name.');
+ name.value='Failure';form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await wait(()=>status.textContent.includes('Check before retrying'));assert.equal(form.hidden,false);assert.equal(name.disabled,false);assert.equal(name.value,'Failure');
+ name.value='Network failure';form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await wait(()=>status.textContent.includes('Could not confirm creation'));assert.ok(status.textContent.includes('Check your playlists'));
+ const beforePosts=reqs.filter(r=>r.url==='/api/playlists'&&r.options.method==='POST').length;name.value='Fresh <img src=x>  ';form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));assert.equal(name.disabled,true);form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await wait(()=>status.textContent.includes('and added the video'));
+ const posts=reqs.filter(r=>r.url==='/api/playlists'&&r.options.method==='POST');assert.equal(posts.length,beforePosts+1);assert.deepEqual(JSON.parse(posts.at(-1).options.body),{name:'Fresh <img src=x>',file_id:'a1'});assert.equal(posts.at(-1).options.headers['X-Telegram-Init-Data'],'fixture');assert.equal(form.hidden,true);assert.equal(d.activeElement,d.querySelector('.playlist-picker-close'));
+ let freshList=(await (await fetch(base+'/api/playlists?covers=0')).json()).playlists;let fresh=freshList.find(item=>item.name==='Fresh <img src=x>');assert.ok(fresh);assert.equal(fresh.count,1);assert.deepEqual((await (await fetch(base+'/api/playlists/'+fresh.id)).json()).items.map(item=>item.file_id),['a1']);
+ d.querySelector('.playlist-picker-close').click();holder.querySelector('.playlist-thumb-add').click();await wait(()=>d.querySelector('.playlist-picker-option'));let freshOption=[...d.querySelectorAll('.playlist-picker-option')].find(el=>el.textContent.includes('Fresh <img'));assert.ok(freshOption);assert.equal(freshOption.querySelector('img'),null);assert.equal(freshOption.querySelector('small').textContent,'1 video');
+ // Closing an in-flight create must not alter a later picker session or video.
+ openNew.click();name.value='Slow creation';form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));d.querySelector('.playlist-picker-close').click();
  d.body.click();assert.ok(!holder.firstChild.classList.contains('admin-active'));assert.equal(trigger.getAttribute('aria-expanded'),'false');
+ holder.innerHTML=w.renderMediaFile({...file,file_id:'a2'},'tg',{admin:true,play:'void(0)'});let secondBtn=holder.querySelector('.playlist-thumb-add');secondBtn.addEventListener('click',e=>w.openPlaylistPicker(secondBtn,e));secondBtn.click();await wait(()=>d.querySelector('.playlist-picker-option'));await new Promise(r=>setTimeout(r,600));assert.equal(status.textContent,'');
+ freshList=(await (await fetch(base+'/api/playlists?covers=0')).json()).playlists;let slow=freshList.find(item=>item.name==='Slow creation');assert.ok(slow);assert.deepEqual((await (await fetch(base+'/api/playlists/'+slow.id)).json()).items.map(item=>item.file_id),['a1']);
+ d.querySelector('.playlist-picker-close').click();
+ d.body.click();
  // Individual group members and read-only previews use the same card, but text mode has no thumbnail.
  holder.innerHTML=w.renderMediaFile({...file,file_id:'a2',gid:'11'},'tg',{nested:true,admin:true,play:'void(0)'});assert.ok(holder.querySelector('.poster-admin .playlist-thumb-add'));
  holder.innerHTML=w.renderMediaFile(file,'tg',{nested:true,play:'void(0)'});assert.ok(holder.querySelector('.poster-admin .playlist-thumb-add'));assert.ok(holder.querySelector('.file-poster-trigger'));
@@ -48,6 +71,9 @@ const wait=async fn=>{for(let i=0;i<500;i++){if(await fn())return;await new Prom
  assert.equal(w.getComputedStyle(holder.querySelector('.mini-playlist-actions')).visibility,'hidden');
  miniTrigger.addEventListener('click',e=>w.toggleMiniPlaylistMenu(miniTrigger,e));miniTrigger.click();assert.equal(miniPlays,0);assert.equal(miniTrigger.getAttribute('aria-expanded'),'true');
  assert.equal(w.getComputedStyle(holder.querySelector('.mini-playlist-actions')).visibility,'visible');assert.equal(w.getComputedStyle(err).visibility,'hidden');d.body.click();assert.equal(miniTrigger.getAttribute('aria-expanded'),'false');holder.querySelector('.fn').click();assert.equal(miniPlays,1);
+ // The shared picker also creates from a Telegram mini-app thumbnail.
+ holder.innerHTML=w.renderMediaFile({...file,file_id:'a2'},'tg',{mini:true,playlist:true});let miniAdd=holder.querySelector('.playlist-thumb-add');miniAdd.addEventListener('click',e=>w.openPlaylistPicker(miniAdd,e));miniAdd.click();await wait(()=>d.querySelector('.playlist-picker-option'));openNew.click();name.value='Mini collection';form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await wait(()=>status.textContent.includes('and added the video'));const miniCreated=(await (await fetch(base+'/api/playlists?covers=0')).json()).playlists.find(item=>item.name==='Mini collection');assert.ok(miniCreated);assert.deepEqual((await (await fetch(base+'/api/playlists/'+miniCreated.id)).json()).items.map(item=>item.file_id),['a2']);assert.equal(reqs.filter(r=>r.url==='/api/playlists'&&r.options.method==='POST').at(-1).options.headers['X-Telegram-Init-Data'],'fixture');d.querySelector('.playlist-picker-close').click();
+ forceEmpty=true;miniAdd.click();await wait(()=>d.querySelector('.playlist-picker-empty'));assert.ok(d.querySelector('.playlist-picker-empty').textContent.includes('Create one above'));assert.equal(openNew.disabled,false);openNew.click();assert.equal(form.hidden,false);d.querySelector('.playlist-picker-close').click();forceEmpty=false;
  holder.innerHTML=w.renderMediaFile(file,'none',{mini:true,playlist:true});assert.equal(holder.querySelector('.playlist-thumb-add'),null);
  assert.deepEqual(errors,[]);dom.window.close();console.log('Thumbnail playlist picker DOM integration passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});

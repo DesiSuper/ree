@@ -416,8 +416,9 @@ The Playlists menu is available only to admins. Playlists are shared between all
 admins and contain individually selected library files, not live groups. The
 playlist grid shows the first available video thumbnail, or a placeholder when
 none is available; reordering changes the cover. Add videos from their thumbnails
-in poster view, or search and add them on the playlist page. The New playlist
-button opens the creation form. Search results include a thumbnail when
+in poster view, or search and add them on the playlist page. The thumbnail
+picker can create a playlist and add the selected video in one step. The New playlist
+button on the page opens the creation form. Search results include a thumbnail when
 available. Use the playlist page to remove or reorder videos. Playlist cards are one per row on
 mobile and three on desktop, with the name below the cover. The Text/Poster
 filter beside New playlist, below the search bar, changes both the playlist list and its video cards;

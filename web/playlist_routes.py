@@ -139,8 +139,20 @@ async def create_playlist(req):
     name = _name(data.get('name')) if isinstance(data, dict) else ''
     if not name:
         return _json({'error': 'Enter a playlist name (up to 120 characters).'}, 400)
+    file_ids = []
+    if 'file_id' in data:
+        fid = data['file_id']
+        if not _valid_file_id(fid):
+            return _json({'error': 'Invalid video.'}, 400)
+        try:
+            if fid not in await _file_docs([fid]):
+                return _json({'error': 'Video not found in the library.'}, 404)
+        except Exception:
+            logger.exception('Could not validate playlist video')
+            return _json({'error': 'Could not validate video. Please retry.'}, 503)
+        file_ids = [fid]
     now = time.time()
-    doc = {'name': name, 'file_ids': [], 'version': 1, 'created_at': now, 'updated_at': now, 'created_by': uid}
+    doc = {'name': name, 'file_ids': file_ids, 'version': 1, 'created_at': now, 'updated_at': now, 'created_by': uid}
     try:
         result = await playlists.insert_one(doc)
         doc['_id'] = result.inserted_id

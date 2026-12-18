@@ -413,9 +413,9 @@ Real Telegram/MongoDB deployment and mobile layout need separate verification.
 ## Admin playlists
 
 The Playlists menu is available only to admins. Playlists are shared between all
-admins and contain individually selected library files, not live groups. Add videos
-only from their thumbnails in poster view; use the separate page to remove or
-reorder them. The name is fixed when a playlist is created; deleting a playlist
+admins and contain individually selected library files, not live groups. Add videos from their thumbnails in poster view, or search and add them on
+the playlist page. Search results include a thumbnail when available. Use the
+playlist page to remove or reorder videos. The name is fixed when a playlist is created; deleting a playlist
 or removing an item never deletes its library video. A playlist holds up to 500
 files. A file removed from the visible library is marked unavailable, and the
 player stops if the next item is unavailable. The inline player can continue to

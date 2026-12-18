@@ -15,7 +15,11 @@ const wait=async fn=>{for(let i=0;i<500;i++){if(await fn())return;await new Prom
  const picker=[...d.querySelectorAll('script')].find(s=>s.textContent.includes('window.openPlaylistPicker=function'));assert.ok(picker);w.eval(picker.textContent);
  const file={file_id:'a1',name:'Aurora',raw_collection:'primary',tg_thumb:'',size:'1 MB'};
  let holder=d.createElement('div');d.body.appendChild(holder);holder.innerHTML=w.renderMediaFile(file,'tg',{admin:true,play:'void(0)'});
- assert.ok(holder.querySelector('.poster-box .playlist-thumb-add'));
+ assert.ok(holder.querySelector('.poster-box .poster-admin .playlist-thumb-add'));
+ assert.equal(w.getComputedStyle(holder.querySelector('.poster-admin')).visibility,'hidden');
+ const trigger=holder.querySelector('.file-poster-trigger');trigger.addEventListener('click',e=>w.posterTap(holder.firstChild,e));trigger.click();
+ assert.ok(holder.firstChild.classList.contains('admin-active'));assert.equal(trigger.getAttribute('aria-expanded'),'true');
+ assert.equal(w.getComputedStyle(holder.querySelector('.poster-admin')).visibility,'visible');
  assert.equal(holder.querySelectorAll('.fc-body .playlist-thumb-add').length,0);
  let cardClicked=0;holder.firstChild.addEventListener('click',()=>cardClicked++);
  holder.querySelector('.playlist-thumb-add').addEventListener('click',e=>w.openPlaylistPicker(e.currentTarget,e));
@@ -27,13 +31,22 @@ const wait=async fn=>{for(let i=0;i<500;i++){if(await fn())return;await new Prom
  d.querySelector('.playlist-picker-close').click();holder.querySelector('.playlist-thumb-add').click();await wait(()=>d.querySelector('.playlist-picker-option'));d.querySelector('.playlist-picker-option').click();
  await wait(()=>d.querySelector('.playlist-picker-status').textContent.includes('already'));
  d.querySelector('.playlist-picker-close').click();
+ d.body.click();assert.ok(!holder.firstChild.classList.contains('admin-active'));assert.equal(trigger.getAttribute('aria-expanded'),'false');
  // Individual group members and read-only previews use the same card, but text mode has no thumbnail.
- holder.innerHTML=w.renderMediaFile({...file,file_id:'a2',gid:'11'},'tg',{nested:true,admin:true,play:'void(0)'});assert.ok(holder.querySelector('.poster-box .playlist-thumb-add'));
+ holder.innerHTML=w.renderMediaFile({...file,file_id:'a2',gid:'11'},'tg',{nested:true,admin:true,play:'void(0)'});assert.ok(holder.querySelector('.poster-admin .playlist-thumb-add'));
+ holder.innerHTML=w.renderMediaFile(file,'tg',{nested:true,play:'void(0)'});assert.ok(holder.querySelector('.poster-admin .playlist-thumb-add'));assert.ok(holder.querySelector('.file-poster-trigger'));
  holder.innerHTML=w.renderMediaFile(file,'none',{admin:true,play:'void(0)'});assert.equal(holder.querySelector('.playlist-thumb-add'),null);
  w.PLAYLIST_ADMIN=false;holder.innerHTML=w.renderMediaFile(file,'tg',{admin:false,play:'void(0)'});assert.equal(holder.querySelector('.playlist-thumb-add'),null);
  // Mini app must only show the button for an authenticated admin and include it inside the thumbnail.
  holder.innerHTML=w.renderMediaFile(file,'tg',{mini:true,playlist:false});assert.equal(holder.querySelector('.playlist-thumb-add'),null);
- holder.innerHTML=w.renderMediaFile(file,'tg',{mini:true,playlist:true});assert.ok(holder.querySelector('.pb .playlist-thumb-add'));
+ holder.innerHTML=w.renderMediaFile(file,'tg',{mini:true,playlist:true});assert.ok(holder.querySelector('.pb .mini-playlist-actions .playlist-thumb-add'));
+ let miniPlays=0;holder.firstChild.addEventListener('click',()=>miniPlays++);
+ const miniTrigger=holder.querySelector('.mini-playlist-trigger');
+ const err=d.createElement('div');err.className='te';err.innerHTML='<button class="rb">Retry</button>';holder.querySelector('.pb').appendChild(err);
+ assert.equal(w.getComputedStyle(err).pointerEvents,'none');assert.equal(w.getComputedStyle(err.querySelector('.rb')).pointerEvents,'auto');
+ assert.equal(w.getComputedStyle(holder.querySelector('.mini-playlist-actions')).visibility,'hidden');
+ miniTrigger.addEventListener('click',e=>w.toggleMiniPlaylistMenu(miniTrigger,e));miniTrigger.click();assert.equal(miniPlays,0);assert.equal(miniTrigger.getAttribute('aria-expanded'),'true');
+ assert.equal(w.getComputedStyle(holder.querySelector('.mini-playlist-actions')).visibility,'visible');assert.equal(w.getComputedStyle(err).visibility,'hidden');d.body.click();assert.equal(miniTrigger.getAttribute('aria-expanded'),'false');holder.querySelector('.fn').click();assert.equal(miniPlays,1);
  holder.innerHTML=w.renderMediaFile(file,'none',{mini:true,playlist:true});assert.equal(holder.querySelector('.playlist-thumb-add'),null);
  assert.deepEqual(errors,[]);dom.window.close();console.log('Thumbnail playlist picker DOM integration passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});

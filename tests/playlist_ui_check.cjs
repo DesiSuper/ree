@@ -44,7 +44,14 @@ const wait = async fn => { for(let i=0;i<800;i++){if(await fn()) return; await n
  await wait(()=>d.querySelector('#plTitle').textContent==='My <b>playlist</b>');
  assert.equal(d.querySelector('#plTitle b'),null);assert.equal(d.querySelector('#plCreate').hidden,true);assert.equal(d.querySelector('#plCreateToggle').getAttribute('aria-expanded'),'false');assert.ok(scrolled.includes('plDetail'));assert.equal(d.querySelector('#plTitle').getAttribute('aria-label'),'Close playlist My <b>playlist</b>');
  assert.ok(d.querySelector('.pl-choice-icon svg'));assert.equal(d.querySelector('.pl-choice-name').textContent,'My <b>playlist</b>');assert.equal(d.querySelector('.pl-choice-name b'),null);
- assert.equal(d.querySelector('.pl-choice-meta').textContent,'0 videos');assert.equal(d.querySelector('#plEmpty').hidden,true);
+ assert.equal(d.querySelector('.pl-choice-meta'),null);assert.equal(d.querySelector('.pl-cover-count span').textContent,'0');assert.equal(d.querySelector('.pl-choice').getAttribute('aria-label'),'My <b>playlist</b>, 0 videos');assert.equal(d.querySelector('#plEmpty').hidden,true);
+ assert.ok(d.querySelector('#plView').closest('.pl-side-head'));assert.equal(d.querySelector('#plView').closest('#plDetail'),null);assert.equal(d.querySelector('#plView').parentElement.parentElement,d.querySelector('#plCreateToggle').parentElement);
+ // The top filter works even while the playlist is collapsed.
+ d.querySelector('#plTitle').click();assert.equal(d.querySelector('#plDetail').hidden,true);
+ d.querySelector('#plView').value='none';d.querySelector('#plView').dispatchEvent(new w.Event('change'));
+ assert.ok(d.querySelector('#plGrid').classList.contains('mode-none'));assert.equal(w.getComputedStyle(d.querySelector('.pl-cover')).display,'none');assert.notEqual(w.getComputedStyle(d.querySelector('.pl-text-count')).display,'none');assert.equal(d.querySelector('.pl-text-count').textContent,'0');
+ d.querySelector('#plView').value='tg';d.querySelector('#plView').dispatchEvent(new w.Event('change'));assert.ok(!d.querySelector('#plGrid').classList.contains('mode-none'));assert.equal(w.getComputedStyle(d.querySelector('.pl-text-count')).display,'none');
+ d.querySelector('.pl-choice').click();await wait(()=>!d.querySelector('#plDetail').hidden);
  const created=(await (await fetch(base+'/api/playlists')).json()).playlists.find(p=>p.name==='My <b>playlist</b>');
  const extras=[];for(const name of ['Second collection','Third collection']){let r=await fetch(base+'/api/playlists',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})});extras.push((await r.json()).playlist);}
  let input=d.querySelector('#plSearch');input.value='Aurora';input.dispatchEvent(new w.Event('input',{bubbles:true}));
@@ -69,7 +76,7 @@ const wait = async fn => { for(let i=0;i<800;i++){if(await fn()) return; await n
  let firstTitles=titles();assert.notEqual(firstTitles[0],firstTitles[1]);
  let up=d.querySelector('#plVideos .file-card:nth-child(2) [data-pl-action="up"]');assert.ok(up);w.playlistCardAction(up,new w.Event('click'));
  assert.ok(d.querySelector('#plVideos .file-card:first-child [data-pl-action="up"]').disabled);
- await wait(()=>titles()[0]===firstTitles[1]);assert.deepEqual(titles(),firstTitles.reverse());assert.equal(d.querySelector('.pl-choice-meta').textContent,'2 videos');assert.ok(d.querySelector('.pl-entry.active .pl-cover img').getAttribute('src').includes('file_id=a2'));
+ await wait(()=>titles()[0]===firstTitles[1]);assert.deepEqual(titles(),firstTitles.reverse());assert.equal(d.querySelector('.pl-cover-count span').textContent,'2');assert.equal(d.querySelector('.pl-choice-meta'),null);assert.equal(d.querySelector('.pl-choice').getAttribute('aria-label'),'My <b>playlist</b>, 2 videos');assert.ok(d.querySelector('.pl-entry.active .pl-cover img').getAttribute('src').includes('file_id=a2'));
  const firstCard=d.querySelector('#plVideos .file-card');const trigger=firstCard.querySelector('.file-poster-trigger');w.posterTap(firstCard,new w.Event('click'));assert.equal(trigger.getAttribute('aria-expanded'),'true');
  w.playlistCardPlay(firstCard);assert.equal(played.length,1);played=[];
  d.querySelector('#plPlayAll').click(); assert.equal(played.length,1);
@@ -84,8 +91,10 @@ const wait = async fn => { for(let i=0;i<800;i++){if(await fn()) return; await n
  d.querySelector('#plAutoplay').checked=true;d.querySelector('#inlinePlayer').hidden=true;video.dispatchEvent(new w.Event('ended'));assert.equal(played.length,3);
  d.querySelector('#inlinePlayer').hidden=false;w.inlinePlayerFileId='unrelated';video.dispatchEvent(new w.Event('ended'));assert.equal(played.length,3);
  assert.equal(d.querySelector('#plRename'),null);
- d.querySelector('#plView').value='none';d.querySelector('#plView').dispatchEvent(new w.Event('change'));assert.equal(d.querySelectorAll('#plVideos .fc-text-info').length,2);assert.equal(w.localStorage.getItem('ff_view_mode'),'text');
+ d.querySelector('#plView').value='none';d.querySelector('#plView').dispatchEvent(new w.Event('change'));assert.equal(d.querySelectorAll('#plVideos .fc-text-info').length,2);assert.equal(w.localStorage.getItem('ff_view_mode'),'text');assert.ok(d.querySelector('#plGrid').classList.contains('mode-none'));assert.equal(d.querySelector('.pl-text-count').textContent,'2');
  d.querySelector('#plView').value='tg';d.querySelector('#plView').dispatchEvent(new w.Event('change'));assert.equal(d.querySelectorAll('#plVideos .poster-box img').length,2);
+ w.localStorage.setItem('ff_view_mode','text');w.dispatchEvent(new w.StorageEvent('storage',{key:'ff_view_mode',newValue:'text'}));assert.equal(d.querySelector('#plView').value,'none');assert.ok(d.querySelector('#plGrid').classList.contains('mode-none'));
+ w.localStorage.setItem('ff_view_mode','poster');w.dispatchEvent(new w.StorageEvent('storage',{key:'ff_view_mode',newValue:'poster'}));assert.equal(d.querySelector('#plView').value,'tg');assert.equal(d.querySelectorAll('#plVideos .poster-box img').length,2);
  // Another playlist opens in its own position, and its title collapses back to the card.
  d.querySelector('#plTitle').click();let second=d.querySelectorAll('.pl-choice')[1],secondName=second.querySelector('.pl-choice-name').textContent;second.focus();second.click();
  await wait(()=>d.querySelector('#plTitle').textContent===secondName&&!d.querySelector('#plDetail').hidden);assert.equal(d.querySelector('#plDetail').style.order,'3');assert.equal(d.activeElement,d.querySelector('#plTitle'));

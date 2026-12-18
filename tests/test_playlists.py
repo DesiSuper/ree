@@ -86,6 +86,9 @@ class PlaylistTests(unittest.IsolatedAsyncioTestCase):
         detail = await (await self.client.get('/api/playlists/' + playlist['id'])).json()
         self.assertEqual([x['file_id'] for x in detail['items']], ['one', 'two'])
         self.assertEqual([x['res'] for x in detail['items']], ['720p', '1080p'])
+        self.assertEqual([x['raw_collection'] for x in detail['items']], ['primary', 'cloud'])
+        self.assertIn('file_id=one&col=primary', detail['items'][0]['tg_thumb'])
+        self.assertIn('file_id=two&col=cloud', detail['items'][1]['tg_thumb'])
         moved = await self.update(playlist, 'reorder', file_ids=['two', 'one'])
         playlist['version'] = (await moved.json())['version']
         self.assertEqual((await self.update(playlist, 'reorder', file_ids=['two', 'two'])).status, 400)
@@ -108,6 +111,7 @@ class PlaylistTests(unittest.IsolatedAsyncioTestCase):
         await self.files['primary'].delete_one({'_id': 'one'})
         detail = await (await self.client.get('/api/playlists/' + playlist['id'])).json()
         self.assertFalse(detail['items'][0]['available'])
+        self.assertNotIn('tg_thumb', detail['items'][0])
         self.assertEqual((await self.update(playlist, 'remove', file_id='one')).status, 200)
 
     async def test_admins_share_playlist_and_stale_changes_do_not_overwrite(self):
@@ -170,6 +174,9 @@ class PlaylistTests(unittest.IsolatedAsyncioTestCase):
         await master.insert_one({'_id': 'one', 'file_name': 'Visible'})
         added = await self.update(playlist, 'add', file_id='one')
         self.assertEqual(added.status, 200)
+        visible = await (await self.client.get('/api/playlists/' + playlist['id'])).json()
+        self.assertEqual(visible['items'][0]['raw_collection'], 'master')
+        self.assertIn('col=master', visible['items'][0]['tg_thumb'])
         await master.delete_one({'_id': 'one'})
         detail = await (await self.client.get('/api/playlists/' + playlist['id'])).json()
         self.assertFalse(detail['items'][0]['available'])

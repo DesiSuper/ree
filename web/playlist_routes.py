@@ -4,7 +4,7 @@ import time
 
 from aiohttp import web
 from bson import ObjectId
-from web.web_assets import build_page, fast_json, get_auth
+from web.web_assets import build_page, fast_json, get_auth, DEFAULT_MEDIA_MODE
 from web import search_api
 from web.playlist_page import playlist_page_body
 
@@ -48,6 +48,7 @@ async def _file_docs(ids):
         if not remaining:
             break
         async for doc in columns[name].find({'_id': {'$in': list(remaining)}}, search_api.FILE_PROJECTION):
+            doc['source_col'] = name
             docs[doc['_id']] = doc
             remaining.discard(doc['_id'])
     return docs
@@ -63,7 +64,7 @@ async def playlists_page(req):
     role, _ = await get_auth(req)
     if role != 'admin':
         raise web.HTTPFound('/dashboard')
-    return build_page('Playlists', playlist_page_body(), '', 'playlists', role)
+    return build_page('Playlists', playlist_page_body(DEFAULT_MEDIA_MODE), '', 'playlists', role)
 
 
 @playlist_routes.get('/api/playlists')
@@ -123,10 +124,11 @@ async def get_playlist(req):
             return _json({'error': 'Playlist not found.'}, 404)
         ids = doc.get('file_ids') or []
         docs = await _file_docs(ids)
-        results = {row['file_id']: row for row in search_api._build_results_list(list(docs.values()), 'none')}
+        results = {row['file_id']: row for row in search_api._build_results_list(list(docs.values()), 'tg')}
         items = [{'file_id': fid, 'name': str(results[fid].get('name') or 'Untitled video'),
                   'size': results[fid].get('size', ''), 'duration': results[fid].get('duration', ''),
-                  'res': results[fid].get('res', ''), 'available': True}
+                  'res': results[fid].get('res', ''), 'raw_collection': results[fid].get('raw_collection', 'primary'),
+                  'tg_thumb': results[fid].get('tg_thumb', ''), 'available': True}
                  if fid in results else {'file_id': fid, 'name': 'Unavailable video', 'available': False}
                  for fid in ids]
         return _json({'playlist': _summary(doc), 'items': items})

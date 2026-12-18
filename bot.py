@@ -28,7 +28,7 @@ logging.getLogger('aiohttp.server').setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 from aiohttp import web
-from pyrogram import Client, types, StopPropagation, idle
+from pyrogram import Client, types, filters, StopPropagation, idle
 from pyrogram.errors import (
     FloodWait, BadMsgNotification, InternalServerError, ServiceUnavailable,
     AuthKeyUnregistered, AuthKeyInvalid, AuthKeyDuplicated, SessionRevoked, SessionExpired,
@@ -46,8 +46,22 @@ from info import (
 from utils import temp
 from database.users_chats_db import db
 from database.ia_filterdb import ensure_indexes, sync_master_collection, master_needs_backfill
-from plugins.commands import load_send_all_setting, load_search_mode
+from plugins.commands import ACCESS_DENIED, load_send_all_setting, load_search_mode
 from stream_security import init_secret
+
+
+async def ban_check_middleware(client, message):
+    uid = message.from_user.id if message.from_user else None
+    cid = message.chat.id if message.chat else None
+    if (uid and int(uid) in temp.BANNED_USERS) or (cid and int(cid) in temp.BANNED_CHATS):
+        # Banned non-admins should receive the same /start response while all
+        # other banned traffic remains blocked as before.
+        if uid and uid not in ADMINS and await (filters.command("start") & filters.incoming)(client, message):
+            try:
+                await message.reply(ACCESS_DENIED)
+            except Exception:
+                logger.warning("Could not send access-denied reply", exc_info=True)
+        raise StopPropagation
 
 
 async def process_expired_delete_tasks(bot):
@@ -277,12 +291,6 @@ class Bot(Client):
             logger.info(f"✅ Loaded {len(temp.BANNED_USERS)} banned users and {len(temp.BANNED_CHATS)} banned chats")
         except Exception as e:
             logger.error(f"Error loading banned list: {e}")
-
-        async def ban_check_middleware(client, message):
-            uid = message.from_user.id if message.from_user else None
-            cid = message.chat.id if message.chat else None
-            if (uid and int(uid) in temp.BANNED_USERS) or (cid and int(cid) in temp.BANNED_CHATS):
-                raise StopPropagation
 
         async def ban_check_cb_middleware(client, query):
             uid = query.from_user.id if query.from_user else None

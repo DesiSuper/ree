@@ -30,6 +30,7 @@ from web.utils.custom_dl import TGCustomYield
 from web.utils.media_info import prime_media_info
 
 logger = logging.getLogger(__name__)
+ACCESS_DENIED = "❌ Access denied."
 
 def _to_https_url(raw_url: str) -> str:
     url = raw_url.strip() if raw_url else ""
@@ -166,6 +167,9 @@ async def build_stats_texts():
 
 @Client.on_message(filters.command("start") & filters.incoming)
 async def start(client, message):
+    if not message.from_user or message.from_user.id not in ADMINS:
+        return await message.reply(ACCESS_DENIED)
+
     if message.chat.type in [enums.ChatType.GROUP, enums.ChatType.SUPERGROUP]:
         if not await db.get_chat(message.chat.id):
             total = await client.get_chat_members_count(message.chat.id)

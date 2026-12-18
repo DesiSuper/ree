@@ -189,6 +189,7 @@ __BRAND_CSS__
 
 <div class="toast" id="toast"></div>
 
+__PLAYLIST_PICKER__
 __PLAYER_UI__
 
 <script>
@@ -347,7 +348,7 @@ async function doSearch(off,allowEmpty){
       return;
     }
     let h='';
-    d.results.forEach(f=>{ miniMediaFiles[f.file_id]=f; h+=renderMediaFile(f,pMode,{mini:true}); });
+    d.results.forEach(f=>{ miniMediaFiles[f.file_id]=f; h+=renderMediaFile(f,pMode,{mini:true,playlist:!!d.is_admin}); });
     let res=Q1('#results');res.innerHTML=h;stagger(res);
     nextOff=d.next_offset;
     let pb=Q1('#pgBox');pb.style.display='flex';

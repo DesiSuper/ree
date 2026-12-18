@@ -413,18 +413,21 @@ Real Telegram/MongoDB deployment and mobile layout need separate verification.
 ## Admin playlists
 
 The Playlists menu is available only to admins. Playlists are shared between all
-admins and contain individually selected library files, not live groups. Search,
-add, remove, rename and reorder them on the separate page; deleting a playlist
+admins and contain individually selected library files, not live groups. Add videos
+only from their thumbnails in poster view; use the separate page to remove or
+reorder them. The name is fixed when a playlist is created; deleting a playlist
 or removing an item never deletes its library video. A playlist holds up to 500
 files. A file removed from the visible library is marked unavailable, and the
 player stops if the next item is unavailable. The inline player can continue to
 the next item when the current one ends; quality/episode switches away from the
 playlist item stop that automatic continuation. Browser autoplay restrictions may
 require tapping play. Concurrent admin edits use a version check; on conflict the
-page reloads the latest playlist instead of overwriting it.
+page reloads the latest playlist instead of overwriting it. If the thumbnail picker
+reports a conflict, close and reopen it to refresh the playlist versions.
 
 Run Python coverage with `python -m unittest discover -s tests -p test_playlists.py`.
 For the optional DOM integration test, start `tests/group_ui_fixture.py` and run
-`node tests/playlist_ui_check.cjs` with jsdom installed. These tests use a mock
+`node tests/playlist_ui_check.cjs` and `node tests/playlist_picker_ui_check.cjs`
+with jsdom installed. These tests use a mock
 database and do not replace checking playback with real Telegram, MongoDB, and a
 mobile browser.

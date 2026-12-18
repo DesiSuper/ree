@@ -1,4 +1,5 @@
 from web.media_cards import MEDIA_CARD_JS
+from web.playlist_picker import PLAYLIST_PICKER
 from web.brand import BRAND_MARKUP, BRAND_CSS
 import time
 import html
@@ -1076,8 +1077,9 @@ def build_page(title, body, cls="", active_tab="", role=None):
     modals = _ADMIN_MODALS if role == 'admin' else ""
 
     player = PLAYER_UI if role else ""
+    picker = PLAYLIST_PICKER if role == 'admin' else ''
     return _h(_HEAD_PRE + '<title>' + html.escape(str(title)) + _HEAD_POST
-              + f'<body class="{cls}">' + nav + body + modals + player + '</body></html>')
+              + f'<body class="{cls}">' + ('<script>window.PLAYLIST_ADMIN=true;</script>' if role == 'admin' else '') + nav + body + modals + picker + player + '</body></html>')
 
 
 def form_wrapper(title, content, err="", msg=""):

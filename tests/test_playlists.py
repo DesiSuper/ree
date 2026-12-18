@@ -1,4 +1,9 @@
 import asyncio
+import hashlib
+import hmac
+import json
+import time
+from urllib.parse import urlencode
 import os
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -16,6 +21,7 @@ from bson import ObjectId
 from mongomock_motor import AsyncMongoMockClient
 from web import playlist_routes as routes, search_api
 from web.web_assets import build_page
+real_get_user_role = search_api.get_user_role
 
 
 class PlaylistTests(unittest.IsolatedAsyncioTestCase):
@@ -25,7 +31,8 @@ class PlaylistTests(unittest.IsolatedAsyncioTestCase):
         self.files = {'primary': self.db.Primary, 'cloud': self.db.Cloud, 'archive': self.db.Archive}
         self.patches = [patch.object(routes, 'playlists', self.db.Playlists),
                         patch.object(search_api, 'FILE_COLLECTIONS', self.files),
-                        patch.object(routes, 'get_auth', AsyncMock(return_value=('admin', 1)))]
+                        patch.object(routes, 'get_auth', AsyncMock(return_value=('admin', 1))),
+                        patch.object(search_api, 'get_user_role', AsyncMock(return_value=('admin', 1)))]
         for p in self.patches:
             p.start()
         await self.files['primary'].insert_one({'_id': 'one', 'file_name': 'Movie 720p', 'meta': {'w': 1280, 'h': 720}})
@@ -57,7 +64,8 @@ class PlaylistTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('/playlists', build_page('Admin', '', role='admin').text)
         self.assertNotIn('/playlists', build_page('User', '', role='user').text)
         for auth in ((None, None), ('user', 7)):
-            with patch.object(routes, 'get_auth', AsyncMock(return_value=auth)):
+            with patch.object(routes, 'get_auth', AsyncMock(return_value=auth)), \
+                 patch.object(search_api, 'get_user_role', AsyncMock(return_value=auth)):
                 self.assertEqual((await self.client.get('/playlists', allow_redirects=False)).status, 302)
                 for method, url in [('get', '/api/playlists'), ('post', '/api/playlists'),
                                     ('get', '/api/playlists/' + str(ObjectId())),
@@ -65,7 +73,7 @@ class PlaylistTests(unittest.IsolatedAsyncioTestCase):
                                     ('delete', '/api/playlists/' + str(ObjectId()))]:
                     self.assertEqual((await getattr(self.client, method)(url)).status, 403)
 
-    async def test_create_add_reorder_remove_rename_delete(self):
+    async def test_create_add_reorder_remove_delete(self):
         playlist = await self.create('<b>Cinema</b>')
         first = await self.update(playlist, 'add', file_id='one')
         self.assertEqual(first.status, 200)
@@ -83,10 +91,9 @@ class PlaylistTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.update(playlist, 'reorder', file_ids=['two', 'two'])).status, 400)
         deleted = await self.update(playlist, 'remove', file_id='one')
         playlist['version'] = (await deleted.json())['version']
-        renamed = await self.update(playlist, 'rename', name='New name')
-        playlist['version'] = (await renamed.json())['version']
+        self.assertEqual((await self.update(playlist, 'rename', name='New name')).status, 400)
         detail = await (await self.client.get('/api/playlists/' + playlist['id'])).json()
-        self.assertEqual(detail['playlist']['name'], 'New name')
+        self.assertEqual(detail['playlist']['name'], '<b>Cinema</b>')
         self.assertEqual([x['file_id'] for x in detail['items']], ['two'])
         response = await self.client.delete('/api/playlists/' + playlist['id'], json={'version': playlist['version']})
         self.assertEqual(response.status, 200)
@@ -105,7 +112,7 @@ class PlaylistTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_admins_share_playlist_and_stale_changes_do_not_overwrite(self):
         playlist = await self.create()
-        with patch.object(routes, 'get_auth', AsyncMock(return_value=('admin', 2))):
+        with patch.object(search_api, 'get_user_role', AsyncMock(return_value=('admin', 2))):
             self.assertEqual((await self.client.get('/api/playlists/' + playlist['id'])).status, 200)
             result = await self.update(playlist, 'add', file_id='one')
         self.assertEqual(result.status, 200)
@@ -166,3 +173,17 @@ class PlaylistTests(unittest.IsolatedAsyncioTestCase):
         await master.delete_one({'_id': 'one'})
         detail = await (await self.client.get('/api/playlists/' + playlist['id'])).json()
         self.assertFalse(detail['items'][0]['available'])
+
+    async def test_telegram_init_data_admin_auth_for_picker_apis(self):
+        payload = {'auth_date': str(int(time.time())), 'user': json.dumps({'id': 1})}
+        check = '\n'.join(f'{k}={v}' for k, v in sorted(payload.items()))
+        secret = hmac.new(b'WebAppData', search_api.BOT_TOKEN.encode(), hashlib.sha256).digest()
+        payload['hash'] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+        signed = urlencode(payload)
+        with patch.object(search_api, 'get_user_role', new=real_get_user_role), \
+             patch.object(search_api, 'ADMINS', [1]):
+            response = await self.client.get('/api/playlists', headers={'X-Telegram-Init-Data': signed})
+            self.assertEqual(response.status, 200)
+            payload['hash'] = '0' * 64
+            response = await self.client.get('/api/playlists', headers={'X-Telegram-Init-Data': urlencode(payload)})
+            self.assertEqual(response.status, 403)

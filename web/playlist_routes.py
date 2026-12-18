@@ -68,7 +68,7 @@ async def playlists_page(req):
 
 @playlist_routes.get('/api/playlists')
 async def list_playlists(req):
-    role, _ = await get_auth(req)
+    role, _ = await search_api.get_user_role(req)
     if role != 'admin':
         return _json({'error': 'Admin only.'}, 403)
     try:
@@ -88,7 +88,7 @@ async def list_playlists(req):
 
 @playlist_routes.post('/api/playlists')
 async def create_playlist(req):
-    role, uid = await get_auth(req)
+    role, uid = await search_api.get_user_role(req)
     if role != 'admin':
         return _json({'error': 'Admin only.'}, 403)
     try:
@@ -111,7 +111,7 @@ async def create_playlist(req):
 
 @playlist_routes.get('/api/playlists/{playlist_id}')
 async def get_playlist(req):
-    role, _ = await get_auth(req)
+    role, _ = await search_api.get_user_role(req)
     if role != 'admin':
         return _json({'error': 'Admin only.'}, 403)
     oid = _oid(req.match_info['playlist_id'])
@@ -137,7 +137,7 @@ async def get_playlist(req):
 
 @playlist_routes.patch('/api/playlists/{playlist_id}')
 async def update_playlist(req):
-    role, _ = await get_auth(req)
+    role, _ = await search_api.get_user_role(req)
     if role != 'admin':
         return _json({'error': 'Admin only.'}, 403)
     oid = _oid(req.match_info['playlist_id'])
@@ -157,12 +157,7 @@ async def update_playlist(req):
             return _json({'error': 'Playlist changed. Reload and try again.'}, 409)
         ids = list(doc.get('file_ids') or [])
         action = data.get('action')
-        if action == 'rename':
-            name = _name(data.get('name'))
-            if not name:
-                return _json({'error': 'Enter a playlist name (up to 120 characters).'}, 400)
-            fields = {'name': name}
-        elif action == 'add':
+        if action == 'add':
             fid = data.get('file_id')
             if not _valid_file_id(fid):
                 return _json({'error': 'Invalid video.'}, 400)
@@ -199,7 +194,7 @@ async def update_playlist(req):
 
 @playlist_routes.delete('/api/playlists/{playlist_id}')
 async def delete_playlist(req):
-    role, _ = await get_auth(req)
+    role, _ = await search_api.get_user_role(req)
     if role != 'admin':
         return _json({'error': 'Admin only.'}, 403)
     oid = _oid(req.match_info['playlist_id'])

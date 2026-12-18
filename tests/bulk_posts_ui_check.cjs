@@ -17,6 +17,9 @@ const wait=async fn=>{for(let i=0;i<200;i++){if(await fn())return;await new Prom
  const cards=Array.from(d.querySelectorAll('.bulk-row'));
  assert.equal(cards.filter(c=>c.querySelector('.bulk-check').checked).length,2);
  assert.ok(cards.every(c=>!c.querySelector('.bulk-category')&&!c.querySelector('.bulk-description')));
+ const title=cards[0].querySelector('.bulk-title'), original=title.value;title.value='x'.repeat(251);
+ click('#bulkPublish');assert.ok(d.querySelector('#bulkNotice').textContent.includes('exceeds 250'));assert.equal(requests,0);
+ title.value=original;
  click('#bulkPublish');assert.equal(requests,0,'cancelled confirmation must not publish');
  click('.bulk-row .bulk-btn');await wait(()=>!cards[0].querySelector('.bulk-preview').hidden&&!cards[0].querySelector('.bulk-preview').textContent.includes('Loading'));
  assert.ok(cards[0].querySelector('.bulk-preview').textContent.includes('720p'));

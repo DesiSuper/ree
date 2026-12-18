@@ -59,7 +59,7 @@ async def _post_group_snapshot(group):
     ids = list(dict.fromkeys(str(fid) for fid in (group.get('file_ids') or []) if fid))
     if len(ids) > 1000:
         raise ValueError('This group has more than 1000 files; add files manually instead.')
-    remaining, docs = set(ids), {}
+    remaining, docs, doc_sources = set(ids), {}, {}
     columns = search_api.FILE_COLLECTIONS
     # Prefer the canonical Master record, then find any missing source copies.
     for name in sorted(columns, key=lambda value: value != 'master'):
@@ -67,6 +67,7 @@ async def _post_group_snapshot(group):
             break
         async for doc in columns[name].find({'_id': {'$in': list(remaining)}}, search_api.FILE_PROJECTION):
             docs[doc['_id']] = doc
+            doc_sources[doc['_id']] = name
             remaining.discard(doc['_id'])
     live = [{'file_id': fid, 'name': str(docs[fid].get('file_name') or 'Untitled file')}
             for fid in ids if fid in docs]
@@ -83,10 +84,39 @@ async def _post_group_snapshot(group):
                       'label': quality or ('Play' if kind == 'series' else row['name'])})
     cover = str(group.get('thumb_url') or '')
     if not post_image_src(cover):
-        cover_doc = docs.get(group.get('thumb_fid')) or {}
-        cover = str(cover_doc.get('thumb_url') or '')
-    if not post_image_src(cover):
         cover = ''
+        selected_fid, selected_col = group.get('thumb_fid'), group.get('thumb_col')
+        if selected_fid in docs and selected_col in columns:
+            # Respect the selected collection: its poster can differ from Master.
+            selected_doc = await columns[selected_col].find_one(
+                {'_id': selected_fid}, search_api.FILE_PROJECTION)
+            if selected_doc:
+                cover = str(selected_doc.get('thumb_url') or '')
+                if not post_image_src(cover):
+                    params = urlencode({'file_id': selected_fid, 'col': selected_col,
+                                        'v': search_api._thumb_version(selected_doc)})
+                    cover = '/api/thumb?' + params
+        if not cover and live:
+            # Match the dashboard's representative: first series item or
+            # highest-quality version. The thumbnail endpoint can warm it later.
+            if kind == 'series':
+                choices = live
+            else:
+                known = [row for row in live if search_api._switch_quality(docs[row['file_id']])[0] < 10 ** 9]
+                unknown = [row for row in live if search_api._switch_quality(docs[row['file_id']])[0] >= 10 ** 9]
+                choices = list(reversed(known)) + unknown
+            for row in choices:
+                fid = row['file_id']
+                doc = docs[fid]
+                thumb = str(doc.get('thumb_url') or '')
+                if post_image_src(thumb):
+                    cover = thumb
+                    break
+                if thumb != 'NO_THUMB':
+                    params = urlencode({'file_id': fid, 'col': doc_sources[fid],
+                                        'v': search_api._thumb_version(doc)})
+                    cover = '/api/thumb?' + params
+                    break
     return {'group': {'id': gid, 'name': search_api._display_group_name(group, docs.values()),
                       'type': kind, 'cover': cover}, 'videos': files, 'missing': len(remaining)}
 

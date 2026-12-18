@@ -392,7 +392,11 @@ missing files, changed group data, database errors or no videos are reported
 individually rather than silently posted. Concurrent retries of this tool use a
 deterministic post ID and the MongoDB `_id` unique index to prevent duplicates.
 Manually created older posts are not automatically detected and must be checked
-before publishing. Posts are snapshots, and an open page must remain active for
+before publishing. Group custom/selected covers are used where available; otherwise
+a representative file thumbnail is linked and may need Telegram at viewing time.
+The link can still fail if the file has no accessible thumbnail or its source is
+removed. Previously published posts are not modified by this change.
+Posts are snapshots, and an open page must remain active for
 the full bulk operation. Publication is not atomic across groups.
 
 Python tests cover pagination, blank metadata, subsequent edits, permissions,

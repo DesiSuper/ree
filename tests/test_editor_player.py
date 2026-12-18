@@ -109,6 +109,49 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
         data = await (await self.client.get('/api/post/group?id=29')).json()
         self.assertEqual(data['group']['cover'], 'TG_ID:poster')
 
+    async def test_bulk_quality_post_uses_highest_quality_thumbnail_from_real_source(self):
+        await self.groups.insert_one({'_id': '88', 'name': 'Film', 'group_type': 'quality',
+                                      'file_ids': ['low', 'high', 'unknown']})
+        await self.cols['primary'].insert_one({'_id': 'low', 'file_name': 'Film 480p', 'meta': {'w': 854, 'h': 480}})
+        await self.cols['cloud'].insert_one({'_id': 'high', 'file_name': 'Film 1080p', 'meta': {'w': 1920, 'h': 1080}, 'thumb_revision': 'rev'})
+        await self.cols['archive'].insert_one({'_id': 'unknown', 'file_name': 'Film unknown'})
+        listing = await (await self.client.get('/api/post/bulk/groups')).json()
+        item = {'id': '88', 'title': 'Film', 'signature': listing['groups'][0]['signature']}
+        reply = await (await self.client.post('/api/post/bulk/publish', json={'groups': [item]})).json()
+        saved = await self.posts.find_one({'_id': ObjectId(reply['results'][0]['post_id'])})
+        cover = urlsplit(saved['cover_image'])
+        self.assertEqual(cover.path, '/api/thumb')
+        self.assertEqual(parse_qs(cover.query), {'file_id': ['high'], 'col': ['cloud'], 'v': ['rev']})
+        page = await self.client.get('/post/' + str(saved['_id']))
+        self.assertIn('file_id=high&amp;col=cloud', await page.text())
+        with patch.object(api, '_wait_for_telegram', AsyncMock(return_value=self.bot)), \
+             patch.object(api, '_get_or_fetch_thumb', AsyncMock(return_value=b'cover')) as fetch:
+            response = await self.client.get(saved['cover_image'])
+            self.assertEqual(await response.read(), b'cover')
+            self.assertEqual(fetch.await_args.args[0], 'high')
+            self.assertEqual(fetch.await_args.kwargs['col_name'], 'cloud')
+
+    async def test_selected_group_cover_respects_collection_instead_of_master(self):
+        master = self.mongo.editor_test.Master
+        cols = {**self.cols, 'master': master}
+        await self.groups.insert_one({'_id': '89', 'name': 'Series', 'group_type': 'series',
+                                      'file_ids': ['one'], 'thumb_fid': 'one', 'thumb_col': 'cloud'})
+        await master.insert_one({'_id': 'one', 'file_name': 'Episode 1', 'thumb_url': 'TG_ID:master'})
+        await self.cols['cloud'].insert_one({'_id': 'one', 'file_name': 'Episode 1', 'thumb_url': 'TG_ID:chosen'})
+        with patch.object(api, 'FILE_COLLECTIONS', cols):
+            response = await self.client.get('/api/post/group?id=89')
+        self.assertEqual((await response.json())['group']['cover'], 'TG_ID:chosen')
+
+    async def test_group_series_uses_first_episode_thumb_and_known_no_thumb_skips(self):
+        await self.groups.insert_one({'_id': '90', 'name': 'Series', 'group_type': 'series',
+                                      'file_ids': ['e2', 'e1'], 'episode_order': ['e1', 'e2']})
+        await self.cols['primary'].insert_many([
+            {'_id': 'e1', 'file_name': 'Episode 1', 'thumb_url': 'NO_THUMB'},
+            {'_id': 'e2', 'file_name': 'Episode 2', 'thumb_url': 'TG_ID:episode2'},
+        ])
+        response = await self.client.get('/api/post/group?id=90')
+        self.assertEqual((await response.json())['group']['cover'], 'TG_ID:episode2')
+
     async def test_post_group_import_quality_and_unidentified_episode(self):
         await self.groups.insert_many([
             {'_id': '24', 'name': 'A movie', 'group_type': 'quality', 'file_ids': ['high', 'low']},
@@ -198,6 +241,33 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(set(ids)), 101)
         self.assertEqual(await self.posts.count_documents({}), 0)
         self.assertEqual((await self.client.get('/api/post/bulk/groups?after=wrong')).status, 400)
+
+    async def test_bulk_large_library_pagination_batches_and_retries(self):
+        groups, docs = [], []
+        for i in range(73):
+            gid = f'{i + 1:03}'
+            fid = f'video-{i}'
+            groups.append({'_id': gid, 'name': f'Group {i}', 'group_type': 'quality', 'file_ids': [fid]})
+            docs.append({'_id': fid, 'file_name': f'Movie {i} 720p', 'thumb_url': 'NO_THUMB'})
+        await self.groups.insert_many(groups)
+        await self.cols['primary'].insert_many(docs)
+        rows, cursor = [], ''
+        while True:
+            response = await self.client.get('/api/post/bulk/groups', params={'after': cursor})
+            data = await response.json()
+            rows.extend(data['groups'])
+            cursor = data['next']
+            if not cursor:
+                break
+        self.assertEqual(len(rows), 73)
+        items = [{'id': row['id'], 'title': row['name'], 'signature': row['signature']} for row in rows]
+        for start in range(0, len(items), 25):
+            result = await self.client.post('/api/post/bulk/publish', json={'groups': items[start:start+25]})
+            self.assertTrue(all(x['status'] == 'created' for x in (await result.json())['results']))
+        self.assertEqual(await self.posts.count_documents({}), 73)
+        retry = await self.client.post('/api/post/bulk/publish', json={'groups': items[:25]})
+        self.assertTrue(all(x['status'] == 'exists' for x in (await retry.json())['results']))
+        self.assertEqual(await self.posts.count_documents({}), 73)
 
     async def test_bulk_requires_auth_and_valid_identity_before_any_write(self):
         item = await self._bulk_fixture()

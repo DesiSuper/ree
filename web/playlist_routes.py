@@ -54,6 +54,34 @@ async def _file_docs(ids):
     return docs
 
 
+async def _playlist_covers(docs):
+    """Return the first visible, thumbnail-capable video of each playlist.
+
+    Most lists are resolved in one read. Missing/deleted members are inspected
+    in bounded batches, so a page cannot create an unbounded MongoDB $in query.
+    """
+    pending = {str(doc['_id']): (doc.get('file_ids') or [], 0)
+               for doc in docs if doc.get('file_ids')}
+    covers = {}
+    window = 1
+    while pending:
+        candidates = {key: ids[pos:pos + window] for key, (ids, pos) in pending.items()}
+        ids = list({fid for values in candidates.values() for fid in values})
+        found = await _file_docs(ids)
+        rows = {row['file_id']: row for row in search_api._build_results_list(
+            [doc for doc in found.values() if doc.get('thumb_url') != 'NO_THUMB'], 'tg')}
+        remaining = {}
+        for key, (file_ids, pos) in pending.items():
+            cover = next((rows[fid]['tg_thumb'] for fid in candidates[key] if fid in rows), '')
+            if cover:
+                covers[key] = cover
+            elif pos + window < len(file_ids):
+                remaining[key] = (file_ids, pos + window)
+        pending = remaining
+        window = 20
+    return covers
+
+
 def _summary(doc):
     return {'id': str(doc['_id']), 'name': str(doc.get('name') or ''),
             'count': len(doc.get('file_ids') or []), 'version': doc['version']}
@@ -80,7 +108,14 @@ async def list_playlists(req):
         return _json({'error': 'Invalid offset.'}, 400)
     try:
         docs = await playlists.find({}).sort([('updated_at', -1), ('_id', -1)]).skip(offset).limit(PAGE_SIZE + 1).to_list(length=PAGE_SIZE + 1)
-        return _json({'playlists': [_summary(p) for p in docs[:PAGE_SIZE]],
+        page = docs[:PAGE_SIZE]
+        try:
+            covers = await _playlist_covers(page) if req.query.get('covers') != '0' else {}
+        except Exception:
+            # Playlist management remains usable when the file library is offline.
+            logger.warning('Could not load playlist covers', exc_info=True)
+            covers = {}
+        return _json({'playlists': [dict(_summary(p), cover=covers.get(str(p['_id']), '')) for p in page],
                       'next_offset': offset + PAGE_SIZE if len(docs) > PAGE_SIZE else None})
     except Exception:
         logger.exception('Could not list playlists')

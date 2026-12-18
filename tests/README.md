@@ -413,16 +413,17 @@ Real Telegram/MongoDB deployment and mobile layout need separate verification.
 ## Admin playlists
 
 The Playlists menu is available only to admins. Playlists are shared between all
-admins and contain individually selected library files, not live groups. Add
-videos from their thumbnails in poster view, or search and add them on the
-playlist page. The New playlist button opens the creation form. Search results
-include a thumbnail when available. Use the
-playlist page to remove or reorder videos. The playlist video cards use the same
-poster/text view as group members; click the open playlist name again to collapse
+admins and contain individually selected library files, not live groups. The
+playlist grid shows the first available video thumbnail, or a placeholder when
+none is available; reordering changes the cover. Add videos from their thumbnails
+in poster view, or search and add them on the playlist page. The New playlist
+button opens the creation form. Search results include a thumbnail when
+available. Use the playlist page to remove or reorder videos. Playlist cards are one per row on
+mobile and three on desktop, with the name below the cover. The playlist video
+cards use the same poster/text view as group members; click the open playlist name again to collapse
 it. Collapsing does not interrupt an active player. The name is fixed when a
 playlist is created; deleting a playlist or removing an item never deletes its
-library video. A playlist holds up to 500
-files. A file removed from the visible library is marked unavailable, and the
+library video. A playlist holds up to 500 files. A file removed from the visible library is marked unavailable, and the
 player stops if the next item is unavailable. The inline player can continue to
 the next item when the current one ends; quality/episode switches away from the
 playlist item stop that automatic continuation. Browser autoplay restrictions may
@@ -433,6 +434,5 @@ reports a conflict, close and reopen it to refresh the playlist versions.
 Run Python coverage with `python -m unittest discover -s tests -p test_playlists.py`.
 For the optional DOM integration test, start `tests/group_ui_fixture.py` and run
 `node tests/playlist_ui_check.cjs` and `node tests/playlist_picker_ui_check.cjs`
-with jsdom installed. These tests use a mock
-database and do not replace checking playback with real Telegram, MongoDB, and a
-mobile browser.
+with jsdom installed. These tests use a mock database and do not replace checking
+playback with real Telegram, MongoDB, and a mobile browser.

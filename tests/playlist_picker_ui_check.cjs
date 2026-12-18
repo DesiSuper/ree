@@ -28,6 +28,7 @@ const wait=async fn=>{for(let i=0;i<500;i++){if(await fn())return;await new Prom
  d.querySelector('.playlist-picker-option').click();await wait(()=>d.querySelector('.playlist-picker-status').textContent.includes('Added to'));
  let detail=await (await fetch(base+'/api/playlists/'+p.id)).json();assert.deepEqual(detail.items.map(i=>i.file_id),['a1']);
  assert.equal(reqs.find(r=>r.url.startsWith('/api/playlists?')).options.headers['X-Telegram-Init-Data'],'fixture');
+ assert.ok(reqs.find(r=>r.url.startsWith('/api/playlists?')).url.includes('covers=0'));
  d.querySelector('.playlist-picker-close').click();holder.querySelector('.playlist-thumb-add').click();await wait(()=>d.querySelector('.playlist-picker-option'));d.querySelector('.playlist-picker-option').click();
  await wait(()=>d.querySelector('.playlist-picker-status').textContent.includes('already'));
  d.querySelector('.playlist-picker-close').click();

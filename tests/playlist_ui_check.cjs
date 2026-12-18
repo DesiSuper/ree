@@ -29,6 +29,8 @@ const wait = async fn => { for(let i=0;i<800;i++){if(await fn()) return; await n
  assert.ok(script);w.eval(script.textContent);d.dispatchEvent(new w.Event('DOMContentLoaded'));
  await wait(()=>d.querySelector('#plList').textContent.includes('No playlists'));
  assert.equal(d.querySelector('.pl-hero'),null);assert.ok(!html.includes('Give your favourite videos a place'));
+ assert.match(html,/\.pl-grid\{display:grid;grid-template-columns:minmax\(0,1fr\)/);
+ assert.match(html,/@media\(min-width:768px\)\{\.pl-grid\{grid-template-columns:repeat\(3,minmax\(0,1fr\)\)/);
  assert.equal(d.querySelector('#plEmpty').hidden,false);assert.equal(d.querySelector('#plDetail').hidden,true);
  assert.equal(d.querySelector('#plCreate').hidden,true);assert.equal(d.querySelector('#plCreateToggle').getAttribute('aria-expanded'),'false');
  d.querySelector('#plCreateToggle').click();assert.equal(d.querySelector('#plCreate').hidden,false);assert.equal(d.activeElement,d.querySelector('#plName'));
@@ -43,6 +45,8 @@ const wait = async fn => { for(let i=0;i<800;i++){if(await fn()) return; await n
  assert.equal(d.querySelector('#plTitle b'),null);assert.equal(d.querySelector('#plCreate').hidden,true);assert.equal(d.querySelector('#plCreateToggle').getAttribute('aria-expanded'),'false');assert.ok(scrolled.includes('plDetail'));assert.equal(d.querySelector('#plTitle').getAttribute('aria-label'),'Close playlist My <b>playlist</b>');
  assert.ok(d.querySelector('.pl-choice-icon svg'));assert.equal(d.querySelector('.pl-choice-name').textContent,'My <b>playlist</b>');assert.equal(d.querySelector('.pl-choice-name b'),null);
  assert.equal(d.querySelector('.pl-choice-meta').textContent,'0 videos');assert.equal(d.querySelector('#plEmpty').hidden,true);
+ const created=(await (await fetch(base+'/api/playlists')).json()).playlists.find(p=>p.name==='My <b>playlist</b>');
+ const extras=[];for(const name of ['Second collection','Third collection']){let r=await fetch(base+'/api/playlists',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})});extras.push((await r.json()).playlist);}
  let input=d.querySelector('#plSearch');input.value='Aurora';input.dispatchEvent(new w.Event('input',{bubbles:true}));
  await wait(()=>d.querySelectorAll('.pl-hit').length===3);
  assert.ok(queries.some(q=>q.includes('group=0') && q.includes('mode=tg')));
@@ -53,6 +57,10 @@ const wait = async fn => { for(let i=0;i<800;i++){if(await fn()) return; await n
  const add=()=>[...d.querySelectorAll('.pl-hit button')].find(b=>b.textContent.includes('Add')&&!b.disabled);
  add().click();await wait(()=>d.querySelectorAll('#plVideos .file-card').length===1&&d.querySelector('#plNotice').textContent==='Saved.');
  await wait(()=>[...d.querySelectorAll('.pl-hit button')].some(b=>b.textContent==='Added'));
+ await wait(()=>d.querySelectorAll('.pl-choice').length===3);assert.ok(d.querySelector('.pl-entry.active'));assert.equal(w.getComputedStyle(d.querySelector('.pl-entry.active')).display,'none');
+ let displayed=d.querySelector('.pl-entry.active .pl-choice');assert.ok(displayed.children[0].classList.contains('pl-cover'));assert.ok(displayed.children[1].classList.contains('pl-choice-copy'));
+ assert.ok(displayed.querySelector('.pl-cover img').getAttribute('src').includes('file_id=a1'));assert.equal(d.querySelector('#plDetail').style.order,'1');
+ const coverImage=displayed.querySelector('.pl-cover img');coverImage.dispatchEvent(new w.Event('error'));assert.equal(coverImage.parentNode,null);assert.ok(displayed.querySelector('.pl-choice-icon svg'));
  add().click();await wait(()=>d.querySelectorAll('#plVideos .file-card').length===2&&d.querySelector('#plNotice').textContent==='Saved.');
  let titles=()=>[...d.querySelectorAll('#plVideos .file-card .fc-name')].map(x=>x.textContent);
  assert.equal(d.querySelectorAll('#plVideos .poster-box img').length,2);
@@ -61,13 +69,13 @@ const wait = async fn => { for(let i=0;i<800;i++){if(await fn()) return; await n
  let firstTitles=titles();assert.notEqual(firstTitles[0],firstTitles[1]);
  let up=d.querySelector('#plVideos .file-card:nth-child(2) [data-pl-action="up"]');assert.ok(up);w.playlistCardAction(up,new w.Event('click'));
  assert.ok(d.querySelector('#plVideos .file-card:first-child [data-pl-action="up"]').disabled);
- await wait(()=>titles()[0]===firstTitles[1]);assert.deepEqual(titles(),firstTitles.reverse());assert.equal(d.querySelector('.pl-choice-meta').textContent,'2 videos');
+ await wait(()=>titles()[0]===firstTitles[1]);assert.deepEqual(titles(),firstTitles.reverse());assert.equal(d.querySelector('.pl-choice-meta').textContent,'2 videos');assert.ok(d.querySelector('.pl-entry.active .pl-cover img').getAttribute('src').includes('file_id=a2'));
  const firstCard=d.querySelector('#plVideos .file-card');const trigger=firstCard.querySelector('.file-poster-trigger');w.posterTap(firstCard,new w.Event('click'));assert.equal(trigger.getAttribute('aria-expanded'),'true');
  w.playlistCardPlay(firstCard);assert.equal(played.length,1);played=[];
  d.querySelector('#plPlayAll').click(); assert.equal(played.length,1);
  const video=d.querySelector('#inlinePlayerVideo');
  // Clicking the expanded name collapses the collection without stopping playback.
- d.querySelector('#plTitle').click();assert.equal(d.querySelector('#plDetail').hidden,true);assert.equal(d.querySelector('.pl-choice').getAttribute('aria-expanded'),'false');
+ d.querySelector('#plTitle').click();assert.equal(d.querySelector('#plDetail').hidden,true);assert.equal(d.querySelector('.pl-choice').getAttribute('aria-expanded'),'false');assert.equal(d.activeElement,d.querySelector('.pl-choice'));
  video.dispatchEvent(new w.Event('ended'));assert.equal(played.length,2);assert.notEqual(played[0],played[1]);
  d.querySelector('.pl-choice').click();await wait(()=>!d.querySelector('#plDetail').hidden);assert.equal(d.querySelector('.pl-choice').getAttribute('aria-expanded'),'true');
  d.querySelector('.pl-choice').click();assert.equal(d.querySelector('#plDetail').hidden,true);d.querySelector('.pl-choice').click();await wait(()=>!d.querySelector('#plDetail').hidden);
@@ -78,6 +86,10 @@ const wait = async fn => { for(let i=0;i<800;i++){if(await fn()) return; await n
  assert.equal(d.querySelector('#plRename'),null);
  d.querySelector('#plView').value='none';d.querySelector('#plView').dispatchEvent(new w.Event('change'));assert.equal(d.querySelectorAll('#plVideos .fc-text-info').length,2);assert.equal(w.localStorage.getItem('ff_view_mode'),'text');
  d.querySelector('#plView').value='tg';d.querySelector('#plView').dispatchEvent(new w.Event('change'));assert.equal(d.querySelectorAll('#plVideos .poster-box img').length,2);
+ // Another playlist opens in its own position, and its title collapses back to the card.
+ d.querySelector('#plTitle').click();let second=d.querySelectorAll('.pl-choice')[1],secondName=second.querySelector('.pl-choice-name').textContent;second.focus();second.click();
+ await wait(()=>d.querySelector('#plTitle').textContent===secondName&&!d.querySelector('#plDetail').hidden);assert.equal(d.querySelector('#plDetail').style.order,'3');assert.equal(d.activeElement,d.querySelector('#plTitle'));
+ d.querySelector('#plTitle').click();assert.equal(d.activeElement,d.querySelectorAll('.pl-choice')[1]);d.querySelector('.pl-choice').click();await wait(()=>d.querySelector('#plTitle').textContent==='My <b>playlist</b>'&&!d.querySelector('#plDetail').hidden);
  w.playlistCardAction(d.querySelector('#plVideos .file-card [data-pl-action=remove]'),new w.Event('click'));await wait(()=>d.querySelectorAll('#plVideos .file-card').length===1);
  input.value='slow';input.dispatchEvent(new w.Event('input',{bubbles:true}));await new Promise(r=>setTimeout(r,450));
  input.value='fast';input.dispatchEvent(new w.Event('input',{bubbles:true}));await wait(()=>d.querySelector('#plResults').textContent.includes('First page'));
@@ -90,6 +102,8 @@ const wait = async fn => { for(let i=0;i<800;i++){if(await fn()) return; await n
  forceMissing=true;d.querySelector('.pl-choice').click();await wait(()=>!d.querySelector('#plDetail').hidden);
  assert.equal(d.querySelectorAll('#plVideos .pl-unavailable').length,1);assert.equal(d.querySelector('#plVideos .pl-unavailable .fc-name'),null);
  d.querySelector('#plVideos .pl-unavailable .danger').click();await wait(()=>d.querySelector('#plVideos').textContent.includes('No videos yet'));
- d.querySelector('#plDelete').click();await wait(()=>!d.querySelector('#plEmpty').hidden);assert.equal(d.querySelectorAll('.pl-choice').length,0);
+ d.querySelector('#plDelete').click();await wait(()=>!d.querySelector('#plEmpty').hidden);assert.equal(d.querySelectorAll('.pl-choice').length,2);
+ for(const p of extras){const r=await fetch(base+'/api/playlists/'+p.id,{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({version:p.version})});assert.equal(r.status,200);}
+ assert.ok(created.id);
  assert.deepEqual(errors,[]);dom.window.close();console.log('Playlist DOM integration passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});

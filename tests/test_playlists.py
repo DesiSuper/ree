@@ -181,6 +181,50 @@ class PlaylistTests(unittest.IsolatedAsyncioTestCase):
         detail = await (await self.client.get('/api/playlists/' + playlist['id'])).json()
         self.assertFalse(detail['items'][0]['available'])
 
+    async def test_playlist_covers_follow_order_skip_missing_and_use_source(self):
+        playlist = await self.create('Covers')
+        for fid in ('one', 'two'):
+            response = await self.update(playlist, 'add', file_id=fid)
+            playlist['version'] = (await response.json())['version']
+        empty = await self.create('Empty')
+        listing = await (await self.client.get('/api/playlists')).json()
+        cards = {item['id']: item for item in listing['playlists']}
+        self.assertIn('file_id=one&col=primary', cards[playlist['id']]['cover'])
+        self.assertEqual(cards[empty['id']]['cover'], '')
+        moved = await self.update(playlist, 'reorder', file_ids=['two', 'one'])
+        playlist['version'] = (await moved.json())['version']
+        listing = await (await self.client.get('/api/playlists')).json()
+        cards = {item['id']: item for item in listing['playlists']}
+        self.assertIn('file_id=two&col=cloud', cards[playlist['id']]['cover'])
+        await self.files['cloud'].delete_one({'_id': 'two'})
+        listing = await (await self.client.get('/api/playlists')).json()
+        cards = {item['id']: item for item in listing['playlists']}
+        self.assertIn('file_id=one&col=primary', cards[playlist['id']]['cover'])
+        await self.files['primary'].update_one({'_id': 'one'}, {'$set': {'thumb_url': 'NO_THUMB'}})
+        listing = await (await self.client.get('/api/playlists')).json()
+        cards = {item['id']: item for item in listing['playlists']}
+        self.assertEqual(cards[playlist['id']]['cover'], '')
+
+    async def test_cover_reads_are_batched_and_can_be_omitted(self):
+        playlist = await self.create()
+        missing = [f'missing-{i}' for i in range(22)]
+        await self.db.Playlists.update_one({'_id': ObjectId(playlist['id'])}, {'$set': {'file_ids': missing + ['one']}})
+        with patch.object(routes, '_file_docs', AsyncMock(wraps=routes._file_docs)) as read:
+            listing = await (await self.client.get('/api/playlists')).json()
+            self.assertIn('file_id=one', listing['playlists'][0]['cover'])
+            self.assertEqual(read.await_count, 3)
+            self.assertTrue(all(len(call.args[0]) <= 1000 for call in read.await_args_list))
+        with patch.object(routes, '_file_docs', AsyncMock(side_effect=RuntimeError('offline'))) as read:
+            response = await self.client.get('/api/playlists?covers=0')
+            self.assertEqual(response.status, 200)
+            self.assertEqual((await response.json())['playlists'][0]['cover'], '')
+            read.assert_not_awaited()
+        with patch.object(routes, '_file_docs', AsyncMock(side_effect=RuntimeError('offline'))), \
+             self.assertLogs('web.playlist_routes', level='WARNING'):
+            response = await self.client.get('/api/playlists')
+        self.assertEqual(response.status, 200)
+        self.assertEqual((await response.json())['playlists'][0]['cover'], '')
+
     async def test_telegram_init_data_admin_auth_for_picker_apis(self):
         payload = {'auth_date': str(int(time.time())), 'user': json.dumps({'id': 1})}
         check = '\n'.join(f'{k}={v}' for k, v in sorted(payload.items()))

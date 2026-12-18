@@ -1,5 +1,6 @@
 """Admin-only shared playlists of individually selected library files."""
 import logging
+import re
 import time
 
 from aiohttp import web
@@ -106,8 +107,12 @@ async def list_playlists(req):
             raise ValueError
     except ValueError:
         return _json({'error': 'Invalid offset.'}, 400)
+    query = req.query.get('q', '').strip()
+    if len(query) > 120:
+        return _json({'error': 'Search is too long.'}, 400)
+    name_filter = {'name': {'$regex': re.escape(query), '$options': 'i'}} if query else {}
     try:
-        docs = await playlists.find({}).sort([('updated_at', -1), ('_id', -1)]).skip(offset).limit(PAGE_SIZE + 1).to_list(length=PAGE_SIZE + 1)
+        docs = await playlists.find(name_filter).sort([('updated_at', -1), ('_id', -1)]).skip(offset).limit(PAGE_SIZE + 1).to_list(length=PAGE_SIZE + 1)
         page = docs[:PAGE_SIZE]
         try:
             covers = await _playlist_covers(page) if req.query.get('covers') != '0' else {}

@@ -165,6 +165,21 @@ class PlaylistTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((len(first['playlists']), first['next_offset'], len(second['playlists']), second['next_offset']), (50, 50, 3, None))
         self.assertEqual(len({p['id'] for p in first['playlists'] + second['playlists']}), 53)
 
+    async def test_search_names_literal_case_insensitive_and_paginated(self):
+        await self.db.Playlists.insert_many([
+            {'name': f'Film [HD] {i}', 'file_ids': [], 'version': 1, 'updated_at': i}
+            for i in range(53)
+        ] + [{'name': 'Film XHDX', 'file_ids': [], 'version': 1, 'updated_at': 100}])
+        first = await (await self.client.get('/api/playlists', params={'q': ' [hd] '})).json()
+        second = await (await self.client.get('/api/playlists', params={'q': '[HD]', 'offset': 50})).json()
+        self.assertEqual((len(first['playlists']), first['next_offset'], len(second['playlists']), second['next_offset']), (50, 50, 3, None))
+        self.assertTrue(all('[HD]' in item['name'] for item in first['playlists'] + second['playlists']))
+        self.assertEqual(len({p['id'] for p in first['playlists'] + second['playlists']}), 53)
+        empty = await (await self.client.get('/api/playlists', params={'q': 'absent'})).json()
+        self.assertEqual(empty['playlists'], [])
+        self.assertEqual((await self.client.get('/api/playlists', params={'q': 'x' * 121})).status, 400)
+        self.assertEqual(len((await (await self.client.get('/api/playlists', params={'q': ' '})).json())['playlists']), 50)
+
     async def test_master_is_authoritative_for_hidden_or_removed_files(self):
         master = self.db.Master
         self.files['master'] = master

@@ -232,12 +232,14 @@ function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').repl
 var miniToastTimer;
 function toast(m){let t=Q1('#toast');t.textContent=m;t.classList.add('show');clearTimeout(miniToastTimer);miniToastTimer=setTimeout(()=>t.classList.remove('show'),3000)}
 function state(grid,pgId,icon,title,msg=''){
+  if(grid==='#results')resetMiniThumbnails();
   Q1(grid).innerHTML=`<div class="stb"><div class="sti">${icon}</div><div class="stt">${title}</div><div>${msg}</div></div>`;
   Q1(pgId).style.display='none';
 }
 function stagger(el){
   let cards=Q('.ce',el),seen=0;
   if(!cards.length)return;
+  if(typeof IntersectionObserver!=='function'){cards.forEach(c=>c.classList.remove('ce'));return;}
   let obs=new IntersectionObserver(en=>{
     en.forEach(e=>{
       if(!e.isIntersecting)return;
@@ -299,7 +301,7 @@ Q1('#q').addEventListener('keydown',e=>{if(e.key==='Enter'){clearTimeout(qLiveTi
 
 function showErr(type,extra=''){
   let icon='❌',title='Error',msg=extra;
-  if(type==='auth'){icon='🔒';title='Access Denied';msg='Premium required. Use /plan in bot PM.';}
+  if(type==='auth'){icon='🔒';title='Access Denied';msg='This bot is available to admins only.';}
   if(type==='rate'){icon='⏳';title='Thoda Ruko!';msg='Search throttled. Wait a moment.';}
   if(type==='init'){icon='⚠️';title='Security Error';msg='Only works inside official Telegram app.';}
   state('#results','#pgBox',icon,title,msg);
@@ -312,11 +314,48 @@ function thumbErr(id){
   overlay.innerHTML=`<span>Thumbnail load nahi hua</span><button class="rb" onclick="event.stopPropagation();retryThumb('${id}')">🔄 Retry</button>`;
   b.appendChild(overlay);
 }
+let miniThumbObserver=null;
+function releaseMiniBlob(img){
+  if(img.dataset.blobUrl){URL.revokeObjectURL(img.dataset.blobUrl);delete img.dataset.blobUrl;}
+}
+function resetMiniThumbnails(){
+  if(miniThumbObserver){miniThumbObserver.disconnect();miniThumbObserver=null;}
+  Q('#results img.fp').forEach(releaseMiniBlob);
+}
+function miniThumbLoaded(img){
+  img.classList.add('on');
+  releaseMiniBlob(img);
+}
+function miniThumbFailed(img){
+  releaseMiniBlob(img);
+  let card=img.closest('.fc');if(card)thumbErr(card.dataset.fid);
+}
+async function loadMiniThumb(img,url){
+  let seq=img._thumbSeq=(img._thumbSeq||0)+1;
+  try{
+    let u=new URL(url,window.location.href);
+    if(u.origin!==window.location.origin || u.pathname!=='/api/thumb')throw Error('Invalid thumbnail URL');
+    let response=await fetch(u.href,{headers:H});
+    if(!response.ok)throw Error('Thumbnail unavailable');
+    let blob=await response.blob();if(!img.isConnected||img._thumbSeq!==seq)return;
+    releaseMiniBlob(img);
+    img.dataset.blobUrl=URL.createObjectURL(blob);img.src=img.dataset.blobUrl;
+  }catch(_){if(img.isConnected&&img._thumbSeq===seq)miniThumbFailed(img);}
+}
+function loadMiniThumbnails(container){
+  let imgs=container.querySelectorAll('img.fp[data-thumb-url]');
+  if(typeof IntersectionObserver==='function'){
+    const observer=new IntersectionObserver(entries=>entries.forEach(entry=>{
+      if(entry.isIntersecting){observer.unobserve(entry.target);loadMiniThumb(entry.target,entry.target.dataset.thumbUrl);}
+    }),{rootMargin:'300px'});
+    miniThumbObserver=observer;imgs.forEach(img=>observer.observe(img));
+  }else imgs.forEach(img=>loadMiniThumb(img,img.dataset.thumbUrl));
+}
 function retryThumb(id){
   let b=Q1('#pb-'+id),img=b&&b.querySelector('.fp');if(!img)return;
   let overlay=b.querySelector('.te');if(overlay)overlay.remove();
   img.classList.remove('on');
-  img.src='/api/thumb?file_id='+encodeURIComponent(id)+'&col='+encodeURIComponent(img.dataset.col||'primary')+'&retry=true&t='+Date.now();
+  loadMiniThumb(img,'/api/thumb?file_id='+encodeURIComponent(id)+'&col='+encodeURIComponent(img.dataset.col||'primary')+'&retry=true&t='+Date.now());
 }
 
 async function doSearch(off,allowEmpty){
@@ -350,7 +389,7 @@ async function doSearch(off,allowEmpty){
     }
     let h='';
     d.results.forEach(f=>{ miniMediaFiles[f.file_id]=f; h+=renderMediaFile(f,pMode,{mini:true,playlist:!!d.is_admin}); });
-    let res=Q1('#results');res.innerHTML=h;stagger(res);
+    let res=Q1('#results');resetMiniThumbnails();res.innerHTML=h;stagger(res);loadMiniThumbnails(res);
     nextOff=d.next_offset;
     let pb=Q1('#pgBox');pb.style.display='flex';
     Q1('#pBtn').disabled=!off;Q1('#nBtn').disabled=!nextOff;

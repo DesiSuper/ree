@@ -240,6 +240,8 @@ async def api_reset_password(req):
             raise ValueError
     except (TypeError, ValueError):
         return web.HTTPFound('/forgot_password?err=Invalid Input')
+    if tg_id not in ADMINS:
+        return web.HTTPFound('/forgot_password?err=Sirf bot admin hi account use kar sakta hai.')
     new_password = d.get('new_password') or ''
     if len(new_password) < MIN_PASSWORD_LEN:
         return web.HTTPFound(f'/forgot_password?err=Password must be at least {MIN_PASSWORD_LEN} characters')

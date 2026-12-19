@@ -54,7 +54,7 @@ function renderMediaFile(f, mode, opts) {
     var playlist = (opts.playlist || (!mini && window.PLAYLIST_ADMIN)) && !text ? '<button type="button" class="btn-edit playlist-thumb-add" aria-label="Add video to playlist" title="Add to playlist" onclick="openPlaylistPicker(this,event)">＋ Playlist</button>' : '';
     if (mini) {
         var visual = text ? '<div class="ti">'+badges+'</div>' :
-            '<div class="pb" id="pb-'+fid+'"><img src="'+mediaEscape(f.tg_thumb || '')+'" data-col="'+sc+'" class="fp" loading="lazy" decoding="async" onload="this.classList.add(\'on\')" onerror="thumbErr(this.closest(\'.fc\').dataset.fid)"><div class="pt">'+badges+'</div>'+(playlist?'<button type="button" class="mini-playlist-trigger" aria-label="Show video options" aria-expanded="false" onclick="toggleMiniPlaylistMenu(this,event)"></button><div class="mini-playlist-actions">'+playlist+'</div>':'')+'</div>';
+            '<div class="pb" id="pb-'+fid+'"><img data-thumb-url="'+mediaEscape(f.tg_thumb || '')+'" data-col="'+sc+'" class="fp" decoding="async" onload="miniThumbLoaded(this)" onerror="miniThumbFailed(this)"><div class="pt">'+badges+'</div>'+(playlist?'<button type="button" class="mini-playlist-trigger" aria-label="Show video options" aria-expanded="false" onclick="toggleMiniPlaylistMenu(this,event)"></button><div class="mini-playlist-actions">'+playlist+'</div>':'')+'</div>';
         return '<div class="fc ce" data-fid="'+fid+'" onclick="miniPlayFile(this)">'+visual+'<div class="fb"><div class="fn">'+name+'</div></div></div>';
     }
     var actions = opts.actions || '';

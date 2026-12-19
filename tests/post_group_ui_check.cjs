@@ -12,12 +12,13 @@ const wait = async fn => {
   const dom = new JSDOM(html, {url:base+'/admin/create_post',runScripts:'outside-only',virtualConsole});
   const {window:w} = dom, doc=w.document;
   const errors=[]; w.addEventListener('error', e=>errors.push(e.message));
+  w.HTMLElement.prototype.scrollIntoView=function(){};
   let submitted=null;
   w.fetch = async (url, options={})=>{
     if (options.method === 'POST') {
       submitted = Array.from(options.body.entries());
       // The post API is exercised separately by the Python integration test.
-      return {ok:true,json:async()=>({success:true,redirect:'/posts'})};
+      return {ok:false,json:async()=>({success:false,error:'Fixture save response'})};
     }
     return fetch(new URL(url, base), options);
   };
@@ -57,7 +58,7 @@ const wait = async fn => {
   assert.equal(doc.querySelectorAll('.selected-video').length,4);
   doc.querySelector('[name=description]').value='A description';
   doc.querySelector('#postEditorForm').dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
-  await wait(()=>submitted!==null);
+  await wait(()=>submitted!==null && doc.querySelector('#postEditorError').textContent==='Fixture save response');
   assert.equal(submitted.filter(([k])=>k==='video_id').length,4);
   assert.ok(submitted.some(([k,v])=>k==='video_heading'&&v==='My custom heading'));
   assert.deepEqual(errors,[]);

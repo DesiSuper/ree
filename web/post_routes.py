@@ -422,6 +422,9 @@ async def api_delete_post(req):
 
 @post_routes.get('/api/post/photo')
 async def get_post_photo(req):
+    role, _ = await get_auth(req)
+    if role != "admin":
+        return web.Response(status=403, headers={"Cache-Control": "no-store"})
     tg_id = req.query.get("id")
     if not tg_id: return web.Response(status=400)
     try:
@@ -429,7 +432,7 @@ async def get_post_photo(req):
         if not file_data: return web.Response(status=404)
         body_bytes = file_data.getvalue()
         file_data.close()
-        return web.Response(body=body_bytes, content_type="image/jpeg", headers={"Cache-Control": "public, max-age=31536000"})
+        return web.Response(body=body_bytes, content_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
     except: return web.Response(status=500)
 
 @post_routes.get('/posts')

@@ -441,3 +441,17 @@ For the optional DOM integration test, start `tests/group_ui_fixture.py` and run
 `node tests/playlist_ui_check.cjs` and `node tests/playlist_picker_ui_check.cjs`
 with jsdom installed. These tests use a mock database and do not replace checking
 playback with real Telegram, MongoDB, and a mobile browser.
+
+### Mini App private thumbnails
+
+The Mini App sends verified Telegram initialization data when loading private
+thumbnails, rather than putting that data in image URLs. To test header use,
+lazy loading, retry, blob cleanup and rejection of cross-origin image URLs:
+
+```sh
+NODE_PATH=/tmp/ree-jsdom/node_modules node tests/miniapp_private_thumbs_ui_check.cjs
+```
+
+This jsdom check does not replace a real Telegram WebView test. Signed watch and
+download URLs are bearer links: anyone who receives a valid link can use it
+until it expires (or indefinitely for an explicitly non-expiring link).

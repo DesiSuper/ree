@@ -1847,6 +1847,9 @@ def _thumb_rate_limited(req) -> bool:
 
 @search_routes.get("/api/thumb")
 async def get_telegram_thumb(req):
+    role, _ = await get_user_role(req)
+    if role != "admin":
+        return web.Response(status=403, headers={"Cache-Control": "no-store"})
     fid = req.query.get("file_id")
     col_name = req.query.get("col", "primary").lower()
     is_retry = req.query.get("retry", "false").lower() == "true"
@@ -1859,7 +1862,7 @@ async def get_telegram_thumb(req):
 
     headers = {
         "Content-Disposition": 'inline; filename="poster.jpg"',
-        "Cache-Control": "max-age=86400"
+        "Cache-Control": "private, no-store"
     }
 
     res = await _get_or_fetch_thumb(fid, col_name=col_name, is_retry=is_retry, version=req.query.get("v", ""))
@@ -2972,6 +2975,9 @@ async def api_group_update(req):
 
 @search_routes.get("/api/actor_suggest")
 async def api_actor_suggest(req):
+    role, _ = await get_user_role(req)
+    if role != "admin":
+        return web.json_response({"error": "Admin only."}, status=403, dumps=fast_json)
     q = str(req.rel_url.query.get("q") or "").strip()
     if not q:
         return web.json_response({"items": []}, dumps=fast_json)
@@ -3140,6 +3146,9 @@ async def api_group_upload_thumb(req):
 
 @search_routes.get("/api/group/thumb")
 async def api_group_thumb(req):
+    role, _ = await get_user_role(req)
+    if role != "admin":
+        return web.Response(status=403, headers={"Cache-Control": "no-store"})
     gid = req.query.get("gid", "").strip()
     if not gid:
         return web.Response(status=400)
@@ -3149,7 +3158,7 @@ async def api_group_thumb(req):
     if not img:
         return web.Response(status=404)
     return web.Response(body=img, content_type="image/jpeg",
-                        headers={"Content-Disposition": 'inline; filename="poster.jpg"', "Cache-Control": "max-age=86400"})
+                        headers={"Content-Disposition": 'inline; filename="poster.jpg"', "Cache-Control": "private, no-store"})
 
 
 async def _get_or_fetch_group_thumb(gid, cache_key):

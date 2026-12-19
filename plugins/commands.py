@@ -157,12 +157,7 @@ async def build_stats_texts():
         f.get('total_thumb', 0), uptime
     )
 
-    user_text = script.USER_STATUS_TXT.format(
-        f.get('total', 0), f.get('primary', 0), f.get('cloud', 0), f.get('archive', 0),
-        f.get('master', 0),
-        dir_total, dir_actors, dir_apps, dir_web, post_total, uptime
-    )
-    return admin_text, user_text
+    return admin_text
 
 
 @Client.on_message(filters.command("start") & filters.incoming)
@@ -485,7 +480,7 @@ async def stats(_, message):
     msg = await message.reply("🔄 Fetching Advanced Database Metrics...")
 
     try:
-        stats_text, _ = await build_stats_texts()
+        stats_text = await build_stats_texts()
 
         buttons = [
             [ui_button("❌ CLOSE PANEL", callback_data=f"close_{message.from_user.id}")]
@@ -620,14 +615,14 @@ async def ui_cb(client, query):
 
     elif data == "help":
         text = script.HELP_TXT.format(query.from_user.mention)
-        btn = [[ui_button("👨‍💻 User Commands", callback_data="user_cmds")]]
+        btn = [[ui_button("👨‍💻 Common Commands", callback_data="user_cmds")]]
         if query.from_user.id in ADMINS:
             btn[0].append(ui_button("👮‍♂️ Admin Commands", callback_data="admin_cmds"))
         btn.append([ui_button("⬅️ Back Menu", callback_data="back_start")])
         buttons_markup = ui_keyboard(btn)
 
     elif data == "user_cmds":
-        text = script.USER_COMMAND_TXT
+        text = script.COMMON_COMMAND_TXT
         btn = [[ui_button("⬅️ Back Menu", callback_data="help")]]
         buttons_markup = ui_keyboard(btn)
 
@@ -638,8 +633,7 @@ async def ui_cb(client, query):
 
     elif data == "stats":
         try:
-            admin_text, user_text = await build_stats_texts()
-            text = admin_text if query.from_user.id in ADMINS else user_text
+            text = await build_stats_texts()
             buttons_markup = ui_keyboard(
                 [[ui_button("⬅️ Back Menu", callback_data="back_start")]]
             )

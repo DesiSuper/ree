@@ -1,0 +1,33 @@
+// Run with jsdom available on NODE_PATH; no fixture or Telegram account needed.
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),path=require('node:path');
+const {JSDOM}=require('jsdom');
+(async()=>{
+ const dom=new JSDOM('<div id="results"></div>',{url:'https://app.example/miniapp',runScripts:'outside-only'});
+ const w=dom.window,d=w.document,requests=[],revoked=[];
+ w.URL.createObjectURL=()=>`blob:cover-${requests.length}`;
+ w.URL.revokeObjectURL=url=>revoked.push(url);
+ w.fetch=async(url,options)=>{requests.push({url,options});return {ok:true,blob:async()=>new w.Blob(['cover'])};};
+ const mini=fs.readFileSync(path.join(__dirname,'../web/miniapp.html'),'utf8');
+ const helpers=mini.slice(mini.indexOf('function thumbErr('),mini.indexOf('async function doSearch('));
+ w.eval("const H={'X-Telegram-Init-Data':'admin-init'};function Q(s,p=document){return p.querySelectorAll(s)};function Q1(s,p=document){return p.querySelector(s)};"+helpers+";window.miniTest={loadMiniThumb,loadMiniThumbnails,resetMiniThumbnails,miniThumbLoaded,retryThumb};");
+ const cards=fs.readFileSync(path.join(__dirname,'../web/media_cards.py'),'utf8');
+ w.eval(cards.slice(cards.indexOf("r'''")+4,cards.lastIndexOf("'''")));
+ const root=d.querySelector('#results');
+ root.innerHTML=w.renderMediaFile({file_id:'a',name:'A',raw_collection:'primary',tg_thumb:'/api/thumb?file_id=a',size:'1'},'tg',{mini:true,playlist:true});
+ const img=root.querySelector('img.fp');assert.equal(img.hasAttribute('src'),false);
+ await w.miniTest.loadMiniThumb(img,img.dataset.thumbUrl);
+ assert.equal(requests.length,1);assert.equal(requests[0].url,'https://app.example/api/thumb?file_id=a');
+ assert.equal(requests[0].options.headers['X-Telegram-Init-Data'],'admin-init');
+ assert.equal(img.src,'blob:cover-1');w.miniTest.miniThumbLoaded(img);assert.deepEqual(revoked,['blob:cover-1']);
+ await w.miniTest.loadMiniThumb(img,'https://evil.example/api/thumb?file_id=a');
+ assert.equal(requests.length,1);assert.ok(root.querySelector('.te'));
+ w.miniTest.retryThumb('a');await new Promise(resolve=>setTimeout(resolve,0));
+ assert.equal(requests.length,2);assert.ok(requests[1].url.includes('retry=true'));
+ assert.equal(root.querySelector('.te'),null);w.miniTest.resetMiniThumbnails();assert.ok(revoked.includes('blob:cover-2'));
+ let observer;w.IntersectionObserver=class {constructor(cb){this.cb=cb;observer=this;}observe(el){this.target=el;}unobserve(){}disconnect(){this.disconnected=true;}};
+ w.miniTest.loadMiniThumbnails(root);assert.equal(requests.length,2);observer.cb([{isIntersecting:true,target:img}]);
+ await new Promise(resolve=>setTimeout(resolve,0));assert.equal(requests.length,3);
+ w.miniTest.resetMiniThumbnails();assert.equal(observer.disconnected,true);
+ dom.window.close();console.log('Mini app private thumbnail integration passed');
+})().catch(e=>{console.error(e);process.exitCode=1;});

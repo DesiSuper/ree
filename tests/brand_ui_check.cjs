@@ -1,9 +1,9 @@
 const {chromium}=require('playwright-core');
 const assert=require('node:assert/strict');
 const checkWord=async(locator,parent)=>{
- const style=await locator.evaluate(el=>{const s=getComputedStyle(el);return {weight:Number(s.fontWeight),size:parseFloat(s.fontSize),spacing:s.letterSpacing,transform:s.textTransform};});
+ const style=await locator.evaluate(el=>{const s=getComputedStyle(el);return {weight:Number(s.fontWeight),size:parseFloat(s.fontSize),spacing:s.letterSpacing,transform:s.textTransform,shadow:s.textShadow};});
  const parentSize=await parent.evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
- assert.equal(style.weight,900);assert.ok(Math.abs(style.size-parentSize*1.15)<.05);assert.equal(style.transform,'none');assert.notEqual(style.spacing,'1px');
+ assert.equal(style.weight,900);assert.ok(Math.abs(style.size-parentSize*1.22)<.05);assert.equal(style.transform,'none');assert.notEqual(style.spacing,'1px');assert.notEqual(style.shadow,'none');
 };
 (async()=>{
  const options={headless:true,args:['--no-sandbox','--disable-dev-shm-usage']};
@@ -19,11 +19,13 @@ const checkWord=async(locator,parent)=>{
  assert.equal(await logo.locator('.brand-word').evaluate(el=>getComputedStyle(el).textTransform),'none');
  assert.equal(await logo.locator('.brand-mark').innerText(),'R');
  assert.equal(await logo.locator('.brand-mark svg').count(),0);
+ assert.notEqual(await logo.locator('.brand-mark').evaluate(el=>getComputedStyle(el).backgroundImage),'none');
+ assert.notEqual(await logo.locator('.brand-mark').evaluate(el=>getComputedStyle(el).boxShadow),'none');
  const mark=await logo.locator('.brand-mark').innerHTML();
  for(const width of [320,768,1200]){
    await page.setViewportSize({width,height:800});
    await checkWord(logo.locator('.brand-word'),logo);
-   assert.equal(await logo.locator('.brand-mark').evaluate(el=>getComputedStyle(el).fontSize),'18px');
+   assert.equal(await logo.locator('.brand-mark').evaluate(el=>getComputedStyle(el).fontSize),'20px');
    const box=await logo.boundingBox(),theme=await page.locator('.topbar .theme-btn').boundingBox();
    const word=await logo.locator('.brand-word').boundingBox();
    assert.ok(box.x>=0&&word.x+word.width<theme.x,`header overlap at ${width}`);
@@ -44,7 +46,7 @@ const checkWord=async(locator,parent)=>{
  assert.ok((await page.locator('.sb-logout').innerText()).includes('🚪'));
  assert.equal(await page.locator('.sb-logo .brand-word').innerText(),'RdxTv');
  await checkWord(page.locator('.sb-logo .brand-word'),page.locator('.sb-logo'));
- assert.equal(await page.locator('.sb-logo .brand-mark').evaluate(el=>getComputedStyle(el).fontSize),'18px');
+ assert.equal(await page.locator('.sb-logo .brand-mark').evaluate(el=>getComputedStyle(el).fontSize),'20px');
  await page.locator('#sbOverlay').click({position:{x:300,y:400}});
  const dark=await logo.locator('.brand-word').evaluate(el=>getComputedStyle(el).color);
  await page.locator('.theme-btn').click();
@@ -57,17 +59,17 @@ const checkWord=async(locator,parent)=>{
  await page.goto(base+'/miniapp');assert.equal(await page.title(),'RdxTv');assert.equal(await page.locator('.tb .logo').getAttribute('aria-label'),'RdxTv');assert.equal(await page.locator('.tb .brand-word').innerText(),'RdxTv');
  assert.equal(await page.locator('.tb .brand-mark').innerHTML(),mark);
  await checkWord(page.locator('.tb .brand-word'),page.locator('.tb .logo'));
- assert.equal(await page.locator('.tb .brand-mark').evaluate(el=>getComputedStyle(el).fontSize),'16px');
- assert.equal(await page.locator('.tb .brand-mark').evaluate(el=>getComputedStyle(el).lineHeight),'22.4px');
+ assert.equal(await page.locator('.tb .brand-mark').evaluate(el=>getComputedStyle(el).fontSize),'18px');
+ assert.equal(await page.locator('.tb .brand-mark').evaluate(el=>getComputedStyle(el).lineHeight),'23.4px');
  await page.goto(base+'/fixture/guest');
  await checkWord(page.locator('.guest-brand .brand-word'),page.locator('.guest-brand'));
- assert.equal(await page.locator('.guest-brand .brand-mark').evaluate(el=>getComputedStyle(el).fontSize),'24px');
+ assert.equal(await page.locator('.guest-brand .brand-mark').evaluate(el=>getComputedStyle(el).fontSize),'26px');
  const guestWord=await page.locator('.guest-brand .brand-word').boundingBox(),guestTheme=await page.locator('.topbar .theme-btn').boundingBox();
  assert.ok(guestWord.x+guestWord.width<guestTheme.x,'guest header overlaps at 320px');
  await page.goto(base+'/fixture/landing');assert.ok((await page.title()).startsWith('RdxTv'));assert.equal(await page.locator('.navbar .brand-word').innerText(),'RdxTv');
  assert.equal(await page.locator('.navbar .brand-word').evaluate(el=>getComputedStyle(el).textTransform),'none');
  assert.equal(await page.locator('.navbar .brand-mark').innerHTML(),mark);
- for(const [width,wordSize,badgeSize] of [[320,'20px','18px'],[1200,'28px','24px']]){
+ for(const [width,wordSize,badgeSize] of [[320,'20px','20px'],[1200,'28px','26px']]){
    await page.setViewportSize({width,height:800});
    assert.equal(await page.locator('.landing-brand').evaluate(el=>getComputedStyle(el).fontSize),wordSize);
    await checkWord(page.locator('.landing-brand .brand-word'),page.locator('.landing-brand'));
@@ -77,11 +79,11 @@ const checkWord=async(locator,parent)=>{
    assert.ok(actions.x+actions.width<=width,`landing header overflow at ${width}`);
  }
  await page.goto(base+'/fixture/watch');
- for(const [width,size] of [[320,'20px'],[1200,'24px']]){
+ for(const [width,size,markSize] of [[320,'20px','22px'],[1200,'24px','26px']]){
    await page.setViewportSize({width,height:800});
    await page.waitForFunction(expected=>getComputedStyle(document.querySelector('.watch-brand')).fontSize===expected,size);
    await checkWord(page.locator('.watch-brand .brand-word'),page.locator('.watch-brand'));
-   assert.equal(await page.locator('.watch-brand .brand-mark').evaluate(el=>getComputedStyle(el).fontSize),size);
+   assert.equal(await page.locator('.watch-brand .brand-mark').evaluate(el=>getComputedStyle(el).fontSize),markSize);
    const word=await page.locator('.watch-brand .brand-word').boundingBox(),theme=await page.locator('.navbar .theme-btn').boundingBox();
    assert.ok(word.x+word.width<=theme.x,`watch header overlap at ${width}`);
  }

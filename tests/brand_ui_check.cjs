@@ -3,7 +3,8 @@ const assert=require('node:assert/strict');
 const checkWord=async(locator,parent)=>{
  const style=await locator.evaluate(el=>{const s=getComputedStyle(el);return {weight:Number(s.fontWeight),size:parseFloat(s.fontSize),spacing:s.letterSpacing,transform:s.textTransform,shadow:s.textShadow};});
  const parentSize=await parent.evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
- assert.equal(style.weight,900);assert.ok(Math.abs(style.size-parentSize*1.22)<.05);assert.equal(style.transform,'none');assert.notEqual(style.spacing,'1px');assert.notEqual(style.shadow,'none');
+ assert.equal(await locator.innerText(),'RdxTv');
+ assert.equal(style.weight,900);assert.ok(Math.abs(style.size-parentSize*1.22)<.05);assert.equal(style.transform,'none');assert.equal(style.spacing,'normal');assert.equal(style.shadow,'none');
 };
 (async()=>{
  const options={headless:true,args:['--no-sandbox','--disable-dev-shm-usage']};

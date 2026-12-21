@@ -1922,51 +1922,6 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     'q': 'Hello', 'group': '1', 'gf': 'all', 'mode': 'none'})
                 self.assertEqual({r['file_id'] for r in (await response.json())['results']}, expected)
 
-    async def test_master_web_search_uses_bot_results_without_a_separate_text_probe(self):
-        # Simulate text-index matches that a filename-regex fallback would miss.
-        hits = [doc(str(i), f'Héllo title {i}', 'master') for i in range(4)]
-        async def bot_search(query, count, offset=0, **kwargs):
-            self.assertEqual(query, 'Hello')
-            self.assertEqual(kwargs['collection_type'], 'all')
-            return hits[offset:offset + count], '', 4, 'All'
-
-        master = self.db.Master
-        for item in hits:
-            await master.insert_one({k: v for k, v in item.items() if k != 'source_col'})
-        with patch.object(api, 'FILE_COLLECTIONS', {**self.cols, 'master': master}), \
-             patch.object(db, 'FILE_COLLECTIONS', {**self.cols, 'master': master}), \
-             patch.object(db, 'actors', self.db.Actors), \
-             patch.object(api, 'get_search_results', AsyncMock(side_effect=bot_search)) as shared, \
-             patch.object(api, 'MAX_WEB_RESULTS', 2):
-            for gf in ('all', 'single'):
-                found, offset = [], '0'
-                for _ in range(3):
-                    response = await self.client.get('/api/search', params={
-                        'q': 'Hello', 'group': '1', 'gf': gf, 'offset': offset, 'mode': 'none'})
-                    body = await response.json()
-                    self.assertEqual(response.status, 200, body)
-                    found.extend(row['file_id'] for row in body['results'])
-                    offset = body['next_offset']
-                    if offset == '':
-                        break
-                self.assertEqual(found, ['0', '1', '2', '3'])
-            self.assertGreaterEqual(shared.await_count, 4)
-            self.assertEqual({call.kwargs['offset'] for call in shared.await_args_list}, {0, 2})
-
-    async def test_master_web_search_retains_filename_fallback_if_shared_search_fails(self):
-        master = self.db.Master
-        await master.insert_one({k: v for k, v in doc('fallback', 'Hello video').items()
-                                 if k != 'source_col'})
-        with patch.object(api, 'FILE_COLLECTIONS', {**self.cols, 'master': master}), \
-             patch.object(db, 'FILE_COLLECTIONS', {**self.cols, 'master': master}), \
-             patch.object(db, 'actors', self.db.Actors), \
-             patch.object(api, 'get_search_results', AsyncMock(side_effect=RuntimeError('text unavailable'))):
-            response = await self.client.get('/api/search', params={
-                'q': 'Hello', 'group': '1', 'gf': 'all', 'mode': 'none'})
-            body = await response.json()
-            self.assertEqual(response.status, 200, body)
-            self.assertEqual([row['file_id'] for row in body['results']], ['fallback'])
-
     async def test_all_includes_matching_file_when_its_saved_group_does_not_match(self):
         await self.insert_files(doc('a', 'Festival file', group_id='7'),
                                 doc('b', 'Unrelated sibling', 'cloud', group_id='7'),

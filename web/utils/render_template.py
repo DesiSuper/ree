@@ -45,7 +45,7 @@ __WATCH_SKIN__
 </head>
 <body>
 <div class="navbar">
-    <a href="/" class="logo watch-brand" aria-label="FastFinder home">__BRAND_MARKUP__</a>
+    <a href="/" class="logo watch-brand" aria-label="RdxTv home">__BRAND_MARKUP__</a>
     <button class="theme-btn" id="theme-btn">Theme</button>
 </div>
 <div class="hero-container">
@@ -92,7 +92,7 @@ async def media_watch(message_id, query=""):
 
         if mime.split('/')[0].strip() == 'video':
             qs = urllib.parse.parse_qs(query or "")
-            raw_name = info.file_name or "Fast Finder Movie"
+            raw_name = info.file_name or "RdxTv Movie"
             watch_config = {
                 "mid": int(message_id),
                 "e": (qs.get("e") or [""])[0],

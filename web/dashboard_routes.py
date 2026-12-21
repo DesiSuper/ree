@@ -1193,7 +1193,7 @@ async def dash(req):
         return web.HTTPFound('/login')
 
 
-    return build_page("Home - Fast Finder", DASHBOARD_BODY, "", "dash", role)
+    return build_page("Home - RdxTv", DASHBOARD_BODY, "", "dash", role)
 
 
 @dashboard_routes.get('/logout')

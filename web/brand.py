@@ -1,8 +1,8 @@
-BRAND_MARKUP = '''<span class="brand-mark" aria-hidden="true">F</span><span class="brand-word">FAST FINDER</span>'''
+BRAND_MARKUP = '''<span class="brand-mark" aria-hidden="true">R</span><span class="brand-word">RdxTv</span>'''
 
 BRAND_CSS = """
 .brand-mark{display:inline-block;flex:0 0 auto;background:var(--accent,var(--ac,var(--red,#e50914)));color:#fff;padding:2px 7px;border-radius:3px;font-size:18px;font-weight:900;line-height:1}
-.brand-word{color:inherit;font:inherit;letter-spacing:inherit;white-space:nowrap}
+.brand-word{color:inherit;font:inherit;letter-spacing:inherit;white-space:nowrap;text-transform:none}
 .guest-brand{font-size:24px!important}
 .guest-brand .brand-mark{font-size:24px}
 .sb-logo .brand-mark{font-size:18px}

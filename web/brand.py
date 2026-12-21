@@ -2,7 +2,7 @@ BRAND_MARKUP = '''<span class="brand-mark" aria-hidden="true">R</span><span clas
 
 BRAND_CSS = """
 .brand-mark{display:inline-block;flex:0 0 auto;background:var(--accent,var(--ac,var(--red,#e50914)));color:#fff;padding:2px 7px;border-radius:3px;font-size:18px;font-weight:900;line-height:1}
-.brand-word{color:inherit;font:inherit;letter-spacing:inherit;white-space:nowrap;text-transform:none}
+.brand-word{color:inherit;font-family:'DM Sans',system-ui,-apple-system,sans-serif;font-size:1.15em;font-style:normal;font-weight:900;line-height:1;letter-spacing:-.02em;-webkit-text-stroke:.2px currentColor;white-space:nowrap;text-transform:none}
 .guest-brand{font-size:24px!important}
 .guest-brand .brand-mark{font-size:24px}
 .sb-logo .brand-mark{font-size:18px}

@@ -1528,6 +1528,17 @@ async def actor_search_page(actor_id, search_query, final_tags, col, offset, lim
 
 
 async def _ordered_file_page(q, col, offset, limit, plans=None):
+    # The bot's All mode searches Master. Use the same search path here rather
+    # than making a separate text-index probe and potentially choosing a
+    # different filename fallback. Fetch one extra row to detect the next page.
+    if q and (col == 'master' or (col == 'all' and FILE_COLLECTIONS.get('master') is not None)):
+        try:
+            docs, _, _, _ = await get_search_results(
+                q, limit + 1, offset=offset, collection_type=col, bypass_count=True)
+            return docs[:limit], (offset + limit if len(docs) > limit else '')
+        except Exception as exc:
+            # Retain the existing filename fallback if the text index is unavailable.
+            logger.warning('Shared file search failed, trying fallback: %s', exc)
     if col == 'all':
         sources = ('master',) if FILE_COLLECTIONS.get('master') is not None else ('primary', 'cloud', 'archive')
     else:

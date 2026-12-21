@@ -1873,6 +1873,55 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([card["gid"] for card in data["results"]], ["42"])
             self.assertFalse(data["next_offset"])
 
+    async def test_web_search_matches_bot_files_with_master_groups_and_pagination(self):
+        master = self.db.Master
+        files = [doc('a', 'Hello 720p', group_id='7'),
+                 doc('b', 'Hello 1080p', 'cloud', group_id='7'),
+                 doc('c', 'Hello standalone', 'archive'),
+                 doc('d', 'Hello another', 'primary')]
+        await self.insert_files(*files)
+        for item in files:
+            await master.insert_one({k: v for k, v in item.items() if k != 'source_col'})
+        await self.groups.insert_one({'_id': '7', 'name': 'Hello', 'file_ids': ['a', 'b']})
+        cols = {**self.cols, 'master': master}
+        def regex_filter(_raw, regex, lang=None):
+            return ({'file_name': regex}, False) if regex else (None, False)
+        with patch.object(api, 'FILE_COLLECTIONS', cols), \
+             patch.object(db, 'FILE_COLLECTIONS', cols), \
+             patch.object(db, 'COLLECTIONS', {**cols, 'actors': self.db.Actors}), \
+             patch.object(db, 'actors', self.db.Actors), \
+             patch.object(api, 'build_query_filter', regex_filter), \
+             patch.object(db, 'build_query_filter', regex_filter), \
+             patch.object(api, 'MAX_WEB_RESULTS', 2):
+            bot, _, _, _ = await db.get_search_results('Hello', 20, collection_type='all', bypass_count=True)
+            expected = {d['_id'] for d in bot}
+            self.assertEqual(expected, {'a', 'b', 'c', 'd'})
+            for gf in ('all', 'single'):
+                cards, offset = [], '0'
+                for _ in range(10):
+                    response = await self.client.get('/api/search', params={
+                        'q': 'Hello', 'group': '1', 'gf': gf, 'offset': offset, 'mode': 'none'})
+                    data = await response.json()
+                    self.assertEqual(response.status, 200, data)
+                    cards.extend(data['results'])
+                    offset = data['next_offset']
+                    if offset == '':
+                        break
+                else:
+                    self.fail('search pagination did not terminate')
+                ids = [v['file_id'] for card in cards for v in
+                       (card['variants'] if card.get('group') else [card])]
+                self.assertEqual(set(ids), expected, gf)
+                self.assertEqual(len(ids), len(expected), gf)
+            response = await self.client.get('/api/search', params={
+                'q': 'Hello', 'group': '1', 'col': 'archive', 'mode': 'none'})
+            self.assertEqual([r['file_id'] for r in (await response.json())['results']], ['c'])
+            await self.groups.delete_many({})
+            with patch.object(api, 'MAX_WEB_RESULTS', 20):
+                response = await self.client.get('/api/search', params={
+                    'q': 'Hello', 'group': '1', 'gf': 'all', 'mode': 'none'})
+                self.assertEqual({r['file_id'] for r in (await response.json())['results']}, expected)
+
     async def test_all_includes_matching_file_when_its_saved_group_does_not_match(self):
         await self.insert_files(doc('a', 'Festival file', group_id='7'),
                                 doc('b', 'Unrelated sibling', 'cloud', group_id='7'),

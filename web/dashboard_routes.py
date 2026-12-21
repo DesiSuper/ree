@@ -37,6 +37,7 @@ SEARCH_PANEL_CSS = """
 .search-wrap.loading .search-spinner{display:inline-block}
 @keyframes searchSpin{to{transform:rotate(360deg)}}
 .search-input{flex:1;min-width:0;width:100%;background:transparent;border:none;outline:none;color:var(--text);caret-color:var(--accent);font-size:14px;font-weight:600;padding:6px 0;font-family:inherit;-webkit-tap-highlight-color:transparent}
+.search-wrap .search-input:focus{box-shadow:none}
 .search-input::placeholder{color:var(--muted);font-weight:400}
 .search-input:-webkit-autofill,
 .search-input:-webkit-autofill:hover,

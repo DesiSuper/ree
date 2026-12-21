@@ -20,6 +20,16 @@ const assert=require('node:assert/strict');
      assert.ok(rect.y>=bounds.y&&rect.y+rect.height<=bounds.y+bounds.height,selector+' vertical overflow');
    }
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'page overflow '+width);
+   for(const theme of ['dark','light']){
+     await page.evaluate(t=>document.documentElement.classList.toggle('light',t==='light'),theme);
+     await page.locator('#q').focus();
+     await page.waitForTimeout(200);
+     const focus=await page.locator('#qWrap').evaluate(el=>({outer:getComputedStyle(el).boxShadow, inner:getComputedStyle(el.querySelector('input')).boxShadow}));
+     assert.notEqual(focus.outer,'none',theme+' outer focus ring at '+width);
+     assert.equal(focus.inner,'none',theme+' redundant inner ring at '+width);
+     await page.locator('#cddColBtn').focus();
+   }
+   await page.evaluate(()=>document.documentElement.classList.remove('light'));
    const q=await page.locator('#qWrap').boundingBox(),gf=await page.locator('#cddGfWrap').boundingBox();
    const col=await page.locator('#cddColWrap').boundingBox(),mode=await page.locator('#cddModeWrap').boundingBox();
    if(width>=768){

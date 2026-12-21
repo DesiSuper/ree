@@ -30,8 +30,8 @@ async def root_route_handler(request):
 html.light{--bg:#f3f3f3;--text:#141414;--box:#fff;--tag-bg:#e6e6e6}
 *{box-sizing:border-box;margin:0;padding:0}
 body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min-height:100vh;display:flex;flex-direction:column;transition:background 0.3s, color 0.3s}
-.hero-bg{position:fixed;inset:0;background:linear-gradient(to top,var(--bg) 0,rgba(0,0,0,.4) 50%,rgba(0,0,0,.8) 100%),url('https://assets.nflxext.com/ffe/siteui/vlv3/f841d4c7-10e1-40af-bcae-07a3f8dc141a/f6d7434e-d6de-4185-a6d4-c77a2d08737b/IN-en-20220502-popsignuptwoweeks-perspective_alpha_website_medium.jpg') center/cover;z-index:-1;transition:all 0.3s}
-html.light .hero-bg{background:linear-gradient(to top,var(--bg) 0,rgba(255,255,255,.6) 50%,rgba(255,255,255,.9) 100%),url('https://assets.nflxext.com/ffe/siteui/vlv3/f841d4c7-10e1-40af-bcae-07a3f8dc141a/f6d7434e-d6de-4185-a6d4-c77a2d08737b/IN-en-20220502-popsignuptwoweeks-perspective_alpha_website_medium.jpg') center/cover}
+.hero-bg{position:fixed;inset:0;background:radial-gradient(ellipse at 72% 18%,rgba(229,9,20,.2),transparent 40%),linear-gradient(135deg,#090909,#222 58%,#090909);z-index:-1;transition:all .3s}
+html.light .hero-bg{background:radial-gradient(ellipse at 72% 18%,rgba(229,9,20,.08),transparent 40%),linear-gradient(135deg,#fafafa,#e6e6e6)}
 .navbar{display:flex;justify-content:space-between;align-items:center;padding:25px 5%;z-index:10}
 .logo{font-size:28px;font-weight:900;color:var(--red);text-decoration:none;display:flex;align-items:center;gap:8px;letter-spacing:1px;text-transform:uppercase}
 .header-actions{display:flex;align-items:center;gap:12px}

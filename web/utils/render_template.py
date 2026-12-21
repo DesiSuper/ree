@@ -3,6 +3,7 @@ from info import URL
 from web.utils.custom_dl import TGCustomYield
 from web.utils.media_info import get_media_info
 from web.brand import BRAND_MARKUP, BRAND_CSS
+from web.theme import THEME_TOKENS, WATCH_SKIN
 from web.player_assets import PLAYER_CSS, PLAYER_JS, build_player_card_html
 
 logger = logging.getLogger(__name__)
@@ -36,8 +37,10 @@ body{{background:var(--bg);font-family:'DM Sans',sans-serif;color:var(--text);mi
 @keyframes fo{{from{{opacity:1;transform:translateY(0);}}to{{opacity:0;transform:translateY(12px);}}}}
 @media(max-width:768px){{.logo{{font-size:20px;}}}}
 @media(max-width:500px){{.hero-container{{padding:76px 10px 30px;}}}}
+__THEME_TOKENS__
 __BRAND_CSS__
 __PLAYER_CSS__
+__WATCH_SKIN__
 </style>
 </head>
 <body>
@@ -121,6 +124,8 @@ async def media_watch(message_id, query=""):
             card_html = build_player_card_html(mode="watch", title=fn, src=html.escape(src, quote=True), mime_type=html.escape(mime, quote=True))
             config_json = json.dumps(watch_config).replace("<", "\\u003c")
             return (watch_tmplt.format(heading=f"Watch {fn}")
+                    .replace("__THEME_TOKENS__", THEME_TOKENS)
+                    .replace("__WATCH_SKIN__", WATCH_SKIN)
                     .replace("__BRAND_CSS__", BRAND_CSS)
                     .replace("__BRAND_MARKUP__", BRAND_MARKUP)
                     .replace("__PLAYER_CSS__", PLAYER_CSS)

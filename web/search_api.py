@@ -34,6 +34,7 @@ from web.web_assets import get_auth as web_get_auth, get_client_ip, fast_json, f
 from web.media_cards import MEDIA_CARD_JS
 from web.playlist_picker import PLAYLIST_PICKER
 from web.brand import BRAND_MARKUP, BRAND_CSS
+from web.theme import THEME_TOKENS, MINI_SKIN
 from web.player_assets import PLAYER_UI
 from web.grouping import (AUTO_QUALITY_MAX, AUTO_SERIES_MAX, GROUP_TYPES,
                           ambiguous_episode, ambiguous_release, auto_group_plan, duration_seconds, episode_identity, filename_release_label, group_type,
@@ -3308,5 +3309,6 @@ async def miniapp_page(req):
         html_src = f.read()
     html_src = (html_src.replace("__DEFAULT_MEDIA_MODE__", DEFAULT_MEDIA_MODE).replace("__MEDIA_CARD_JS__", MEDIA_CARD_JS)
                 .replace("__BRAND_CSS__", BRAND_CSS).replace("__BRAND_MARKUP__", BRAND_MARKUP)
+                .replace("__THEME_TOKENS__", THEME_TOKENS).replace("__MINI_SKIN__", MINI_SKIN)
                 .replace("__PLAYLIST_PICKER__", PLAYLIST_PICKER).replace("__PLAYER_UI__", PLAYER_UI))
     return web.Response(text=html_src, content_type="text/html", charset="utf-8")

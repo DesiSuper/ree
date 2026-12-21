@@ -1,6 +1,7 @@
 from web.media_cards import MEDIA_CARD_JS
 from web.playlist_picker import PLAYLIST_PICKER
 from web.brand import BRAND_MARKUP, BRAND_CSS
+from web.theme import THEME_TOKENS, WEB_SKIN
 import time
 import html
 import ipaddress
@@ -289,6 +290,8 @@ CSS = """
 .cat-cdd-opt.selected .cat-cdd-dot{border-color:var(--accent)}
 .cat-cdd-opt.selected .cat-cdd-dot::after{content:'';width:6px;height:6px;border-radius:50%;background:var(--accent)}
 """
+
+CSS += THEME_TOKENS + WEB_SKIN
 
 JS = """
 (function(){if(localStorage.getItem('theme')==='light')document.documentElement.classList.add('light')})();

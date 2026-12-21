@@ -455,3 +455,15 @@ NODE_PATH=/tmp/ree-jsdom/node_modules node tests/miniapp_private_thumbs_ui_check
 This jsdom check does not replace a real Telegram WebView test. Signed watch and
 download URLs are bearer links: anyone who receives a valid link can use it
 until it expires (or indefinitely for an explicitly non-expiring link).
+
+### Streaming-inspired theme browser check
+
+With the group UI fixture running and Playwright installed, run:
+
+```sh
+NODE_PATH=/tmp/all2-playwright/node_modules node tests/theme_ui_check.cjs
+```
+
+It checks dark/light palettes, existing controls and overflow at mobile and
+desktop sizes, plus Telegram Mini App theme changes and authenticated posters.
+Set `CHROMIUM_PATH` if using a separate Chromium executable.

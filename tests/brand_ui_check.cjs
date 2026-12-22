@@ -2,7 +2,9 @@ const {chromium}=require('playwright-core');
 const assert=require('node:assert/strict');
 
 async function checkBrand(logo){
-  assert.equal(await logo.locator('.brand-mark').innerText(),'Y');
+  assert.equal(await logo.locator('.brand-mark').getAttribute('aria-hidden'),'true');
+  assert.equal(await logo.locator('.brand-mark svg').count(),1);
+  assert.equal(await logo.locator('.brand-mark svg .brand-symbol').getAttribute('fill'),'#fff');
   assert.equal(await logo.locator('.brand-word').innerText(),'YourX');
   assert.equal(await logo.locator('.brand-sub').innerText(),'PRO SUITE');
   const style=await logo.evaluate(el=>{
@@ -23,7 +25,7 @@ async function checkBrand(logo){
   assert.match(style.wordFamily,/system-ui/);
   assert.ok(Math.abs(style.wordSize-style.logoSize*1.08)<.05,'prominent wordmark');
   assert.equal(style.wordShadow,'none');assert.equal(style.wordTransform,'none');
-  assert.equal(style.subStyle,'italic');assert.equal(style.subTransform,'uppercase');
+  assert.equal(style.subStyle,'normal');assert.equal(style.subTransform,'uppercase');
   return style;
 }
 

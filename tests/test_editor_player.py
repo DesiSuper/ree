@@ -1126,13 +1126,15 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(render_template, 'get_media_info', AsyncMock(return_value=info)):
             watch = await render_template.media_watch(123)
         self.assertIn('brand-mark', watch)
-        self.assertIn('<span class="brand-mark" aria-hidden="true">Y</span><span class="brand-copy"><span class="brand-word">YourX</span><span class="brand-sub">PRO SUITE</span></span>', watch)
+        from web.brand import BRAND_MARKUP
+        self.assertIn(BRAND_MARKUP, watch)
+        self.assertIn('class="brand-symbol"', watch)
         self.assertNotIn('__BRAND_', watch)
         self.assertIn('Video.mp4', watch)
         with patch.object(stream, 'get_auth', AsyncMock(return_value=(None, None))):
             response = await self.client.get('/')
             landing = await response.text()
-        self.assertIn('<span class="brand-mark" aria-hidden="true">Y</span><span class="brand-copy"><span class="brand-word">YourX</span><span class="brand-sub">PRO SUITE</span></span>', landing)
+        self.assertIn(BRAND_MARKUP, landing)
         self.assertNotIn('__BRAND_', landing)
 
     def test_navigation_icons_keep_admin_permissions_and_labels(self):

@@ -19,7 +19,7 @@ async function checkBrand(logo){
   assert.ok(Math.abs(style.mark.width-style.mark.height)<1,'square badge');
   assert.ok(style.mark.x+style.mark.width<=style.word.x,'word follows badge');
   assert.ok(style.sub.y>=style.word.y+style.word.height-1,'subtitle below word');
-  assert.equal(style.wordStyle,'italic');assert.equal(style.wordWeight,900);
+  assert.equal(style.wordStyle,'normal');assert.equal(style.wordWeight,900);
   assert.match(style.wordFamily,/system-ui/);
   assert.ok(Math.abs(style.wordSize-style.logoSize*1.08)<.05,'prominent wordmark');
   assert.equal(style.wordShadow,'none');assert.equal(style.wordTransform,'none');

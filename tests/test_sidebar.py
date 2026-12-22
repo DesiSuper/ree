@@ -15,11 +15,13 @@ class SidebarMarkupTests(unittest.TestCase):
     def test_admin_sidebar_has_accessible_collapsed_state(self):
         html = build_page('Test', '<main>Content</main>', role='admin').text
         self.assertIn('aria-controls="sidebar" aria-expanded="false"', html)
-        self.assertIn('aria-label="Navigation menu" aria-hidden="true" inert', html)
-        self.assertIn('aria-label="Close navigation menu"', html)
+        self.assertIn('id="sidebar" aria-hidden="true" inert', html)
+        self.assertIn('aria-label="Main navigation"', html)
         self.assertIn('prefers-reduced-motion:reduce', html)
+        self.assertNotIn('id="sbOverlay"', html)
+        self.assertNotIn('class="sb-header"', html)
         for name in ('Home', 'Posts', 'Playlists', 'Actors', 'Database Stats', 'Recycle Bin', 'Profile Settings'):
-            self.assertIn(f'<span>{name}</span>', html)
+            self.assertIn(f'<span class="sb-label">{name}</span>', html)
 
     def test_guest_page_does_not_get_admin_sidebar(self):
         html = build_page('Test', '<main>Content</main>', role=None).text

@@ -1145,7 +1145,7 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
                                   ('/stats', '📊', 'Database Stats'), ('/admin/recycle', '🗑️', 'Recycle Bin'),
                                   ('/profile', '⚙️', 'Profile Settings')):
             self.assertIn(f'<a href="{href}" class="sb-link', admin)
-            self.assertIn(f'<span class="sb-icon" aria-hidden="true">{icon}</span><span>{label}</span>', admin)
+            self.assertIn(f'<span class="sb-icon" aria-hidden="true">{icon}</span><span class="sb-label">{label}</span>', admin)
         self.assertIn('🚪', admin)
         self.assertNotIn('href="/playlists"', user)
         self.assertNotIn('href="/admin/recycle"', user)

@@ -22,6 +22,14 @@ const assert=require('node:assert/strict');
    const title=card.locator('.poster-wrap .catalog-poster-title');
    await title.locator('.act-name').waitFor({state:'visible'});
    await clear(title);
+   const nameStyle=await title.locator('.act-name').evaluate(el=>{const s=getComputedStyle(el);return {color:s.color,stroke:s.webkitTextStrokeWidth,strokeColor:s.webkitTextStrokeColor};});
+   assert.equal(nameStyle.color,'rgb(255, 255, 255)');
+   if(path==='/actors'){
+    assert.equal(nameStyle.stroke,'1px');assert.equal(nameStyle.strokeColor,'rgb(0, 0, 0)');
+    await card.locator('.act-poster').evaluate(img=>{img.src='data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="200" height="300"%3E%3Crect width="200" height="300" fill="white"/%3E%3C/svg%3E';});
+    await card.locator('.act-poster').evaluate(img=>img.decode());
+    assert.equal(await title.locator('.act-name').isVisible(),true);
+   }else assert.equal(nameStyle.stroke,'0px');
    assert.equal(await card.locator('.card-body').isVisible(),false);
    const bounds=await card.evaluate(el=>{const p=el.querySelector('.poster-wrap').getBoundingClientRect(),t=el.querySelector('.catalog-poster-title').getBoundingClientRect();return t.top>=p.top-1&&t.bottom<=p.bottom+1;});
    assert.equal(bounds,true,'title must remain inside the thumbnail');

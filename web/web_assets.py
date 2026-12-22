@@ -120,6 +120,7 @@ DIRECTORY_CSS = """
         
         .catalog-poster-title { position:absolute; bottom:0; left:0; right:0; z-index:2; padding:10px 12px 12px; text-align:center; pointer-events:none; }
         .catalog-poster-title .act-name { font-size:14.5px; font-weight:900; color:#fff; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; letter-spacing:.5px; text-shadow:0 1px 3px #000,0 0 5px #000; }
+        .catalog-poster-title[data-kind="actor"] .act-name { -webkit-text-stroke:1px #000; paint-order:stroke fill; text-shadow:-1px -1px 0 #000,1px -1px 0 #000,-1px 1px 0 #000,1px 1px 0 #000,0 1px 3px #000; }
         .card-body { display: none; }
         .grid-text-mode .poster-wrap { display: none !important; }
         .grid-text-mode .act-card { display:flex; align-items:center; padding:5px; background:var(--card); }

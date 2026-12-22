@@ -30,7 +30,7 @@ class CatalogCardTests(unittest.TestCase):
         for kind, item in (('actor', {'name': 'Profile'}), ('post', {'title': 'Post'})):
             card = render_catalog_card(item, kind, 'poster')
             poster, body = card.split('<div class="card-body">', 1)
-            self.assertIn('class="catalog-poster-title"', poster)
+            self.assertIn(f'class="catalog-poster-title" data-kind="{kind}"', poster)
             self.assertIn('class="act-name"', poster)
             self.assertNotIn('linear-gradient', poster)
             self.assertNotIn('backdrop-filter', poster)
@@ -40,6 +40,17 @@ class CatalogCardTests(unittest.TestCase):
         self.assertNotIn('filter', title_css)
         self.assertIn('.card-body { display: none; }', DIRECTORY_CSS)
         self.assertIn('.grid-text-mode .card-body { display: block', DIRECTORY_CSS)
+
+    def test_only_actor_poster_names_have_black_outline(self):
+        from web.web_assets import DIRECTORY_CSS
+        selector = '.catalog-poster-title[data-kind="actor"] .act-name {'
+        rule = DIRECTORY_CSS.split(selector, 1)[1].split('}', 1)[0]
+        self.assertIn('-webkit-text-stroke:1px #000', rule)
+        self.assertIn('paint-order:stroke fill', rule)
+        self.assertIn('text-shadow:', rule)  # readable fallback for older browsers
+        self.assertNotIn('background', rule)
+        self.assertNotIn('filter', rule)
+        self.assertNotIn('-webkit-text-stroke', DIRECTORY_CSS.split('.catalog-poster-title .act-name {', 1)[1].split('}', 1)[0])
 
     def test_actor_name_glow_css_and_gzip_helper(self):
         from web import web_assets

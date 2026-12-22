@@ -226,7 +226,7 @@ async def api_forgot_password(req):
         pass
     if otp:
         try:
-            await temp.BOT.send_message(tg_id, f"🔐 **RdxTv Password Reset**\n\nYour Password Reset OTP is: `{otp}`\n\nValid for 10 minutes. Do not share!")
+            await temp.BOT.send_message(tg_id, f"🔐 **YourX Password Reset**\n\nYour Password Reset OTP is: `{otp}`\n\nValid for 10 minutes. Do not share!")
         except Exception as e:
             logger.warning(f"Forgot-password OTP DM failed for {tg_id}: {e}")
     return web.HTTPFound('/forgot_password?msg=If that Telegram ID is registered and can receive bot messages, an OTP has been sent to your Telegram.')

@@ -192,7 +192,7 @@ async def actors_directory_page(req):
     '''
 
     page_body = f'''<div class="main" style="padding-top:20px; max-width:1100px; margin:0 auto; padding-left:20px; padding-right:20px;">{search_ui}{initial_grid}{js_logic}</div>'''
-    return build_page("Directory Catalog - RdxTv", page_body, "", "actors", role)
+    return build_page("Directory Catalog - YourX", page_body, "", "actors", role)
 
 @actor_routes.get('/api/directory/search')
 async def api_directory_search(req):

@@ -1,11 +1,29 @@
 const {chromium}=require('playwright-core');
 const assert=require('node:assert/strict');
-const checkWord=async(locator,parent)=>{
- const style=await locator.evaluate(el=>{const s=getComputedStyle(el);return {weight:Number(s.fontWeight),size:parseFloat(s.fontSize),spacing:s.letterSpacing,transform:s.textTransform,shadow:s.textShadow};});
- const parentSize=await parent.evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
- assert.equal(await locator.innerText(),'RdxTv');
- assert.equal(style.weight,900);assert.ok(Math.abs(style.size-parentSize*1.22)<.05);assert.equal(style.transform,'none');assert.equal(style.spacing,'normal');assert.equal(style.shadow,'none');
-};
+
+async function checkBrand(logo){
+  assert.equal(await logo.locator('.brand-mark').innerText(),'Y');
+  assert.equal(await logo.locator('.brand-word').innerText(),'YourX');
+  assert.equal(await logo.locator('.brand-sub').innerText(),'PRO SUITE');
+  const style=await logo.evaluate(el=>{
+    const mark=el.querySelector('.brand-mark'),word=el.querySelector('.brand-word'),sub=el.querySelector('.brand-sub');
+    const m=getComputedStyle(mark),w=getComputedStyle(word),s=getComputedStyle(sub);
+    const mb=mark.getBoundingClientRect(),wb=word.getBoundingClientRect(),sb=sub.getBoundingClientRect();
+    return {background:m.backgroundImage,radius:parseFloat(m.borderRadius),shadow:m.boxShadow,
+      mark:mb.toJSON(),word:wb.toJSON(),sub:sb.toJSON(),wordColor:w.color,subColor:s.color,
+      wordStyle:w.fontStyle,wordWeight:Number(w.fontWeight),wordShadow:w.textShadow,
+      wordTransform:w.textTransform,subStyle:s.fontStyle,subTransform:s.textTransform};
+  });
+  assert.notEqual(style.background,'none');assert.ok(style.radius>0);assert.equal(style.shadow,'none');
+  assert.ok(Math.abs(style.mark.width-style.mark.height)<1,'square badge');
+  assert.ok(style.mark.x+style.mark.width<=style.word.x,'word follows badge');
+  assert.ok(style.sub.y>=style.word.y+style.word.height-1,'subtitle below word');
+  assert.equal(style.wordStyle,'italic');assert.ok(style.wordWeight>=700);
+  assert.equal(style.wordShadow,'none');assert.equal(style.wordTransform,'none');
+  assert.equal(style.subStyle,'italic');assert.equal(style.subTransform,'uppercase');
+  return style;
+}
+
 (async()=>{
  const options={headless:true,args:['--no-sandbox','--disable-dev-shm-usage']};
  if(process.env.CHROMIUM_PATH)options.executablePath=process.env.CHROMIUM_PATH;
@@ -15,79 +33,53 @@ const checkWord=async(locator,parent)=>{
  await page.addInitScript(()=>{window.Telegram={WebApp:{expand(){},ready(){},initData:'fixture'}};window.Plyr=class {on(){}};});
  await page.goto(base+'/dashboard');await page.locator('.grp-card').first().waitFor();
  const logo=page.locator('.topbar .logo');
- assert.equal(await logo.getAttribute('aria-label'),'RdxTv home');
- assert.equal(await logo.locator('.brand-word').innerText(),'RdxTv');
- assert.equal(await logo.locator('.brand-word').evaluate(el=>getComputedStyle(el).textTransform),'none');
- assert.equal(await logo.locator('.brand-mark').innerText(),'R');
- assert.equal(await logo.locator('.brand-mark svg').count(),0);
- assert.notEqual(await logo.locator('.brand-mark').evaluate(el=>getComputedStyle(el).backgroundImage),'none');
- assert.notEqual(await logo.locator('.brand-mark').evaluate(el=>getComputedStyle(el).boxShadow),'none');
- const mark=await logo.locator('.brand-mark').innerHTML();
- for(const width of [320,768,1200]){
+ assert.equal(await logo.getAttribute('aria-label'),'YourX home');
+ for(const width of [320,390,768,1200]){
    await page.setViewportSize({width,height:800});
-   await checkWord(logo.locator('.brand-word'),logo);
-   assert.equal(await logo.locator('.brand-mark').evaluate(el=>getComputedStyle(el).fontSize),'20px');
-   const box=await logo.boundingBox(),theme=await page.locator('.topbar .theme-btn').boundingBox();
-   const word=await logo.locator('.brand-word').boundingBox();
-   assert.ok(box.x>=0&&word.x+word.width<theme.x,`header overlap at ${width}`);
-   assert.ok(theme.x+theme.width<=width,`header overflow at ${width}`);
-   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+   for(const theme of ['dark','light']){
+     await page.evaluate(t=>document.documentElement.classList.toggle('light',t==='light'),theme);
+     const style=await checkBrand(logo),themeBox=await page.locator('.topbar .theme-btn').boundingBox();
+     assert.ok(style.word.x+style.word.width<themeBox.x,`header overlap ${theme} ${width}`);
+     assert.ok(style.sub.x+style.sub.width<themeBox.x,`subtitle overlap ${theme} ${width}`);
+     assert.ok(themeBox.x+themeBox.width<=width,`header overflow ${width}`);
+     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+   }
  }
+ await page.evaluate(()=>document.documentElement.classList.remove('light'));
+ const dark=await checkBrand(logo);
+ await page.evaluate(()=>document.documentElement.classList.add('light'));
+ const light=await checkBrand(logo);
+ assert.notEqual(dark.wordColor,light.wordColor,'word adapts to theme');
+ assert.notEqual(dark.subColor,light.subColor,'subtitle adapts to theme');
  await page.setViewportSize({width:320,height:800});
  await page.locator('#hamBtn').click();
- const entries=[['/dashboard','🏠','Home'],['/posts','📝','Posts'],['/actors','🎭','Actors'],['/stats','📊','Database Stats'],['/profile','⚙️','Profile Settings']];
- for(const [href,icon,name] of entries){
+ for(const [href,icon,name] of [['/dashboard','🏠','Home'],['/posts','📝','Posts'],['/actors','🎭','Actors'],['/stats','📊','Database Stats'],['/profile','⚙️','Profile Settings']]){
    const link=page.locator(`.sb-link[href="${href}"]`);
    assert.equal(await link.locator('.sb-icon').textContent(),icon);
-   assert.equal(await link.getAttribute('href'),href);
    assert.equal(await link.locator('.sb-icon').getAttribute('aria-hidden'),'true');
    assert.equal(await link.locator('span').last().textContent(),name);
  }
  assert.ok((await page.locator('.sb-link[href="/dashboard"]').getAttribute('class')).includes('active'));
  assert.ok((await page.locator('.sb-logout').innerText()).includes('🚪'));
- assert.equal(await page.locator('.sb-logo .brand-word').innerText(),'RdxTv');
- await checkWord(page.locator('.sb-logo .brand-word'),page.locator('.sb-logo'));
- assert.equal(await page.locator('.sb-logo .brand-mark').evaluate(el=>getComputedStyle(el).fontSize),'20px');
+ await checkBrand(page.locator('.sb-logo'));
  await page.locator('#sbOverlay').click({position:{x:300,y:400}});
- const dark=await logo.locator('.brand-word').evaluate(el=>getComputedStyle(el).color);
- await page.locator('.theme-btn').click();
- const light=await logo.locator('.brand-word').evaluate(el=>getComputedStyle(el).color);assert.equal(dark,light);
- assert.equal(await logo.locator('.brand-mark').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(229, 9, 20)');
- await page.screenshot({path:'/tmp/rdxtv-brand.png'});
- await page.goto(base+'/posts');assert.equal(await page.locator('.topbar .brand-word').innerText(),'RdxTv');
- await page.locator('#hamBtn').click();assert.ok((await page.locator('.sb-link[href="/posts"]').getAttribute('class')).includes('active'));
+ await page.goto(base+'/posts');await checkBrand(page.locator('.topbar .logo'));
  await page.goto(base+'/fixture/user-dashboard');await page.locator('#hamBtn').click();assert.equal(await page.locator('.sb-link[href="/stats"]').count(),0);
- await page.goto(base+'/miniapp');assert.equal(await page.title(),'RdxTv');assert.equal(await page.locator('.tb .logo').getAttribute('aria-label'),'RdxTv');assert.equal(await page.locator('.tb .brand-word').innerText(),'RdxTv');
- assert.equal(await page.locator('.tb .brand-mark').innerHTML(),mark);
- await checkWord(page.locator('.tb .brand-word'),page.locator('.tb .logo'));
- assert.equal(await page.locator('.tb .brand-mark').evaluate(el=>getComputedStyle(el).fontSize),'18px');
- assert.equal(await page.locator('.tb .brand-mark').evaluate(el=>getComputedStyle(el).lineHeight),'23.4px');
- await page.goto(base+'/fixture/guest');
- await checkWord(page.locator('.guest-brand .brand-word'),page.locator('.guest-brand'));
- assert.equal(await page.locator('.guest-brand .brand-mark').evaluate(el=>getComputedStyle(el).fontSize),'26px');
- const guestWord=await page.locator('.guest-brand .brand-word').boundingBox(),guestTheme=await page.locator('.topbar .theme-btn').boundingBox();
- assert.ok(guestWord.x+guestWord.width<guestTheme.x,'guest header overlaps at 320px');
- await page.goto(base+'/fixture/landing');assert.ok((await page.title()).startsWith('RdxTv'));assert.equal(await page.locator('.navbar .brand-word').innerText(),'RdxTv');
- assert.equal(await page.locator('.navbar .brand-word').evaluate(el=>getComputedStyle(el).textTransform),'none');
- assert.equal(await page.locator('.navbar .brand-mark').innerHTML(),mark);
- for(const [width,wordSize,badgeSize] of [[320,'20px','20px'],[1200,'28px','26px']]){
-   await page.setViewportSize({width,height:800});
-   assert.equal(await page.locator('.landing-brand').evaluate(el=>getComputedStyle(el).fontSize),wordSize);
-   await checkWord(page.locator('.landing-brand .brand-word'),page.locator('.landing-brand'));
-   assert.equal(await page.locator('.landing-brand .brand-mark').evaluate(el=>getComputedStyle(el).fontSize),badgeSize);
-   const word=await page.locator('.landing-brand .brand-word').boundingBox(),actions=await page.locator('.header-actions').boundingBox();
-   assert.ok(word.x+word.width<=actions.x,`landing header overlap at ${width}`);
-   assert.ok(actions.x+actions.width<=width,`landing header overflow at ${width}`);
+ await page.goto(base+'/miniapp');assert.equal(await page.title(),'YourX');assert.equal(await page.locator('.tb .logo').getAttribute('aria-label'),'YourX');await checkBrand(page.locator('.tb .logo'));
+ await page.goto(base+'/fixture/guest');await checkBrand(page.locator('.guest-brand'));
+ const guest=await page.locator('.guest-brand .brand-copy').boundingBox(),guestTheme=await page.locator('.topbar .theme-btn').boundingBox();
+ assert.ok(guest.x+guest.width<guestTheme.x,'guest header overlap');
+ for(const [path,selector,other] of [['/fixture/landing','.landing-brand','.header-actions'],['/fixture/watch','.watch-brand','.navbar .theme-btn']]){
+   await page.goto(base+path);
+   for(const width of [320,768,1200]){
+     await page.setViewportSize({width,height:800});
+     for(const theme of ['dark','light']){
+       await page.evaluate(t=>document.documentElement.classList.toggle('light',t==='light'),theme);
+       const style=await checkBrand(page.locator(selector)),otherBox=await page.locator(other).boundingBox();
+       assert.ok(Math.max(style.word.x+style.word.width,style.sub.x+style.sub.width)<=otherBox.x,`${path} header overlap ${width}`);
+       assert.ok(otherBox.x+otherBox.width<=width,`${path} header overflow ${width}`);
+     }
+   }
  }
- await page.goto(base+'/fixture/watch');
- for(const [width,size,markSize] of [[320,'20px','22px'],[1200,'24px','26px']]){
-   await page.setViewportSize({width,height:800});
-   await page.waitForFunction(expected=>getComputedStyle(document.querySelector('.watch-brand')).fontSize===expected,size);
-   await checkWord(page.locator('.watch-brand .brand-word'),page.locator('.watch-brand'));
-   assert.equal(await page.locator('.watch-brand .brand-mark').evaluate(el=>getComputedStyle(el).fontSize),markSize);
-   const word=await page.locator('.watch-brand .brand-word').boundingBox(),theme=await page.locator('.navbar .theme-btn').boundingBox();
-   assert.ok(word.x+word.width<=theme.x,`watch header overlap at ${width}`);
- }
-
- assert.deepEqual(errors,[]);await browser.close();console.log('RdxTv brand and emoji navigation: roles, themes and mobile/desktop OK');
+ assert.deepEqual(errors,[]);await browser.close();console.log('YourX brand: reference layout, themes, navigation and responsive headers OK');
 })().catch(e=>{console.error(e);process.exit(1)});

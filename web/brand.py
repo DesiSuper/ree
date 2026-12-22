@@ -1,16 +1,11 @@
-BRAND_MARKUP = '''<span class="brand-mark" aria-hidden="true">R</span><span class="brand-word">RdxTv</span>'''
+BRAND_MARKUP = '''<span class="brand-mark" aria-hidden="true">Y</span><span class="brand-copy"><span class="brand-word">YourX</span><span class="brand-sub">PRO SUITE</span></span>'''
 
 BRAND_CSS = """
-.brand-mark{display:inline-block;flex:0 0 auto;background:var(--accent,var(--ac,var(--red,#e50914)));background-image:linear-gradient(145deg,#ff535b 0%,#e50914 48%,#ab0710 100%);color:#fff;padding:3px 8px;border-radius:4px;font-size:20px;font-weight:900;line-height:1;text-shadow:0 1px 1px rgba(60,0,0,.55);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),inset 0 -2px 0 rgba(80,0,0,.28),0 3px 0 #83050c,0 5px 9px rgba(0,0,0,.28)}
-.brand-word{color:inherit;font-family:'DM Sans',system-ui,-apple-system,sans-serif;font-size:1.22em;font-style:normal;font-weight:900;line-height:1;letter-spacing:0;white-space:nowrap;text-transform:none}
+.brand-mark{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:1.32em;height:1.32em;border-radius:.28em;background:#f5091e;background-image:linear-gradient(135deg,#ec0016,#ff3040);color:#fff;font-family:Arial,sans-serif;font-size:1.5em;font-style:normal;font-weight:900;line-height:1;letter-spacing:0;text-shadow:none;box-shadow:none}
+.brand-copy{display:inline-flex;flex:0 0 auto;flex-direction:column;align-items:flex-start;gap:.23em;letter-spacing:0;line-height:1}
+.brand-word{color:var(--text,var(--txt,#fff));font-family:Arial,sans-serif;font-size:1em;font-style:italic;font-weight:800;line-height:1;letter-spacing:0;text-shadow:none;white-space:nowrap;text-transform:none}
+.brand-sub{color:var(--muted,var(--mu,#b3b3b3));font-family:Arial,sans-serif;font-size:max(.5em,8px);font-style:italic;font-weight:700;line-height:1;letter-spacing:.13em;white-space:nowrap;text-transform:uppercase}
 .guest-brand{font-size:24px!important}
-.guest-brand .brand-mark{font-size:26px}
-.sb-logo .brand-mark{font-size:20px}
-.tb .brand-mark{font-size:18px;line-height:1.3}
-.landing-brand .brand-mark{font-size:26px;padding:3px 8px}
-.watch-brand .brand-mark{font-size:26px}
-@media(max-width:768px){.watch-brand .brand-mark{font-size:22px;padding:3px 7px}}
-@media(max-width:600px){.landing-brand .brand-mark{font-size:20px}}
 @media(max-width:400px){
   .topbar{gap:6px;padding:0 10px}
   .topbar .theme-btn{padding:6px 7px;white-space:nowrap}

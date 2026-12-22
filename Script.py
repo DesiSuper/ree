@@ -13,7 +13,7 @@ class script(object):
 <blockquote><b><i>⚡ Superfast Direct Download Links</i></b></blockquote>
 <blockquote><b><i>🛡️ Auto Delete Queue (Restart Proof)</i></b></blockquote>"""
 
-    STATUS_TXT = """<b>🤖 RdxTv System Telemetry</b>
+    STATUS_TXT = """<b>🤖 YourX System Telemetry</b>
 
 <b>👥 <u>Network Dynamics:</u></b>
 <blockquote><b>🤵 Users:</b> <code>{}</code>

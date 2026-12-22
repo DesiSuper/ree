@@ -1017,11 +1017,11 @@ async def get_auth(req):
 
 NAV_MENU = (
     ("dash", "/dashboard", "🏠", "Home"),
-    ("posts", "/posts", "📝", "Posts"),
-    ("playlists", "/playlists", "🎵", "Playlists"),
+    ("posts", "/posts", "📰", "Posts"),
+    ("playlists", "/playlists", "🎬", "Playlists"),
     ("actors", "/actors", "🎭", "Actors"),
     ("stats", "/stats", "📊", "Database Stats"),
-    ("recycle", "/admin/recycle", "♻️", "Recycle Bin"),
+    ("recycle", "/admin/recycle", "🗑️", "Recycle Bin"),
     ("profile", "/profile", "⚙️", "Profile Settings"),
 )
 

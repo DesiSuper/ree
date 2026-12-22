@@ -1140,8 +1140,15 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
     def test_navigation_icons_keep_admin_permissions_and_labels(self):
         admin = build_page('Home', '', active_tab='dash', role='admin').text
         user = build_page('Home', '', active_tab='dash', role='user').text
-        for icon in ('🏠', '📝', '🎭', '📊', '⚙️', '🚪'):
-            self.assertIn(icon, admin)
+        for href, icon, label in (('/dashboard', '🏠', 'Home'), ('/posts', '📰', 'Posts'),
+                                  ('/playlists', '🎬', 'Playlists'), ('/actors', '🎭', 'Actors'),
+                                  ('/stats', '📊', 'Database Stats'), ('/admin/recycle', '🗑️', 'Recycle Bin'),
+                                  ('/profile', '⚙️', 'Profile Settings')):
+            self.assertIn(f'<a href="{href}" class="sb-link', admin)
+            self.assertIn(f'<span class="sb-icon" aria-hidden="true">{icon}</span><span>{label}</span>', admin)
+        self.assertIn('🚪', admin)
+        self.assertNotIn('href="/playlists"', user)
+        self.assertNotIn('href="/admin/recycle"', user)
         self.assertNotIn('href="/stats"', user)
         self.assertIn('href="/dashboard" class="sb-link active"', user)
         self.assertIn('aria-label="YourX home"', admin)

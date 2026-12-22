@@ -1324,22 +1324,35 @@ async def restore_recycle_file(recycle_id):
         if source_col not in FILE_COLLECTIONS:
             return {"ok": False, "error": "The original collection is no longer valid."}
 
-        for name, col in source_file_collections().items():
-            if await col.find_one({"_id": fid}, {"_id": 1}):
-                await recycle_bin.delete_one({"_id": rid})
-                return {"ok": True, "already": True, "collection": name}
+        target = FILE_COLLECTIONS[source_col]
+        if await target.find_one({"_id": fid}, {"_id": 1}):
+            await recycle_bin.delete_one({"_id": rid})
+            return {"ok": True, "already": True, "collection": source_col}
 
         restored = dict(original)
         restored["_id"] = fid
+        # The catalog visibility may have changed while this copy was in the bin.
+        # Preserve the current visibility of other live copies, not a stale snapshot.
+        live_copies = []
+        for name, col in source_file_collections().items():
+            if name != source_col:
+                doc = await col.find_one({"_id": fid}, {"master_hidden": 1})
+                if doc:
+                    live_copies.append(doc)
+        if live_copies:
+            if any(doc.get("master_hidden") for doc in live_copies):
+                restored["master_hidden"] = True
+            else:
+                restored.pop("master_hidden", None)
         try:
-            await FILE_COLLECTIONS[source_col].insert_one(restored)
+            await target.insert_one(restored)
         except DuplicateKeyError:
             await recycle_bin.delete_one({"_id": rid})
             return {"ok": True, "already": True, "collection": source_col}
 
         await recycle_bin.delete_one({"_id": rid})
 
-        await _insert_missing_into_master([restored])
+        await _insert_missing_into_master([restored], tag=source_col)
 
         try:
             await _restore_group_membership(item.get("group_snapshot"), original, fid)

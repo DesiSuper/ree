@@ -12,6 +12,7 @@ for key, value in {
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from mongomock_motor import AsyncMongoMockClient
+from pymongo.errors import DuplicateKeyError
 
 from database import ia_filterdb as db_layer
 from web import recycle_routes as recycle_web
@@ -144,17 +145,61 @@ class RecycleBinTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await self.groups.find_one({"_id": "7"}))
         self.assertNotIn("group_id", await self.cols["primary"].find_one({"_id": "a"}))
 
-    async def test_restore_does_not_duplicate_a_live_copy(self):
+    async def test_restore_returns_to_original_collection_with_other_copies(self):
+        for target, other in (("primary", "cloud"), ("cloud", "archive"), ("archive", "primary")):
+            with self.subTest(target=target, other=other):
+                fid = "file-" + target
+                original = await self._file(target, fid=fid, name="Original " + target)
+                await self._file(other, fid=fid, name="Other " + other)
+                self.assertTrue(await db_layer.delete_single_file(fid, target, deleted_by=1))
+                entry = await self.recycle.find_one({"file_id": fid, "source_col": target})
+                result = await db_layer.restore_recycle_file(entry["_id"])
+                self.assertEqual(result, {"ok": True, "collection": target})
+                self.assertEqual(await self.cols[target].find_one({"_id": fid}), original)
+                self.assertEqual((await self.cols[other].find_one({"_id": fid}))["file_name"], "Other " + other)
+                self.assertIsNone(await self.recycle.find_one({"_id": entry["_id"]}))
+
+    async def test_restore_does_not_replace_a_copy_already_in_original_collection(self):
         await self._file("primary")
         await self._file("cloud")
         await db_layer.delete_single_file("a", "primary", deleted_by=1)
-        _, docs = await db_layer.list_recycle_files()
-        result = await db_layer.restore_recycle_file(str(docs[0]["_id"]))
-        self.assertTrue(result["ok"])
-        self.assertTrue(result["already"])
-        self.assertEqual(await self.cols["primary"].count_documents({}), 0)
+        entry = await self.recycle.find_one({"file_id": "a"})
+        await self._file("primary", name="Newly indexed copy")
+        result = await db_layer.restore_recycle_file(entry["_id"])
+        self.assertEqual(result, {"ok": True, "already": True, "collection": "primary"})
+        self.assertEqual((await self.cols["primary"].find_one({"_id": "a"}))["file_name"], "Newly indexed copy")
+        self.assertEqual(await self.cols["primary"].count_documents({"_id": "a"}), 1)
         self.assertEqual(await self.cols["cloud"].count_documents({"_id": "a"}), 1)
-        self.assertEqual(await self.recycle.count_documents({}), 0)
+        self.assertIsNone(await self.recycle.find_one({"_id": entry["_id"]}))
+
+    async def test_restore_handles_concurrent_insert_into_original_collection(self):
+        await self._file("primary")
+        await self._file("cloud")
+        await db_layer.delete_single_file("a", "primary")
+        entry = await self.recycle.find_one({"file_id": "a"})
+        real_insert = self.cols["primary"].insert_one
+
+        async def competing_insert(_doc):
+            await real_insert({"_id": "a", "file_name": "Concurrent copy"})
+            raise DuplicateKeyError("duplicate _id")
+
+        with patch.object(self.cols["primary"], "insert_one", side_effect=competing_insert):
+            result = await db_layer.restore_recycle_file(entry["_id"])
+        self.assertEqual(result, {"ok": True, "already": True, "collection": "primary"})
+        self.assertEqual((await self.cols["primary"].find_one({"_id": "a"}))["file_name"], "Concurrent copy")
+        self.assertIsNone(await self.recycle.find_one({"_id": entry["_id"]}))
+
+    async def test_restore_keeps_recycle_entry_if_original_collection_write_fails(self):
+        await self._file("primary")
+        await self._file("cloud")
+        await db_layer.delete_single_file("a", "primary")
+        entry = await self.recycle.find_one({"file_id": "a"})
+        with patch.object(self.cols["primary"], "insert_one", AsyncMock(side_effect=RuntimeError("write failed"))):
+            result = await db_layer.restore_recycle_file(entry["_id"])
+        self.assertFalse(result["ok"])
+        self.assertIsNotNone(await self.recycle.find_one({"_id": entry["_id"]}))
+        self.assertIsNone(await self.cols["primary"].find_one({"_id": "a"}))
+        self.assertIsNotNone(await self.cols["cloud"].find_one({"_id": "a"}))
 
     async def test_bulk_delete_and_permanent_purge(self):
         await self._file(name="Alpha One")

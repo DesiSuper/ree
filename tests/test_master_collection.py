@@ -147,6 +147,38 @@ class MasterCollectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(await self.cols["primary"].find_one({"_id": "a"}))
         self.assertIsNotNone(await self.cols["master"].find_one({"_id": "a"}))
 
+    async def test_restore_existing_other_copy_updates_master_source_tags(self):
+        await self._seed("primary", "a")
+        await self._seed("cloud", "a")
+        await db_layer.sync_master_collection()
+        self.assertTrue(await db_layer.delete_single_file("a", "cloud"))
+        self.assertEqual((await self.cols["master"].find_one({"_id": "a"}))["sources"], ["primary"])
+        entry = await self.recycle.find_one({"file_id": "a", "source_col": "cloud"})
+        self.assertTrue((await db_layer.restore_recycle_file(entry["_id"]))["ok"])
+        self.assertIsNotNone(await self.cols["cloud"].find_one({"_id": "a"}))
+        self.assertEqual(set((await self.cols["master"].find_one({"_id": "a"}))["sources"]), {"primary", "cloud"})
+
+    async def test_restore_copy_preserves_current_hidden_catalog_state(self):
+        await self._seed("primary", "a")
+        await self._seed("cloud", "a")
+        await db_layer.sync_master_collection()
+        self.assertTrue(await db_layer.delete_single_file("a", "primary"))
+        entry = await self.recycle.find_one({"file_id": "a", "source_col": "primary"})
+        self.assertTrue(await db_layer.hide_from_master("a"))
+        self.assertTrue((await db_layer.restore_recycle_file(entry["_id"]))["ok"])
+        self.assertTrue((await self.cols["primary"].find_one({"_id": "a"}))["master_hidden"])
+        self.assertIsNone(await self.cols["master"].find_one({"_id": "a"}))
+
+    async def test_restore_copy_uses_unhidden_state_of_live_copy(self):
+        await self._seed("primary", "a", master_hidden=True)
+        await self._seed("cloud", "a", master_hidden=True)
+        self.assertTrue(await db_layer.delete_single_file("a", "primary"))
+        entry = await self.recycle.find_one({"file_id": "a", "source_col": "primary"})
+        await self.cols["cloud"].update_one({"_id": "a"}, {"$unset": {"master_hidden": ""}})
+        self.assertTrue((await db_layer.restore_recycle_file(entry["_id"]))["ok"])
+        self.assertNotIn("master_hidden", await self.cols["primary"].find_one({"_id": "a"}))
+        self.assertEqual((await self.cols["master"].find_one({"_id": "a"}))["sources"], ["primary"])
+
     async def test_restore_with_live_mirror_only_counts_real_source_copies(self):
         await self._seed("master", "ghost")
         await self.recycle.insert_one({

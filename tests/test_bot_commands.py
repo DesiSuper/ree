@@ -44,6 +44,13 @@ class BotCommandTests(unittest.IsolatedAsyncioTestCase):
             self.assertRegex(name, r'^[a-z0-9_]{1,32}$')
             self.assertTrue(1 <= len(description) <= 256)
 
+    def test_removed_wipe_command_and_plugin_are_not_present(self):
+        plugin_root = Path(__file__).resolve().parents[1] / 'plugins'
+        self.assertNotIn('wipe_library', {name for name, _ in BOT_COMMANDS})
+        self.assertFalse((plugin_root / 'temp' / 'wipe_library_TEMP.py').exists())
+        for path in plugin_root.rglob('*.py'):
+            self.assertNotIn('wipe_lib#', path.read_text(encoding='utf-8'), str(path))
+
     async def test_sync_sends_commands_to_default_scope(self):
         client = SimpleNamespace(set_bot_commands=AsyncMock(return_value=True))
         await sync_command_menu(client)

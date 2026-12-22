@@ -328,7 +328,7 @@ async def repair_library_cmd(client, message):
     if _active_run is not None:
         return await message.reply("⏳ A library repair is already running.")
     if not library_maintenance.try_begin_repair():
-        return await message.reply("⚠️ A library wipe or repair is already running. Wait for it to finish.")
+        return await message.reply("⚠️ A library repair is already running. Wait for it to finish.")
     run = _active_run = RepairRun()
     try:
         run.status = await message.reply("⚙️ Starting library repair…", reply_markup=_buttons(run))

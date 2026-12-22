@@ -29,7 +29,6 @@ BOT_COMMANDS = (
     ("check_db", "Inspect or copy a database in private chat"),
     ("cancel", "Cancel a pending database operation in private chat"),
     ("repair_library", "Run the library repair tool"),
-    ("wipe_library", "Permanently wipe the library after confirmation"),
     ("restart", "Restart the bot"),
 )
 

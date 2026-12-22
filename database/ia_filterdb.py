@@ -16,7 +16,6 @@ from pyrogram.errors import FloodWait
 from info import DATABASE_URL, DATABASE_NAME, USE_CAPTION_FILTER, DELETE_CHANNEL
 from utils import temp
 from media_probe import should_probe_media
-import library_maintenance
 
 logger = logging.getLogger(__name__)
 
@@ -480,8 +479,6 @@ def is_master_sync_running():
 
 
 async def sync_master_collection(batch_size=500):
-    if library_maintenance.is_wiping():
-        return {"error": "library wipe in progress"}
     mcol = _master_col()
     if mcol is None:
         return None

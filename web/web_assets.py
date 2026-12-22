@@ -1,5 +1,7 @@
 from web.media_cards import MEDIA_CARD_JS
-from web.brand import BRAND_MARKUP, BRAND_CSS
+from web.playlist_picker import PLAYLIST_PICKER
+from web.brand import BRAND_MARKUP, BRAND_CSS, FAVICON_LINKS
+from web.theme import THEME_TOKENS, WEB_SKIN
 import time
 import html
 import ipaddress
@@ -192,6 +194,7 @@ CSS = """
 }
 .card-enter{opacity:0}
 .card-enter.card-visible{animation:cardEnter .6s cubic-bezier(.34,1.2,.64,1) forwards}
+@media(prefers-reduced-motion:reduce){.card-enter{opacity:1}.card-enter.card-visible{animation:none}}
 
 
 .poster-box{position:relative;padding-top:56.25%;background:linear-gradient(90deg, var(--bg3) 0px, var(--bg4) 50%, var(--bg3) 100%);background-size:200% 100%;animation:shimmer 1.5s infinite linear;overflow:hidden;width:100%}
@@ -287,6 +290,8 @@ CSS = """
 .cat-cdd-opt.selected .cat-cdd-dot{border-color:var(--accent)}
 .cat-cdd-opt.selected .cat-cdd-dot::after{content:'';width:6px;height:6px;border-radius:50%;background:var(--accent)}
 """
+
+CSS += THEME_TOKENS + WEB_SKIN
 
 JS = """
 (function(){if(localStorage.getItem('theme')==='light')document.documentElement.classList.add('light')})();
@@ -829,23 +834,40 @@ function refreshGridAfterEdit() {
     if(typeof triggerActorSearchAjax==='function')return triggerActorSearchAjax(true);
     window.location.reload();
 }
-function staggerCards(container){
+function staggerCards(container,onReveal){
     var cards=container.querySelectorAll('.card-enter');
-    if(!cards.length) return;
-    var seen=0;
-    var obs=new IntersectionObserver(function(entries){
-        entries.forEach(function(entry){
-            if(!entry.isIntersecting) return;
-            var c=entry.target;
-            var delay=Math.min(seen,10)*0.08; seen++;
-            c.style.animationDelay=delay+'s';
-            c.classList.add('card-visible');
-            var totalDur=(0.6+delay)*1000;
-            setTimeout(function(){ c.classList.remove('card-enter','card-visible'); c.style.animationDelay=''; },totalDur);
-            obs.unobserve(c);
+    if(!cards.length) return null;
+    function showImmediately(){
+        cards.forEach(function(c){
+            c.classList.remove('card-enter','card-visible');c.style.animationDelay='';
+            if(typeof onReveal==='function')onReveal(c);
         });
-    },{threshold:0.08});
-    cards.forEach(function(c){ obs.observe(c); });
+    }
+    if(typeof window.IntersectionObserver!=='function'||
+       (typeof window.matchMedia==='function'&&window.matchMedia('(prefers-reduced-motion: reduce)').matches)){
+        showImmediately();return null;
+    }
+    var seen=0,obs;
+    try{
+        obs=new window.IntersectionObserver(function(entries){
+            entries.forEach(function(entry){
+                if(!entry.isIntersecting) return;
+                var c=entry.target;
+                var delay=Math.min(seen,10)*0.08; seen++;
+                c.style.animationDelay=delay+'s';
+                c.classList.add('card-visible');
+                if(typeof onReveal==='function')onReveal(c);
+                var totalDur=(0.6+delay)*1000;
+                setTimeout(function(){ c.classList.remove('card-enter','card-visible'); c.style.animationDelay=''; },totalDur);
+                obs.unobserve(c);
+            });
+        },{threshold:0.08});
+        cards.forEach(function(c){ obs.observe(c); });
+        return obs;
+    }catch(_){
+        if(obs)obs.disconnect();
+        showImmediately();return null;
+    }
 }
 var _prefetchedCatalog={};
 function prefetchCatalogUrl(url){
@@ -947,7 +969,7 @@ def _h(html):
     return res
 
 
-def render_category_picker(options, selected_value="", field_class="profile-field"):
+def render_category_picker(options, selected_value="", field_class="profile-field", *, required=True):
     esc = lambda value: html.escape(str(value or ""), quote=True)
     items = list(options)
     selected = str(selected_value or "")
@@ -968,7 +990,7 @@ def render_category_picker(options, selected_value="", field_class="profile-fiel
     return (
         f'<div class="{esc(field_class)}"><span>Category</span>'
         '<div class="cat-cdd" data-cat-picker>'
-        f'<select name="category" class="cat-native-select" aria-hidden="true" tabindex="-1" required>{select_opts}</select>'
+        f'<select name="category" class="cat-native-select" aria-hidden="true" tabindex="-1"{" required" if required else ""}>{select_opts}</select>'
         '<button type="button" class="cat-cdd-btn" aria-haspopup="listbox" aria-expanded="false">'
         f'<span class="cat-cdd-val">{esc(selected_label)}</span>'
         '<span class="cat-cdd-arrow" aria-hidden="true">&#9660;</span>'
@@ -995,16 +1017,18 @@ async def get_auth(req):
 
 NAV_MENU = (
     ("dash", "/dashboard", "🏠", "Home"),
-    ("posts", "/posts", "📝", "Posts"),
+    ("posts", "/posts", "📰", "Posts"),
+    ("playlists", "/playlists", "🎬", "Playlists"),
     ("actors", "/actors", "🎭", "Actors"),
     ("stats", "/stats", "📊", "Database Stats"),
-    ("recycle", "/admin/recycle", "♻️", "Recycle Bin"),
+    ("recycle", "/admin/recycle", "🗑️", "Recycle Bin"),
     ("profile", "/profile", "⚙️", "Profile Settings"),
 )
 
 _HEAD_PRE = '<!DOCTYPE html><html><head>'
 _HEAD_POST = (
     '</title><meta name="viewport" content="width=device-width,initial-scale=1">'
+    + FAVICON_LINKS +
     '<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700;900&display=swap" rel="stylesheet">'
     f'<style>{CSS}{BRAND_CSS}</style>'
     '<script src="https://cdn.jsdelivr.net/npm/cropperjs@2.3.1/dist/cropper.min.js"></script>'
@@ -1053,11 +1077,11 @@ _NAV_SHELL = ('<div class="sidebar-overlay" id="sbOverlay" onclick="closeSidebar
     '<div class="sb-footer"><a href="/logout" class="sb-logout"><span aria-hidden="true">🚪</span> Sign Out</a></div></div>'
     '<div class="topbar"><button class="ham-btn" id="hamBtn" onclick="openSidebar()">'
     '<span class="ham-line"></span><span class="ham-line"></span><span class="ham-line"></span></button>'
-    '<a class="logo" href="/dashboard" aria-label="FastFinder home">' + BRAND_MARKUP + '</a>'
+    '<a class="logo" href="/dashboard" aria-label="YourX home">' + BRAND_MARKUP + '</a>'
     '<div class="topbar-right"><button class="theme-btn" onclick="toggleThemeFixed()"><span aria-hidden="true">🌗</span> Theme</button></div></div>')
 
 _NAV_GUEST = ('<div class="topbar" style="position:absolute; width:100%; box-shadow:none; background:transparent;">'
-    '<a class="logo guest-brand" href="/" aria-label="FastFinder home">' + BRAND_MARKUP + '</a>'
+    '<a class="logo guest-brand" href="/" aria-label="YourX home">' + BRAND_MARKUP + '</a>'
     '<div class="topbar-right"><button class="theme-btn" onclick="toggleThemeFixed()"><span aria-hidden="true">🌗</span> Theme</button></div></div>')
 
 
@@ -1066,7 +1090,7 @@ def build_page(title, body, cls="", active_tab="", role=None):
         links = "".join(
             f'<a href="{href}" class="sb-link {"active" if active_tab == tab else ""}"><span class="sb-icon" aria-hidden="true">{icon}</span><span>{label}</span></a>'
             for tab, href, icon, label in NAV_MENU
-            if role == "admin" or tab not in ("stats", "recycle")
+            if role == "admin" or tab not in ("stats", "recycle", "playlists")
         )
         nav = _NAV_SHELL.format(links=links)
     else:
@@ -1075,8 +1099,9 @@ def build_page(title, body, cls="", active_tab="", role=None):
     modals = _ADMIN_MODALS if role == 'admin' else ""
 
     player = PLAYER_UI if role else ""
+    picker = PLAYLIST_PICKER if role == 'admin' else ''
     return _h(_HEAD_PRE + '<title>' + html.escape(str(title)) + _HEAD_POST
-              + f'<body class="{cls}">' + nav + body + modals + player + '</body></html>')
+              + f'<body class="{cls}">' + ('<script>window.PLAYLIST_ADMIN=true;</script>' if role == 'admin' else '') + nav + body + modals + picker + player + '</body></html>')
 
 
 def form_wrapper(title, content, err="", msg=""):

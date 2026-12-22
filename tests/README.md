@@ -358,3 +358,112 @@ or restart the bot. The admin help entry disappears on restart; indexing, search
 streaming and shared metadata/probe helpers remain installed. The regression
 tests for the plugin skip if it has been removed. Live Telegram and MongoDB
 behavior must still be verified separately.
+
+## Post group picker
+
+The post editor can import a snapshot of a saved quality or series group. It
+keeps existing edits, skips duplicate file IDs, warns about missing members, and
+lets the admin edit labels, ordering and category before publishing. Saved posts
+do not automatically follow later group changes. The group import endpoint is
+admin-only and refuses oversized groups rather than silently truncating them.
+Python integration tests cover ordering, missing members, permissions, failure
+and publishing. An optional DOM integration test can be run against
+`tests/group_ui_fixture.py` with Node and `jsdom` available:
+
+```sh
+# In one terminal: .venv/bin/python tests/group_ui_fixture.py
+# In another (with jsdom installed):
+node tests/post_group_ui_check.cjs
+```
+
+The DOM test does not replace testing layout in a real mobile browser.
+
+## Bulk posts from saved groups
+
+The admin Posts page links to Group posts. Admins can load and review saved groups,
+then confirm publishing them with category and description empty. Admins can add
+those fields later, independently, in the post editor. The post directory has a
+Needs details filter for admins and an Uncategorized filter. Existing posts are
+not changed by bulk publication or retries. Normal manual posts still require a
+description; group-generated posts may be edited with either detail still empty.
+
+The client sends batches of at most 25 and can stop between batches; groups with
+missing files, changed group data, database errors or no videos are reported
+individually rather than silently posted. Concurrent retries of this tool use a
+deterministic post ID and the MongoDB `_id` unique index to prevent duplicates.
+Manually created older posts are not automatically detected and must be checked
+before publishing. Group custom/selected covers are used where available; otherwise
+a representative file thumbnail is linked and may need Telegram at viewing time.
+The link can still fail if the file has no accessible thumbnail or its source is
+removed. Previously published posts are not modified by this change.
+Posts are snapshots, and an open page must remain active for
+the full bulk operation. Publication is not atomic across groups.
+
+Python tests cover pagination, blank metadata, subsequent edits, permissions,
+retries, concurrent writes and partial failures. The optional DOM test runs
+against the mock group fixture (never a real database):
+
+```sh
+# Start: .venv/bin/python tests/group_ui_fixture.py
+# With jsdom installed, in another terminal:
+node tests/bulk_posts_ui_check.cjs
+```
+Real Telegram/MongoDB deployment and mobile layout need separate verification.
+
+## Admin playlists
+
+The Playlists menu is available only to admins. Playlists are shared between all
+admins and contain individually selected library files, not live groups. The
+playlist grid shows the first available video thumbnail, or a placeholder when
+none is available; reordering changes the cover. Add videos from their thumbnails
+in poster view, or search and add them on the playlist page. The thumbnail
+picker can create a playlist and add the selected video in one step. Successfully
+adding a video shows a notification with the playlist name. The New playlist
+button on the page opens the creation form. Search results include a thumbnail when
+available. Use the playlist page to remove or reorder videos. Playlist cards are one per row on
+mobile and three on desktop, with the name below the cover. The Text/Poster
+filter beside New playlist, below the search bar, changes both the playlist list and its video cards;
+the playlist search finds names across all pages, case-insensitively. Playlist and
+video cards use the main page’s scroll entrance animation (unless reduced motion
+is enabled). Click the open playlist name again to collapse
+it. Collapsing does not interrupt an active player. The name is fixed when a
+playlist is created; deleting a playlist or removing an item never deletes its
+library video. A playlist holds up to 500 files. A file removed from the visible library is marked unavailable, and the
+player stops if the next item is unavailable. The inline player can continue to
+the next item when the current one ends; quality/episode switches away from the
+playlist item stop that automatic continuation. Browser autoplay restrictions may
+require tapping play. Concurrent admin edits use a version check; on conflict the
+page reloads the latest playlist instead of overwriting it. If the thumbnail picker
+reports a conflict, close and reopen it to refresh the playlist versions.
+
+Run Python coverage with `python -m unittest discover -s tests -p test_playlists.py`.
+For the optional DOM integration test, start `tests/group_ui_fixture.py` and run
+`node tests/playlist_ui_check.cjs` and `node tests/playlist_picker_ui_check.cjs`
+with jsdom installed. These tests use a mock database and do not replace checking
+playback with real Telegram, MongoDB, and a mobile browser.
+
+### Mini App private thumbnails
+
+The Mini App sends verified Telegram initialization data when loading private
+thumbnails, rather than putting that data in image URLs. To test header use,
+lazy loading, retry, blob cleanup and rejection of cross-origin image URLs:
+
+```sh
+NODE_PATH=/tmp/ree-jsdom/node_modules node tests/miniapp_private_thumbs_ui_check.cjs
+```
+
+This jsdom check does not replace a real Telegram WebView test. Signed watch and
+download URLs are bearer links: anyone who receives a valid link can use it
+until it expires (or indefinitely for an explicitly non-expiring link).
+
+### Streaming-inspired theme browser check
+
+With the group UI fixture running and Playwright installed, run:
+
+```sh
+NODE_PATH=/tmp/all2-playwright/node_modules node tests/theme_ui_check.cjs
+```
+
+It checks dark/light palettes, existing controls and overflow at mobile and
+desktop sizes, plus Telegram Mini App theme changes and authenticated posters.
+Set `CHROMIUM_PATH` if using a separate Chromium executable.

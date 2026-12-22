@@ -71,6 +71,36 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         resp = await self.client.get('/api/posts/search?q=shared&category=Movies')
         self.assertIn('Post 20', (await resp.json())['html'])
 
+    async def test_uncategorized_filter_includes_empty_null_and_missing_category(self):
+        await self.posts.insert_many([
+            {'_id': ObjectId(), 'title': 'Empty category post', 'category': '', 'created_at': 2},
+            {'_id': ObjectId(), 'title': 'Null category post', 'category': None, 'created_at': 2},
+            {'_id': ObjectId(), 'title': 'Missing category post', 'created_at': 2},
+            {'_id': ObjectId(), 'title': 'Literal category post', 'category': 'Uncategorized', 'created_at': 2},
+        ])
+        response = await self.client.get('/api/posts/search?category=Uncategorized')
+        html_body = (await response.json())['html']
+        for name in ('Empty category post', 'Null category post', 'Missing category post', 'Literal category post'):
+            self.assertIn(name, html_body)
+        self.assertNotIn('Post 20', html_body)
+
+    async def test_needs_details_admin_filter_combines_with_text_search(self):
+        await self.posts.insert_many([
+            {'_id': ObjectId(), 'title': 'Target no category', 'category': '', 'description': 'Present'},
+            {'_id': ObjectId(), 'title': 'Target no description', 'category': 'Movies', 'description': ''},
+            {'_id': ObjectId(), 'title': 'Target complete', 'category': 'Movies', 'description': 'Present'},
+            {'_id': ObjectId(), 'title': 'Other no category', 'category': '', 'description': 'Present'},
+        ])
+        with patch.object(post_routes, 'get_auth', AsyncMock(return_value=('admin', 1))):
+            response = await self.client.get('/api/posts/search?q=Target&category=__needs_details')
+            html_body = (await response.json())['html']
+            self.assertIn('Target no category', html_body)
+            self.assertIn('Target no description', html_body)
+            self.assertNotIn('Target complete', html_body)
+            self.assertNotIn('Other no category', html_body)
+            page = await self.client.get('/posts')
+            self.assertIn('Needs details', await page.text())
+
     async def test_access_and_database_failures(self):
         for mod, path in [(actor_routes, '/api/directory/search'), (post_routes, '/api/posts/search')]:
             with patch.object(mod, 'get_auth', AsyncMock(return_value=(None, None))):

@@ -82,7 +82,8 @@ class ProtectContentTests(unittest.IsolatedAsyncioTestCase):
         client = SimpleNamespace(
             send_cached_media=AsyncMock(return_value=SimpleNamespace(id=9)))
         message = _start_message()
-        with patch.object(commands, "db", SimpleNamespace(
+        with patch.object(commands, "ADMINS", [5]), \
+                patch.object(commands, "db", SimpleNamespace(
                     is_user_exist=AsyncMock(return_value=True))), \
                 patch.object(commands, "PM_FILE_DELETE_TIME", 0), \
                 patch.object(commands, "get_file_details", AsyncMock(return_value=_file())), \

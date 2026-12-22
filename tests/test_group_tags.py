@@ -1,3 +1,4 @@
+import asyncio
 import os
 import re
 import unittest
@@ -58,6 +59,41 @@ class GroupTagSearchTests(unittest.IsolatedAsyncioTestCase):
             "actors": ["Rajpal Yadav"],
             "group_type": "quality",
         })
+
+    async def test_direct_and_actor_tags_are_fetched_concurrently_in_stable_order(self):
+        ready = asyncio.Event()
+        started = []
+        class Cursor:
+            def __init__(self, name, result, gated):
+                self.name, self.result, self.gated = name, result, gated
+            async def to_list(self, length):
+                if self.gated:
+                    started.append(self.name)
+                    if len(started) == 2:
+                        ready.set()
+                    await ready.wait()
+                return self.result[:length]
+        class GroupCollection:
+            def find(self, query, projection):
+                if '$or' in query:
+                    return Cursor('direct', [{'_id': '1'}, {'_id': '2'}], True)
+                return Cursor('expanded', [{'_id': '2'}, {'_id': '3'}], False)
+        class ActorCollection:
+            def find(self, query, projection):
+                return Cursor('actors', [{'name': 'Actor'}], True)
+        with patch.object(db_layer, 'groups', GroupCollection()), \
+             patch.object(db_layer, 'actors', ActorCollection()):
+            ids = await asyncio.wait_for(db_layer.group_tag_gids('Romantic'), 1)
+        self.assertEqual(set(started), {'direct', 'actors'})
+        self.assertEqual(ids, ['1', '2', '3'])
+
+    async def test_actor_tag_failure_keeps_direct_matches(self):
+        await self._seed()
+        class Broken:
+            def find(self, *_args):
+                raise RuntimeError('offline')
+        with patch.object(db_layer, 'actors', Broken()):
+            self.assertEqual(await db_layer.group_tag_gids('romantic'), ['101'])
 
     async def test_group_caption_words_surface_whole_group(self):
         await self._seed()

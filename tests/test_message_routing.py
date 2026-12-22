@@ -11,11 +11,11 @@ for key, value in {
 }.items():
     os.environ.setdefault(key, value)
 
-from pyrogram import ContinuePropagation, enums
+from pyrogram import ContinuePropagation, StopPropagation, enums
 from pyrogram.handlers import MessageHandler
 from pyrogram.types import Chat, Message, MessageOriginChannel, MessageOriginHiddenUser
 
-from bot import Bot
+from bot import Bot, ban_check_middleware
 from plugins import commands, index
 from plugins import filter as filter_plugin
 from utils import temp
@@ -127,6 +127,64 @@ class AdminStartRoutingTests(unittest.IsolatedAsyncioTestCase):
                 break
 
         self.assertEqual(message.reply.await_count, 1)
+
+
+class NonAdminStartTests(unittest.IsolatedAsyncioTestCase):
+    async def test_start_denies_before_registration_or_file_delivery(self):
+        client = SimpleNamespace(send_cached_media=AsyncMock(), send_message=AsyncMock())
+        fake_db = SimpleNamespace(is_user_exist=AsyncMock(), get_chat=AsyncMock(), add_user=AsyncMock())
+        with patch.object(commands, 'ADMINS', [1]), patch.object(commands, 'db', fake_db), \
+                patch.object(commands, 'get_file_details', AsyncMock()) as lookup:
+            for kind, argument in ((enums.ChatType.PRIVATE, None),
+                                   (enums.ChatType.PRIVATE, 'file_5_a'),
+                                   (enums.ChatType.GROUP, None),
+                                   (enums.ChatType.SUPERGROUP, None)):
+                message = SimpleNamespace(chat=SimpleNamespace(id=9, type=kind),
+                                          from_user=SimpleNamespace(id=9),
+                                          command=['start'] + ([argument] if argument else []),
+                                          reply=AsyncMock())
+                await commands.start(client, message)
+                message.reply.assert_awaited_once_with('❌ Access denied.')
+            fake_db.is_user_exist.assert_not_awaited()
+            fake_db.get_chat.assert_not_awaited()
+            fake_db.add_user.assert_not_awaited()
+            lookup.assert_not_awaited()
+            client.send_cached_media.assert_not_awaited()
+            client.send_message.assert_not_awaited()
+
+    async def test_nonadmin_start_reaches_handler_in_plugin_dispatch_order(self):
+        client = Bot()
+        client.load_plugins()
+        client.me = SimpleNamespace(id=1, username='testbot', first_name='Bot', mention='@testbot')
+        message = _message('/start', ['start'])
+        message.from_user.id = 9
+        message.reply = AsyncMock()
+        with patch.object(commands, 'ADMINS', [1]):
+            for handler in client.dispatcher.groups[0]:
+                if not isinstance(handler, MessageHandler) or not await handler.check(client, message):
+                    continue
+                try:
+                    await handler.callback(client, message)
+                except ContinuePropagation:
+                    continue
+                break
+        message.reply.assert_awaited_once_with('❌ Access denied.')
+
+    async def test_banned_nonadmin_start_is_denied_and_other_messages_remain_blocked(self):
+        client = SimpleNamespace(me=SimpleNamespace(username='testbot'))
+        message = _message('/start file_5_a', ['start', 'file_5_a'])
+        message.from_user.id = 9
+        message.reply = AsyncMock()
+        with patch('bot.ADMINS', [1]), patch.object(temp, 'BANNED_USERS', {9}), \
+                patch.object(temp, 'BANNED_CHATS', set()):
+            with self.assertRaises(StopPropagation):
+                await ban_check_middleware(client, message)
+            message.reply.assert_awaited_once_with('❌ Access denied.')
+            message.text = 'hello'
+            message.reply.reset_mock()
+            with self.assertRaises(StopPropagation):
+                await ban_check_middleware(client, message)
+            message.reply.assert_not_awaited()
 
 
 if __name__ == '__main__':

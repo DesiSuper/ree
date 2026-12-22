@@ -20,9 +20,10 @@ from database import ia_filterdb as db
 from web import search_api as api
 from web.dashboard_routes import DASHBOARD_BODY
 from web.actor_routes import ACTOR_MEDIA_SCRIPT
-from web import actor_routes as actor, post_routes as post, stream_routes as stream, stats_routes as stats
+from web import actor_routes as actor, post_routes as post, stream_routes as stream, stats_routes as stats, playlist_routes as playlist
 from bson import ObjectId
 from web.web_assets import build_page
+from web.brand_routes import brand_routes
 
 mongo = AsyncMongoMockClient()
 store = mongo["group_ui_fixture"]
@@ -38,6 +39,7 @@ api.group_search_cursors = store.GroupSearchCursors
 api.FILE_COLLECTIONS = cols
 actor.actors = store.Actors
 post.posts_col = store.Posts
+playlist.playlists = store.Playlists
 
 
 async def admin_role(_req):
@@ -48,7 +50,7 @@ async def no_siblings(_key):
     return []
 
 
-actor.get_auth = post.get_auth = stats.get_auth = admin_role
+actor.get_auth = post.get_auth = stats.get_auth = playlist.get_auth = admin_role
 stats.db_count_documents = AsyncMock(return_value={})
 stats.get_directory_counts = AsyncMock(return_value=(0, 0, 0, 0))
 stats.get_post_category_counts = AsyncMock(return_value=(0, 0, 0, 0, 0))
@@ -225,9 +227,11 @@ app.router.add_post("/fixture/seed_scan", seed_scan_examples)
 app.router.add_post("/fixture/seed_mixed_recent", seed_mixed_recent)
 app.router.add_get("/api/thumb", thumb)
 app.router.add_get("/fixture/source-card", source_card)
+app.add_routes(brand_routes)
 app.add_routes(api.search_routes)
 app.add_routes(actor.actor_routes)
 app.add_routes(post.post_routes)
+app.add_routes(playlist.playlist_routes)
 app.add_routes(stats.stats_routes)
 app.on_startup.append(seed)
 web.run_app(app, host="0.0.0.0", port=int(os.environ.get("ALL2_UI_PORT", "8765")), print=None)

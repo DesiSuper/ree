@@ -192,7 +192,7 @@ async def actors_directory_page(req):
     '''
 
     page_body = f'''<div class="main" style="padding-top:20px; max-width:1100px; margin:0 auto; padding-left:20px; padding-right:20px;">{search_ui}{initial_grid}{js_logic}</div>'''
-    return build_page("Directory Catalog - Fast Finder", page_body, "", "actors", role)
+    return build_page("Directory Catalog - YourX", page_body, "", "actors", role)
 
 @actor_routes.get('/api/directory/search')
 async def api_directory_search(req):
@@ -453,6 +453,9 @@ async def api_create_actor(req):
 
 @actor_routes.get('/api/actor/photo')
 async def get_actor_photo(req):
+    role, _ = await get_auth(req)
+    if role != "admin":
+        return web.Response(status=403, headers={"Cache-Control": "no-store"})
     actor_id, img_index = req.query.get("id"), req.query.get("gallery_idx")
     if not actor_id: return web.Response(status=400)
     try:
@@ -460,10 +463,10 @@ async def get_actor_photo(req):
         if not doc: return web.Response(status=404)
         if img_index is not None:
             raw_url = doc.get("gallery", [])[int(img_index)]
-            headers = {"Cache-Control": "public, max-age=31536000, immutable", "Content-Disposition": 'inline; filename="photo.jpg"'}
+            headers = {"Cache-Control": "private, no-store", "Content-Disposition": 'inline; filename="photo.jpg"'}
         else:
             raw_url = doc.get("photo_url")
-            headers = {"Cache-Control": "public, max-age=31536000, immutable", "Content-Disposition": 'inline; filename="avatar.jpg"'}
+            headers = {"Cache-Control": "private, no-store", "Content-Disposition": 'inline; filename="avatar.jpg"'}
 
         if not raw_url or not raw_url.startswith("TG_ID:"): return web.Response(status=404)
         file_data = await temp.BOT.download_media(raw_url.replace("TG_ID:", ""), in_memory=True)

@@ -117,3 +117,75 @@ class AdminOnlyAuthTests(unittest.IsolatedAsyncioTestCase):
         req = SimpleNamespace(cookies={'user_session': 'tok-admin'})
         with patch.object(web_assets, 'ADMINS', [1]):
             self.assertEqual(await web_assets.get_auth(req), ('admin', 1))
+
+
+class AdminMediaAuthorizationTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from web import actor_routes, post_routes, search_api
+        self.api = search_api
+        app = web.Application()
+        app.add_routes(search_api.search_routes)
+        app.add_routes(actor_routes.actor_routes)
+        app.add_routes(post_routes.post_routes)
+        self.client = TestClient(TestServer(app))
+        await self.client.start_server()
+        self.saved_sessions = dict(temp.USER_SESSIONS)
+        temp.USER_SESSIONS['admin-test'] = {'tg_id': 1, 'expiry': time.time() + 600}
+        temp.USER_SESSIONS['other-test'] = {'tg_id': 999, 'expiry': time.time() + 600}
+        self.admins = [patch.object(search_api, 'ADMINS', [1]), patch.object(web_assets, 'ADMINS', [1])]
+        for p in self.admins:
+            p.start()
+
+    async def asyncTearDown(self):
+        for p in self.admins:
+            p.stop()
+        temp.USER_SESSIONS.clear()
+        temp.USER_SESSIONS.update(self.saved_sessions)
+        await self.client.close()
+
+    def init_data(self, uid):
+        import hashlib, hmac, json, urllib.parse
+        data = {'auth_date': str(int(time.time())), 'user': json.dumps({'id': uid})}
+        check = '\n'.join(f'{k}={v}' for k, v in sorted(data.items()))
+        secret = hmac.new(b'WebAppData', self.api.BOT_TOKEN.encode(), hashlib.sha256).digest()
+        data['hash'] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+        return urllib.parse.urlencode(data)
+
+    async def test_private_endpoints_reject_guests_and_nonadmins(self):
+        paths = ['/api/search', '/api/thumb?file_id=one', '/api/group/thumb?gid=1',
+                 '/api/actor_suggest?q=a', '/api/actor/photo?id=1', '/api/post/photo?id=x']
+        for path in paths:
+            for kw in ({}, {'cookies': {'user_session': 'other-test'}},
+                       {'headers': {'X-Telegram-Init-Data': self.init_data(999)}}):
+                response = await self.client.get(path, **kw)
+                self.assertEqual(response.status, 403, (path, kw))
+
+    async def test_admin_session_and_telegram_init_data_can_load_thumbnails(self):
+        with patch.object(self.api, '_wait_for_telegram', AsyncMock(return_value=object())), \
+                patch.object(self.api, '_get_or_fetch_thumb', AsyncMock(return_value=b'cover')), \
+                patch.object(self.api, '_get_or_fetch_group_thumb', AsyncMock(return_value=b'group')):
+            for credentials in ({'cookies': {'user_session': 'admin-test'}},
+                                {'headers': {'X-Telegram-Init-Data': self.init_data(1)}}):
+                for path, body in (('/api/thumb?file_id=one', b'cover'),
+                                   ('/api/group/thumb?gid=1', b'group')):
+                    response = await self.client.get(path, **credentials)
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(await response.read(), body)
+                    self.assertIn('no-store', response.headers['Cache-Control'])
+            self.assertEqual((await self.client.get('/api/actor_suggest',
+                            cookies={'user_session': 'admin-test'})).status, 200)
+            for path in ('/api/actor/photo', '/api/post/photo'):
+                self.assertEqual((await self.client.get(path,
+                                 cookies={'user_session': 'admin-test'})).status, 400)
+
+    async def test_nonadmin_cannot_reset_password_with_old_otp(self):
+        reset = AsyncMock()
+        app = web.Application()
+        app.add_routes(login_routes.login_routes)
+        async with TestClient(TestServer(app)) as client:
+            with patch.object(login_routes, 'ADMINS', [1]), \
+                    patch.object(login_routes, 'web_db', SimpleNamespace(verify_otp_and_reset=reset)):
+                response = await client.post('/api/reset_password', data={'tg_id': '999',
+                    'otp': '123456', 'new_password': 'password'}, allow_redirects=False)
+        self.assertIn('Sirf+bot+admin', response.headers['Location'])
+        reset.assert_not_awaited()

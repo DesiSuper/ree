@@ -73,6 +73,367 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
         await self.client.close()
         self.mongo.close()
 
+    async def test_post_group_import_orders_series_and_preserves_custom_labels(self):
+        await self.groups.insert_one({'_id': '23', 'name': 'Example Series', 'group_type': 'series',
+            'file_ids': ['e2', 'e1', 'missing'], 'episode_order': ['e1', 'e2', 'missing'],
+            'episode_labels': [{'id': 'e1', 'label': 'First episode'}], 'thumb_url': 'TG_ID:cover123'})
+        await self.cols['archive'].insert_many([
+            {'_id': 'e1', 'file_name': 'Example S01E01 720p.mp4', 'meta': {'w': 1280, 'h': 720}},
+            {'_id': 'e2', 'file_name': 'Example S01E02 1080p.mp4', 'meta': {'w': 1920, 'h': 1080}},
+        ])
+        response = await self.client.get('/api/post/group?id=23')
+        self.assertEqual(response.status, 200)
+        data = await response.json()
+        self.assertEqual((data['group']['name'], data['group']['type'], data['group']['cover']), ('Example Series', 'series', 'TG_ID:cover123'))
+        self.assertEqual(data['missing'], 1)
+        self.assertEqual([(v['file_id'], v['heading'], v['label']) for v in data['videos']],
+                         [('e1', 'First episode', '720p'), ('e2', 'S01E02', '1080p')])
+        self.assertEqual(response.headers['Cache-Control'], 'no-store')
+
+    async def test_post_group_series_variants_same_episode_keep_same_heading(self):
+        await self.groups.insert_one({'_id': '28', 'name': 'Series', 'group_type': 'series',
+            'file_ids': ['one-high', 'one-low', 'two'], 'episode_order': ['one-low', 'one-high', 'two']})
+        await self.cols['primary'].insert_many([
+            {'_id': 'one-low', 'file_name': 'Series S01E01 720p', 'meta': {'w': 1280, 'h': 720}},
+            {'_id': 'one-high', 'file_name': 'Series S01E01 1080p', 'meta': {'w': 1920, 'h': 1080}},
+            {'_id': 'two', 'file_name': 'Series S01E02 720p', 'meta': {'w': 1280, 'h': 720}},
+        ])
+        data = await (await self.client.get('/api/post/group?id=28')).json()
+        self.assertEqual([(v['heading'], v['label']) for v in data['videos']],
+                         [('S01E01', '720p'), ('S01E01', '1080p'), ('S01E02', '720p')])
+
+    async def test_post_group_uses_saved_member_cover_when_no_custom_cover(self):
+        await self.groups.insert_one({'_id': '29', 'name': 'Cover', 'group_type': 'quality',
+                                      'file_ids': ['a'], 'thumb_fid': 'a'})
+        await self.cols['primary'].insert_one({'_id': 'a', 'file_name': 'Cover 720p', 'thumb_url': 'TG_ID:poster'})
+        data = await (await self.client.get('/api/post/group?id=29')).json()
+        self.assertEqual(data['group']['cover'], 'TG_ID:poster')
+
+    async def test_bulk_quality_post_uses_highest_quality_thumbnail_from_real_source(self):
+        await self.groups.insert_one({'_id': '88', 'name': 'Film', 'group_type': 'quality',
+                                      'file_ids': ['low', 'high', 'unknown']})
+        await self.cols['primary'].insert_one({'_id': 'low', 'file_name': 'Film 480p', 'meta': {'w': 854, 'h': 480}})
+        await self.cols['cloud'].insert_one({'_id': 'high', 'file_name': 'Film 1080p', 'meta': {'w': 1920, 'h': 1080}, 'thumb_revision': 'rev'})
+        await self.cols['archive'].insert_one({'_id': 'unknown', 'file_name': 'Film unknown'})
+        listing = await (await self.client.get('/api/post/bulk/groups')).json()
+        item = {'id': '88', 'title': 'Film', 'signature': listing['groups'][0]['signature']}
+        reply = await (await self.client.post('/api/post/bulk/publish', json={'groups': [item]})).json()
+        saved = await self.posts.find_one({'_id': ObjectId(reply['results'][0]['post_id'])})
+        cover = urlsplit(saved['cover_image'])
+        self.assertEqual(cover.path, '/api/thumb')
+        self.assertEqual(parse_qs(cover.query), {'file_id': ['high'], 'col': ['cloud'], 'v': ['rev']})
+        page = await self.client.get('/post/' + str(saved['_id']))
+        self.assertIn('file_id=high&amp;col=cloud', await page.text())
+        with patch.object(api, '_wait_for_telegram', AsyncMock(return_value=self.bot)), \
+             patch.object(api, '_get_or_fetch_thumb', AsyncMock(return_value=b'cover')) as fetch:
+            response = await self.client.get(saved['cover_image'])
+            self.assertEqual(await response.read(), b'cover')
+            self.assertEqual(fetch.await_args.args[0], 'high')
+            self.assertEqual(fetch.await_args.kwargs['col_name'], 'cloud')
+
+    async def test_selected_group_cover_respects_collection_instead_of_master(self):
+        master = self.mongo.editor_test.Master
+        cols = {**self.cols, 'master': master}
+        await self.groups.insert_one({'_id': '89', 'name': 'Series', 'group_type': 'series',
+                                      'file_ids': ['one'], 'thumb_fid': 'one', 'thumb_col': 'cloud'})
+        await master.insert_one({'_id': 'one', 'file_name': 'Episode 1', 'thumb_url': 'TG_ID:master'})
+        await self.cols['cloud'].insert_one({'_id': 'one', 'file_name': 'Episode 1', 'thumb_url': 'TG_ID:chosen'})
+        with patch.object(api, 'FILE_COLLECTIONS', cols):
+            response = await self.client.get('/api/post/group?id=89')
+        self.assertEqual((await response.json())['group']['cover'], 'TG_ID:chosen')
+
+    async def test_group_series_uses_first_episode_thumb_and_known_no_thumb_skips(self):
+        await self.groups.insert_one({'_id': '90', 'name': 'Series', 'group_type': 'series',
+                                      'file_ids': ['e2', 'e1'], 'episode_order': ['e1', 'e2']})
+        await self.cols['primary'].insert_many([
+            {'_id': 'e1', 'file_name': 'Episode 1', 'thumb_url': 'NO_THUMB'},
+            {'_id': 'e2', 'file_name': 'Episode 2', 'thumb_url': 'TG_ID:episode2'},
+        ])
+        response = await self.client.get('/api/post/group?id=90')
+        self.assertEqual((await response.json())['group']['cover'], 'TG_ID:episode2')
+
+    async def test_post_group_import_quality_and_unidentified_episode(self):
+        await self.groups.insert_many([
+            {'_id': '24', 'name': 'A movie', 'group_type': 'quality', 'file_ids': ['high', 'low']},
+            {'_id': '25', 'name': 'A series', 'group_type': 'series', 'file_ids': ['mystery']},
+        ])
+        await self.cols['primary'].insert_many([
+            {'_id': 'high', 'file_name': 'A movie 1080p mp4', 'meta': {'w': 1920, 'h': 1080}},
+            {'_id': 'low', 'file_name': 'A movie 480p mp4', 'meta': {'w': 854, 'h': 480}, 'quality_override': 'Special'},
+            {'_id': 'mystery', 'file_name': 'Special interview.mp4'},
+        ])
+        quality = await (await self.client.get('/api/post/group?id=24')).json()
+        self.assertEqual([(v['file_id'], v['heading'], v['label']) for v in quality['videos']],
+                         [('low', 'Download Links', 'Special'), ('high', 'Download Links', '1080p')])
+        series = await (await self.client.get('/api/post/group?id=25')).json()
+        self.assertEqual(series['videos'][0]['heading'], 'Special interview.mp4')
+        self.assertEqual(series['videos'][0]['label'], 'Play')
+
+    async def test_post_group_import_validates_and_is_admin_only(self):
+        self.assertEqual((await self.client.get('/api/post/group?id=no')).status, 400)
+        self.assertEqual((await self.client.get('/api/post/group?id=99')).status, 404)
+        await self.groups.insert_one({'_id': '2', 'file_ids': [str(n) for n in range(1001)]})
+        self.assertEqual((await self.client.get('/api/post/group?id=2')).status, 400)
+        with patch.object(post, 'get_auth', AsyncMock(return_value=('user', 2))):
+            self.assertEqual((await self.client.get('/api/post/group?id=2')).status, 403)
+
+    async def test_post_group_import_database_failure_is_not_a_partial_success(self):
+        await self.groups.insert_one({'_id': '26', 'name': 'Test', 'file_ids': ['one']})
+        with patch.object(self.cols['primary'], 'find', side_effect=RuntimeError('offline')), \
+             self.assertLogs('web.search_api', level='ERROR'):
+            resp = await self.client.get('/api/post/group?id=26')
+        self.assertEqual(resp.status, 503)
+        self.assertNotIn('videos', await resp.json())
+
+    async def test_post_group_snapshot_saves_and_renders_playable_buttons(self):
+        await self.groups.insert_one({'_id': '27', 'name': 'Film', 'group_type': 'quality', 'file_ids': ['a', 'b']})
+        await self.cols['primary'].insert_many([
+            {'_id': 'a', 'file_name': 'Film 720p', 'meta': {'w': 1280, 'h': 720}},
+            {'_id': 'b', 'file_name': 'Film 1080p', 'meta': {'w': 1920, 'h': 1080}},
+        ])
+        data = await (await self.client.get('/api/post/group?id=27')).json()
+        form = FormData()
+        for key, value in [('title', 'Film'), ('description', 'About this film'), ('category', 'Movies')]:
+            form.add_field(key, value)
+        for v in data['videos']:
+            for key, value in [('video_id', v['file_id']), ('video_heading', v['heading']), ('video_name', v['label'])]:
+                form.add_field(key, value)
+        # Multipart is mandatory even without uploaded artwork.
+        form.add_field('unused', b'1', filename='unused.txt')
+        response = await self.client.post('/api/post/publish', data=form, headers={'Accept': 'application/json'})
+        self.assertEqual(response.status, 200)
+        saved = await self.posts.find_one({'title': 'Film'})
+        self.assertEqual([v['custom_name'] for v in saved['videos']], ['720p', '1080p'])
+        await self.groups.delete_one({'_id': '27'})
+        page = await self.client.get('/post/' + str(saved['_id']))
+        html_body = await page.text()
+        self.assertIn('data-fid="a"', html_body)
+        self.assertIn('data-fid="b"', html_body)
+        self.assertIn('▶ 1080p', html_body)
+
+    async def _bulk_fixture(self, group_id='31', missing=False):
+        group = {'_id': group_id, 'name': 'Bulk Series', 'group_type': 'series',
+                 'file_ids': ['bulk-e1', 'bulk-e2'], 'episode_order': ['bulk-e1', 'bulk-e2']}
+        await self.groups.insert_one(group)
+        docs = [{'_id': 'bulk-e1', 'file_name': 'Series S01E01 720p', 'meta': {'w': 1280, 'h': 720}}]
+        if not missing:
+            docs.append({'_id': 'bulk-e2', 'file_name': 'Series S01E02 1080p', 'meta': {'w': 1920, 'h': 1080}})
+        await self.cols['primary'].insert_many(docs)
+        response = await self.client.get('/api/post/bulk/groups')
+        data = await response.json()
+        info = next(g for g in data['groups'] if g['id'] == group_id)
+        item = {'id': group_id, 'title': 'Reviewed title', 'category': 'Web Series',
+                'description': 'Reviewed description', 'signature': info['signature']}
+        return item
+
+    async def test_bulk_groups_are_paginated_and_read_only(self):
+        await self.groups.insert_many([{'_id': f'{i:03}', 'name': f'Group {i}', 'file_ids': ['a','b']}
+                                       for i in range(101)])
+        ids, cursor = [], ''
+        while True:
+            r = await self.client.get('/api/post/bulk/groups', params={'after': cursor})
+            self.assertEqual(r.status, 200)
+            data = await r.json()
+            ids.extend(g['id'] for g in data['groups'])
+            cursor = data['next']
+            if not cursor: break
+        self.assertEqual(len(ids), 101)
+        self.assertEqual(len(set(ids)), 101)
+        self.assertEqual(await self.posts.count_documents({}), 0)
+        self.assertEqual((await self.client.get('/api/post/bulk/groups?after=wrong')).status, 400)
+
+    async def test_bulk_large_library_pagination_batches_and_retries(self):
+        groups, docs = [], []
+        for i in range(73):
+            gid = f'{i + 1:03}'
+            fid = f'video-{i}'
+            groups.append({'_id': gid, 'name': f'Group {i}', 'group_type': 'quality', 'file_ids': [fid]})
+            docs.append({'_id': fid, 'file_name': f'Movie {i} 720p', 'thumb_url': 'NO_THUMB'})
+        await self.groups.insert_many(groups)
+        await self.cols['primary'].insert_many(docs)
+        rows, cursor = [], ''
+        while True:
+            response = await self.client.get('/api/post/bulk/groups', params={'after': cursor})
+            data = await response.json()
+            rows.extend(data['groups'])
+            cursor = data['next']
+            if not cursor:
+                break
+        self.assertEqual(len(rows), 73)
+        items = [{'id': row['id'], 'title': row['name'], 'signature': row['signature']} for row in rows]
+        for start in range(0, len(items), 25):
+            result = await self.client.post('/api/post/bulk/publish', json={'groups': items[start:start+25]})
+            self.assertTrue(all(x['status'] == 'created' for x in (await result.json())['results']))
+        self.assertEqual(await self.posts.count_documents({}), 73)
+        retry = await self.client.post('/api/post/bulk/publish', json={'groups': items[:25]})
+        self.assertTrue(all(x['status'] == 'exists' for x in (await retry.json())['results']))
+        self.assertEqual(await self.posts.count_documents({}), 73)
+
+    async def test_bulk_requires_auth_and_valid_identity_before_any_write(self):
+        item = await self._bulk_fixture()
+        with patch.object(post, 'get_auth', AsyncMock(return_value=('user', 5))):
+            self.assertEqual((await self.client.get('/api/post/bulk/groups')).status, 403)
+            self.assertEqual((await self.client.post('/api/post/bulk/publish', json={'groups': [item]})).status, 403)
+            self.assertEqual((await self.client.get('/admin/bulk_posts', allow_redirects=False)).status, 302)
+        for replacement in ({'title': ' '}, {'signature': 'bad'}, {'description': None}, {'category': None}):
+            bad = dict(item, **replacement)
+            result = await self.client.post('/api/post/bulk/publish', json={'groups': [bad]})
+            self.assertEqual(result.status, 400)
+        self.assertEqual(await self.posts.count_documents({}), 0)
+
+    async def test_bulk_publish_creates_group_snapshot_and_retry_is_idempotent(self):
+        item = await self._bulk_fixture()
+        r = await self.client.post('/api/post/bulk/publish', json={'groups': [item]})
+        self.assertEqual(r.status, 200)
+        result = (await r.json())['results'][0]
+        self.assertEqual(result['status'], 'created')
+        doc = await self.posts.find_one({'_id': ObjectId(result['post_id'])})
+        self.assertEqual((doc['title'], doc['description'], doc['category'], doc['source_group_id']),
+                         ('Reviewed title', 'Reviewed description', 'Web Series', '31'))
+        self.assertEqual([(v['heading'], v['custom_name']) for v in doc['videos']], [('S01E01', '720p'), ('S01E02', '1080p')])
+        again = await self.client.post('/api/post/bulk/publish', json={'groups': [item]})
+        self.assertEqual((await again.json())['results'][0]['status'], 'exists')
+        self.assertEqual(await self.posts.count_documents({}), 1)
+        listing = await (await self.client.get('/api/post/bulk/groups')).json()
+        self.assertTrue(listing['groups'][0]['published'])
+        page = await self.client.get('/post/' + result['post_id'])
+        self.assertIn('data-fid="bulk-e1"', await page.text())
+
+    async def test_bulk_posts_without_optional_details_can_be_edited_later(self):
+        item = await self._bulk_fixture()
+        del item['category'], item['description']
+        response = await self.client.post('/api/post/bulk/publish', json={'groups': [item]})
+        result = (await response.json())['results'][0]
+        self.assertEqual(result['status'], 'created')
+        pid = ObjectId(result['post_id'])
+        saved = await self.posts.find_one({'_id': pid})
+        self.assertEqual((saved['category'], saved['description']), ('', ''))
+        page = await self.client.get('/post/' + str(pid))
+        self.assertIn('data-fid="bulk-e1"', await page.text())
+        editor = await self.client.get('/admin/edit_post/' + str(pid))
+        html_body = await editor.text()
+        self.assertIn('<option value="" selected>Not set</option>', html_body)
+        self.assertNotIn('placeholder="Write a short description..." required', html_body)
+
+        async def update(category, description):
+            form = FormData()
+            for key, value in [('post_id', str(pid)), ('title', 'Reviewed title'),
+                               ('description', description), ('category', category)]:
+                form.add_field(key, value)
+            for video in saved['videos']:
+                for key, value in [('video_id', video['file_id']), ('video_heading', video['heading']),
+                                   ('video_name', video['custom_name'])]:
+                    form.add_field(key, value)
+            form.add_field('unused', b'x', filename='unused.txt')
+            return await self.client.post('/api/post/update', data=form, headers={'Accept': 'application/json'})
+
+        self.assertEqual((await update('', 'Added description')).status, 200)
+        doc = await self.posts.find_one({'_id': pid})
+        self.assertEqual((doc['category'], doc['description']), ('', 'Added description'))
+        self.assertEqual((await update('Web Series', 'Added description')).status, 200)
+        doc = await self.posts.find_one({'_id': pid})
+        self.assertEqual((doc['category'], doc['description']), ('Web Series', 'Added description'))
+        self.assertEqual(doc['source_group_id'], '31')
+        again = await self.client.post('/api/post/bulk/publish', json={'groups': [item]})
+        self.assertEqual((await again.json())['results'][0]['status'], 'exists')
+        self.assertEqual((await self.posts.find_one({'_id': pid}))['category'], 'Web Series')
+
+    async def test_normal_post_still_requires_description_when_updating(self):
+        pid = ObjectId()
+        await self.posts.insert_one({'_id': pid, 'title': 'Original', 'description': 'Kept', 'category': 'Movies'})
+        form = FormData()
+        for key, value in [('post_id', str(pid)), ('title', 'Original'), ('description', ''), ('category', 'Movies')]:
+            form.add_field(key, value)
+        form.add_field('unused', b'x', filename='unused.txt')
+        response = await self.client.post('/api/post/update', data=form, headers={'Accept': 'application/json'})
+        self.assertEqual(response.status, 400)
+        self.assertEqual((await self.posts.find_one({'_id': pid}))['description'], 'Kept')
+
+    async def test_bulk_accepts_blank_or_supplied_details_but_rejects_invalid_types(self):
+        item = await self._bulk_fixture()
+        for value in (None, [], {}):
+            for field in ('category', 'description'):
+                response = await self.client.post('/api/post/bulk/publish', json={'groups': [dict(item, **{field: value})]})
+                self.assertEqual(response.status, 400)
+        self.assertEqual(await self.posts.count_documents({}), 0)
+        response = await self.client.post('/api/post/bulk/publish', json={'groups': [dict(item, category='', description='')]})
+        self.assertEqual((await response.json())['results'][0]['status'], 'created')
+
+    async def test_bulk_simultaneous_requests_do_not_duplicate(self):
+        item = await self._bulk_fixture()
+        calls = [self.client.post('/api/post/bulk/publish', json={'groups': [item]}) for _ in range(2)]
+        replies = await asyncio.gather(*calls)
+        statuses = [(await r.json())['results'][0]['status'] for r in replies]
+        self.assertEqual(sorted(statuses), ['created', 'exists'])
+        self.assertEqual(await self.posts.count_documents({}), 1)
+
+    async def test_bulk_skips_missing_files_and_changed_groups(self):
+        item = await self._bulk_fixture(missing=True)
+        r = await self.client.post('/api/post/bulk/publish', json={'groups': [item]})
+        result = (await r.json())['results'][0]
+        self.assertEqual(result['status'], 'error')
+        self.assertIn('missing files', result['error'])
+        self.assertEqual(await self.posts.count_documents({}), 0)
+        await self.groups.update_one({'_id': '31'}, {'$set': {'name': 'Changed'}})
+        r = await self.client.post('/api/post/bulk/publish', json={'groups': [item]})
+        self.assertIn('changed', (await r.json())['results'][0]['error'])
+        self.assertEqual(await self.posts.count_documents({}), 0)
+
+    async def test_bulk_partial_failure_does_not_hide_success(self):
+        good = await self._bulk_fixture()
+        await self.groups.insert_one({'_id': '32', 'name': 'Empty', 'file_ids': []})
+        listing = await (await self.client.get('/api/post/bulk/groups')).json()
+        sig = next(g['signature'] for g in listing['groups'] if g['id'] == '32')
+        bad = dict(good, id='32', signature=sig)
+        r = await self.client.post('/api/post/bulk/publish', json={'groups': [good, bad]})
+        results = (await r.json())['results']
+        self.assertEqual([x['status'] for x in results], ['created', 'error'])
+        self.assertEqual(await self.posts.count_documents({}), 1)
+
+    async def test_bulk_does_not_publish_if_group_changes_during_snapshot(self):
+        item = await self._bulk_fixture()
+        original = post._post_group_snapshot
+        async def change_group(group):
+            snapshot = await original(group)
+            await self.groups.update_one({'_id': group['_id']}, {'$set': {'name': 'Changed during load'}})
+            return snapshot
+        with patch.object(post, '_post_group_snapshot', side_effect=change_group):
+            response = await self.client.post('/api/post/bulk/publish', json={'groups': [item]})
+        result = (await response.json())['results'][0]
+        self.assertEqual(result['status'], 'error')
+        self.assertIn('changed', result['error'])
+        self.assertEqual(await self.posts.count_documents({}), 0)
+
+    async def test_bulk_race_duplicate_key_is_reported_as_already_published(self):
+        from pymongo.errors import DuplicateKeyError
+        item = await self._bulk_fixture()
+        original_insert = self.posts.insert_one
+        async def concurrent_insert(doc):
+            await original_insert(doc)
+            raise DuplicateKeyError('simulated concurrent insert')
+        with patch.object(self.posts, 'insert_one', side_effect=concurrent_insert):
+            response = await self.client.post('/api/post/bulk/publish', json={'groups': [item]})
+        self.assertEqual((await response.json())['results'][0]['status'], 'exists')
+        self.assertEqual(await self.posts.count_documents({}), 1)
+
+    async def test_bulk_rejects_invalid_batch_without_writing_any_posts(self):
+        item = await self._bulk_fixture()
+        cases = [[], [item]*26, [item, item], [dict(item, category='unknown')],
+                 [dict(item, title='x'*251)], [dict(item, description='x'*4001)]]
+        for groups in cases:
+            response = await self.client.post('/api/post/bulk/publish', json={'groups': groups})
+            self.assertEqual(response.status, 400)
+        self.assertEqual(await self.posts.count_documents({}), 0)
+
+    async def test_bulk_existing_unrelated_post_id_is_never_overwritten(self):
+        item = await self._bulk_fixture()
+        await self.posts.insert_one({'_id': post._group_post_id(item['id']), 'title': 'Existing unrelated'})
+        listing = await (await self.client.get('/api/post/bulk/groups')).json()
+        self.assertTrue(listing['groups'][0]['conflict'])
+        r = await self.client.post('/api/post/bulk/publish', json={'groups': [item]})
+        self.assertIn('conflict', (await r.json())['results'][0]['error'])
+        self.assertEqual((await self.posts.find_one({}))['title'], 'Existing unrelated')
+
     async def test_inline_setup_signed_ranges_and_normal_download(self):
         await self.cols["primary"].insert_one({"_id": "stored-id", "file_ref": "telegram-ref", "file_name": "movie.mp4"})
         response = await self.client.post('/setup_stream', json={"file_id": "stored-id", "mode": "inline"})
@@ -765,23 +1126,32 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(render_template, 'get_media_info', AsyncMock(return_value=info)):
             watch = await render_template.media_watch(123)
         self.assertIn('brand-mark', watch)
-        self.assertIn('<span class="brand-mark" aria-hidden="true">F</span><span class="brand-word">FAST FINDER</span>', watch)
+        from web.brand import BRAND_MARKUP
+        self.assertIn(BRAND_MARKUP, watch)
+        self.assertIn('class="brand-symbol"', watch)
         self.assertNotIn('__BRAND_', watch)
         self.assertIn('Video.mp4', watch)
         with patch.object(stream, 'get_auth', AsyncMock(return_value=(None, None))):
             response = await self.client.get('/')
             landing = await response.text()
-        self.assertIn('<span class="brand-mark" aria-hidden="true">F</span><span class="brand-word">FAST FINDER</span>', landing)
+        self.assertIn(BRAND_MARKUP, landing)
         self.assertNotIn('__BRAND_', landing)
 
     def test_navigation_icons_keep_admin_permissions_and_labels(self):
         admin = build_page('Home', '', active_tab='dash', role='admin').text
         user = build_page('Home', '', active_tab='dash', role='user').text
-        for icon in ('🏠', '📝', '🎭', '📊', '⚙️', '🚪'):
-            self.assertIn(icon, admin)
+        for href, icon, label in (('/dashboard', '🏠', 'Home'), ('/posts', '📰', 'Posts'),
+                                  ('/playlists', '🎬', 'Playlists'), ('/actors', '🎭', 'Actors'),
+                                  ('/stats', '📊', 'Database Stats'), ('/admin/recycle', '🗑️', 'Recycle Bin'),
+                                  ('/profile', '⚙️', 'Profile Settings')):
+            self.assertIn(f'<a href="{href}" class="sb-link', admin)
+            self.assertIn(f'<span class="sb-icon" aria-hidden="true">{icon}</span><span>{label}</span>', admin)
+        self.assertIn('🚪', admin)
+        self.assertNotIn('href="/playlists"', user)
+        self.assertNotIn('href="/admin/recycle"', user)
         self.assertNotIn('href="/stats"', user)
         self.assertIn('href="/dashboard" class="sb-link active"', user)
-        self.assertIn('aria-label="FastFinder home"', admin)
+        self.assertIn('aria-label="YourX home"', admin)
 
     def test_shared_page_title_is_escaped_and_player_only_for_authenticated_users(self):
         admin = build_page('<script>bad</script>', '', role='admin').text

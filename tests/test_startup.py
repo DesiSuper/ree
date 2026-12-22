@@ -62,6 +62,20 @@ class StartupRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen[0], {"root": "plugins"})
         self.assertEqual(seen[1], {"root": "plugins"})
 
+    async def test_retry_with_only_security_guards_still_loads_plugins(self):
+        instance = self._instance()
+        seen = []
+        async def fake_start(client):
+            seen.append(client.plugins)
+            if len(seen) == 1:
+                client.dispatcher.groups = {-2: [object()]}
+                raise TimeoutError('before plugin loading')
+            return client
+        with patch('bot.Client.start', fake_start), patch('bot.AUTH_RETRY_DELAY', 0), \
+                patch('bot.asyncio.sleep', AsyncMock()):
+            await instance._start_telegram()
+        self.assertEqual(seen, [{'root': 'plugins'}, {'root': 'plugins'}])
+
     async def test_transport_failures_keep_retrying_until_telegram_recovers(self):
         instance = self._instance()
         calls = 0

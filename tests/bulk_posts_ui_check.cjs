@@ -1,0 +1,33 @@
+// Run against tests/group_ui_fixture.py with jsdom installed; writes only to that mock fixture.
+const assert = require('node:assert/strict');
+const {JSDOM,VirtualConsole} = require('jsdom');
+const base=process.env.ALL2_UI_URL||'http://127.0.0.1:8765';
+const wait=async fn=>{for(let i=0;i<200;i++){if(await fn())return;await new Promise(r=>setTimeout(r,20));}throw Error('Timed out waiting for bulk editor');};
+(async()=>{
+ const page=await fetch(base+'/admin/bulk_posts');assert.equal(page.status,200);
+ const dom=new JSDOM(await page.text(),{url:base+'/admin/bulk_posts',runScripts:'outside-only',virtualConsole:new VirtualConsole()});
+ const w=dom.window,d=w.document;let errors=[],requests=0,allow=false,submitted=null;w.addEventListener('error',e=>errors.push(e.message));
+ w.AbortController=AbortController;w.HTMLElement.prototype.scrollIntoView=function(){};
+ w.confirm=()=>allow;
+ w.fetch=(url,opts={})=>{if(opts.method==='POST'){requests++;submitted=JSON.parse(opts.body);}return fetch(new URL(url,base),opts);};
+ const script=Array.from(d.querySelectorAll('script')).find(s=>s.textContent.includes("$('bulkPublish').addEventListener"));assert.ok(script);w.eval(script.textContent);
+ const click=sel=>{let e=d.querySelector(sel);assert.ok(e,sel);e.click();};
+ click('#bulkLoadAll');await wait(()=>d.querySelectorAll('.bulk-row').length===2);
+ assert.ok(d.querySelector('#bulkCount').textContent.includes('all groups loaded'));
+ const cards=Array.from(d.querySelectorAll('.bulk-row'));
+ assert.equal(cards.filter(c=>c.querySelector('.bulk-check').checked).length,2);
+ assert.ok(cards.every(c=>!c.querySelector('.bulk-category')&&!c.querySelector('.bulk-description')));
+ const title=cards[0].querySelector('.bulk-title'), original=title.value;title.value='x'.repeat(251);
+ click('#bulkPublish');assert.ok(d.querySelector('#bulkNotice').textContent.includes('exceeds 250'));assert.equal(requests,0);
+ title.value=original;
+ click('#bulkPublish');assert.equal(requests,0,'cancelled confirmation must not publish');
+ click('.bulk-row .bulk-btn');await wait(()=>!cards[0].querySelector('.bulk-preview').hidden&&!cards[0].querySelector('.bulk-preview').textContent.includes('Loading'));
+ assert.ok(cards[0].querySelector('.bulk-preview').textContent.includes('720p'));
+ click('#bulkPublish');assert.equal(requests,0,'cancelled confirmation must not publish');
+ allow=true;click('#bulkPublish');await wait(()=>d.querySelector('#bulkNotice').textContent.includes('Processed 2/2'));
+ assert.equal(requests,1);assert.equal(cards.filter(c=>c.querySelector('.bulk-check').disabled).length,2);
+ assert.ok(submitted.groups.every(item=>!('category' in item)&&!('description' in item)));
+ const list=await (await fetch(base+'/api/post/bulk/groups')).json();assert.ok(list.groups.every(g=>g.published));
+ const posts=await (await fetch(base+'/api/posts/search?q=The%20Long%20Way%20Home')).json();
+ assert.ok(posts,'post search remains available');assert.deepEqual(errors,[]);console.log('Bulk post DOM integration passed');dom.window.close();
+})().catch(e=>{console.error(e);process.exitCode=1;});

@@ -13,7 +13,7 @@ class script(object):
 <blockquote><b><i>⚡ Superfast Direct Download Links</i></b></blockquote>
 <blockquote><b><i>🛡️ Auto Delete Queue (Restart Proof)</i></b></blockquote>"""
 
-    STATUS_TXT = """<b>🤖 Fast Finder System Telemetry</b>
+    STATUS_TXT = """<b>🤖 YourX System Telemetry</b>
 
 <b>👥 <u>Network Dynamics:</u></b>
 <blockquote><b>🤵 Users:</b> <code>{}</code>
@@ -40,24 +40,6 @@ class script(object):
 <blockquote><b>🖼️ Global Thumbs:</b> <code>{}</code>
 <b>⏱️ Uptime:</b> <code>{}</code></blockquote>"""
 
-    USER_STATUS_TXT = """<b>📊 Fast Finder Global Library</b>
-
-<b>🗄️ <u>Content Vault:</u></b>
-<blockquote><b>🚀 Total Titles:</b> <code>{}</code>
-<b>🟢 Primary:</b> <code>{}</code>
-<b>🔵 Cloud:</b> <code>{}</code>
-<b>🟠 Archive:</b> <code>{}</code>
-<b>🌟 Master (Unique):</b> <code>{}</code></blockquote>
-
-<b>🗂️ <u>Universal Directory:</u></b>
-<blockquote><b>🌟 Total Profiles:</b> <code>{}</code>
-<b>🎭 Actors:</b> <code>{}</code>
-<b>📱 Apps:</b> <code>{}</code>
-<b>🌐 Websites:</b> <code>{}</code></blockquote>
-
-<b>📝 <u>Posts Published:</u></b> <code>{}</code>
-
-<b>⏱️ System Running Since:</b> <code>{}</code>"""
 
     NEW_GROUP_TXT = """<b>#NewGroup 👥\n\n• Title: {}\n• ID: <code>{}</code>\n• Username: {}\n• Total Members: <code>{}</code></b>"""
 
@@ -102,7 +84,7 @@ Choose a category below. 👇</b>"""
         if (Path(__file__).parent / "plugins" / "temp" / "repair_library_TEMP.py").is_file() else "",
     )
 
-    USER_COMMAND_TXT = """<blockquote><b>👨‍💻 <u>Bot User Commands:</u> 👇</b></blockquote>
+    COMMON_COMMAND_TXT = """<blockquote><b>👨‍💻 <u>Common Commands:</u> 👇</b></blockquote>
 
 • /start - Main menu
 • /id - User & Chat ID

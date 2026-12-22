@@ -1218,3 +1218,32 @@ class AutoDeleteStreamProtectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn((commands.BIN_CHANNEL, 777, 21600), calls)
         self.assertIn((5, 88, 3600), calls)
         self.assertIn((5, 89, 3600), calls)
+
+
+class AuthBucketCapacityTests(unittest.TestCase):
+    def setUp(self):
+        login_routes._AUTH_BUCKETS.clear()
+        login_routes._AUTH_BUCKET_WINDOWS.clear()
+
+    def tearDown(self):
+        login_routes._AUTH_BUCKETS.clear()
+        login_routes._AUTH_BUCKET_WINDOWS.clear()
+
+    def test_capacity_preserves_limits_and_each_window(self):
+        with patch.object(login_routes, '_AUTH_BUCKET_LIMIT', 2), \
+                patch.object(login_routes.time, 'time', return_value=1000):
+            login_routes._record_hit('reg_tg:1', 600)
+            login_routes._record_hit('login_ip:1', 300)
+        with patch.object(login_routes, '_AUTH_BUCKET_LIMIT', 2), \
+                patch.object(login_routes.time, 'time', return_value=1400):
+            # A login cleanup must not expire a ten-minute registration limit.
+            self.assertFalse(login_routes._is_throttled('new', 1, 300))
+            self.assertTrue(login_routes._is_throttled('reg_tg:1', 1, 600))
+            login_routes._record_hit('new', 300)
+            self.assertTrue(login_routes._is_throttled('another', 1, 300))
+            login_routes._record_hit('another', 300)
+            self.assertEqual(set(login_routes._AUTH_BUCKETS), {'reg_tg:1', 'new'})
+        with patch.object(login_routes, '_AUTH_BUCKET_LIMIT', 2), \
+                patch.object(login_routes.time, 'time', return_value=1600):
+            self.assertFalse(login_routes._is_throttled('another', 1, 300))
+            self.assertNotIn('reg_tg:1', login_routes._AUTH_BUCKETS)

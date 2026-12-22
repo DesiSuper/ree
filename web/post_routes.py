@@ -1,9 +1,10 @@
-import io, time, html, re
+import io, time, html, re, hashlib
 from urllib.parse import urlencode, urlsplit
 import asyncio
 import aiohttp
 from aiohttp import web
 from bson.objectid import ObjectId
+from pymongo.errors import DuplicateKeyError
 from utils import temp
 from info import MEDIA_STORAGE_CHANNEL
 from database.ia_filterdb import posts as posts_col
@@ -11,6 +12,8 @@ from web.web_assets import build_page, get_auth, fast_json, DIRECTORY_CSS, DEFAU
 from web.post_editor import build_post_editor, post_image_src
 from web.catalog_cards import render_catalog_card
 from web.catalog_search import CATALOG_PAGE_SIZE, catalog_page
+from web import search_api
+from web.grouping import group_type, order_series
 
 post_routes = web.RouteTableDef()
 
@@ -48,6 +51,219 @@ async def create_post_page(req):
         return web.HTTPFound('/dashboard')
     body = build_post_editor(err=req.query.get('err', ''), msg=req.query.get('msg', ''))
     return build_page("Create Post", body, "", "posts", role)
+
+
+async def _post_group_snapshot(group):
+    """Build the same editable snapshot for single and bulk post creation."""
+    gid = str(group['_id'])
+    ids = list(dict.fromkeys(str(fid) for fid in (group.get('file_ids') or []) if fid))
+    if len(ids) > 1000:
+        raise ValueError('This group has more than 1000 files; add files manually instead.')
+    remaining, docs, doc_sources = set(ids), {}, {}
+    columns = search_api.FILE_COLLECTIONS
+    # Prefer the canonical Master record, then find any missing source copies.
+    for name in sorted(columns, key=lambda value: value != 'master'):
+        if not remaining:
+            break
+        async for doc in columns[name].find({'_id': {'$in': list(remaining)}}, search_api.FILE_PROJECTION):
+            docs[doc['_id']] = doc
+            doc_sources[doc['_id']] = name
+            remaining.discard(doc['_id'])
+    live = [{'file_id': fid, 'name': str(docs[fid].get('file_name') or 'Untitled file')}
+            for fid in ids if fid in docs]
+    kind = group_type(group)
+    if kind == 'series':
+        live = order_series(live, group)
+    else:
+        live.sort(key=lambda row: (search_api._switch_quality(docs[row['file_id']])[0], row['name'].casefold()))
+    files = []
+    for row in live:
+        _, quality = search_api._switch_quality(docs[row['file_id']])
+        heading = (row.get('episode_label') or row['name']) if kind == 'series' else 'Download Links'
+        files.append({'file_id': row['file_id'], 'name': row['name'], 'heading': heading,
+                      'label': quality or ('Play' if kind == 'series' else row['name'])})
+    cover = str(group.get('thumb_url') or '')
+    if not post_image_src(cover):
+        cover = ''
+        selected_fid, selected_col = group.get('thumb_fid'), group.get('thumb_col')
+        if selected_fid in docs and selected_col in columns:
+            # Respect the selected collection: its poster can differ from Master.
+            selected_doc = await columns[selected_col].find_one(
+                {'_id': selected_fid}, search_api.FILE_PROJECTION)
+            if selected_doc:
+                cover = str(selected_doc.get('thumb_url') or '')
+                if not post_image_src(cover):
+                    params = urlencode({'file_id': selected_fid, 'col': selected_col,
+                                        'v': search_api._thumb_version(selected_doc)})
+                    cover = '/api/thumb?' + params
+        if not cover and live:
+            # Match the dashboard's representative: first series item or
+            # highest-quality version. The thumbnail endpoint can warm it later.
+            if kind == 'series':
+                choices = live
+            else:
+                known = [row for row in live if search_api._switch_quality(docs[row['file_id']])[0] < 10 ** 9]
+                unknown = [row for row in live if search_api._switch_quality(docs[row['file_id']])[0] >= 10 ** 9]
+                choices = list(reversed(known)) + unknown
+            for row in choices:
+                fid = row['file_id']
+                doc = docs[fid]
+                thumb = str(doc.get('thumb_url') or '')
+                if post_image_src(thumb):
+                    cover = thumb
+                    break
+                if thumb != 'NO_THUMB':
+                    params = urlencode({'file_id': fid, 'col': doc_sources[fid],
+                                        'v': search_api._thumb_version(doc)})
+                    cover = '/api/thumb?' + params
+                    break
+    return {'group': {'id': gid, 'name': search_api._display_group_name(group, docs.values()),
+                      'type': kind, 'cover': cover}, 'videos': files, 'missing': len(remaining)}
+
+
+@post_routes.get('/api/post/group')
+async def api_post_group(req):
+    role, _ = await get_auth(req)
+    if role != 'admin':
+        return web.json_response({'error': 'Admin only.'}, status=403, dumps=fast_json)
+    gid = str(req.query.get('id') or '').strip().lstrip('#')
+    if not re.fullmatch(r'[0-9]{1,64}', gid):
+        return web.json_response({'error': 'Invalid group number.'}, status=400, dumps=fast_json)
+    try:
+        group = await search_api.groups.find_one({'_id': gid})
+        if not group:
+            return web.json_response({'error': 'Group not found. Search again.'}, status=404, dumps=fast_json)
+        data = await _post_group_snapshot(group)
+        return web.json_response(data, dumps=fast_json, headers={'Cache-Control': 'no-store'})
+    except ValueError as exc:
+        return web.json_response({'error': str(exc)}, status=400, dumps=fast_json)
+    except Exception:
+        search_api.logger.exception('Could not prepare post group')
+        return web.json_response({'error': 'Could not load the group. Please retry.'}, status=503, dumps=fast_json)
+
+BULK_POST_PAGE_SIZE = 50
+BULK_POST_LIMIT = 25
+POST_CATEGORIES = {'Movies', 'Web Series', 'App Video', 'Porn'}
+
+
+def _group_post_id(gid):
+    # The Mongo _id unique index makes simultaneous attempts and retries safe,
+    # without depending on a separately-created index or a process-local lock.
+    return ObjectId(hashlib.sha256(('group-post-v1:' + gid).encode()).digest()[:12])
+
+
+@post_routes.get('/admin/bulk_posts')
+async def bulk_posts_page(req):
+    role, _ = await get_auth(req)
+    if role != 'admin':
+        return web.HTTPFound('/dashboard')
+    from web.bulk_post_editor import build_bulk_post_editor
+    return build_page('Group posts', build_bulk_post_editor(), '', 'posts', role)
+
+
+@post_routes.get('/api/post/bulk/groups')
+async def api_bulk_post_groups(req):
+    role, _ = await get_auth(req)
+    if role != 'admin':
+        return web.json_response({'error': 'Admin only.'}, status=403, dumps=fast_json)
+    after = str(req.query.get('after') or '')
+    if after and not re.fullmatch(r'[0-9]{1,64}', after):
+        return web.json_response({'error': 'Invalid cursor.'}, status=400, dumps=fast_json)
+    try:
+        flt = {'_id': {'$gt': after}} if after else {}
+        groups = await search_api.groups.find(flt).sort('_id', 1).limit(BULK_POST_PAGE_SIZE + 1).to_list(length=BULK_POST_PAGE_SIZE + 1)
+        page = groups[:BULK_POST_PAGE_SIZE]
+        ids = [_group_post_id(str(group['_id'])) for group in page]
+        existing = {p['_id']: p async for p in posts_col.find({'_id': {'$in': ids}}, {'source_group_id': 1})}
+        rows = []
+        for group in page:
+            gid = str(group['_id'])
+            prior = existing.get(_group_post_id(gid))
+            rows.append({'id': gid, 'name': search_api._display_group_name(group), 'type': group_type(group),
+                         'count': len(set(group.get('file_ids') or [])),
+                         'signature': search_api._group_preview_signature(group),
+                         'published': bool(prior and prior.get('source_group_id') == gid),
+                         'conflict': bool(prior and prior.get('source_group_id') != gid)})
+        return web.json_response({'groups': rows, 'next': str(page[-1]['_id']) if len(groups) > BULK_POST_PAGE_SIZE and page else ''},
+                                 dumps=fast_json, headers={'Cache-Control': 'no-store'})
+    except Exception:
+        search_api.logger.exception('Could not list groups for bulk posts')
+        return web.json_response({'error': 'Could not load groups. Please retry.'}, status=503, dumps=fast_json)
+
+
+@post_routes.post('/api/post/bulk/publish')
+async def api_bulk_post_publish(req):
+    role, _ = await get_auth(req)
+    if role != 'admin':
+        return web.json_response({'error': 'Admin only.'}, status=403, dumps=fast_json)
+    try:
+        data = await req.json()
+        items = data.get('groups') if isinstance(data, dict) else None
+        if not isinstance(items, list) or not 1 <= len(items) <= BULK_POST_LIMIT:
+            raise ValueError('Select 1 to 25 groups per request.')
+        seen = set()
+        for item in items:
+            if not isinstance(item, dict):
+                raise ValueError('Invalid group details.')
+            gid, title, signature = (item.get(k) for k in ('id', 'title', 'signature'))
+            category, description = item.get('category', ''), item.get('description', '')
+            if not isinstance(gid, str) or not re.fullmatch(r'[0-9]{1,64}', gid) or gid in seen:
+                raise ValueError('Invalid or duplicate group number.')
+            if not isinstance(title, str) or not title.strip() or len(title) > 250:
+                raise ValueError('Every group needs a title (up to 250 characters).')
+            if not isinstance(category, str) or (category and category not in POST_CATEGORIES):
+                raise ValueError('Invalid category.')
+            if not isinstance(description, str) or len(description) > 4000:
+                raise ValueError('Invalid description.')
+            if not isinstance(signature, str) or not re.fullmatch(r'[0-9a-f]{64}', signature):
+                raise ValueError('Group review expired. Reload and review the group again.')
+            seen.add(gid)
+    except (ValueError, TypeError):
+        return web.json_response({'error': 'Invalid selection. Check the selected groups and titles.'}, status=400, dumps=fast_json)
+    except Exception:
+        return web.json_response({'error': 'Invalid request.'}, status=400, dumps=fast_json)
+
+    results = []
+    for item in items:
+        gid = item['id']
+        oid = _group_post_id(gid)
+        try:
+            prior = await posts_col.find_one({'_id': oid}, {'source_group_id': 1})
+            if prior:
+                if prior.get('source_group_id') != gid:
+                    raise ValueError('Post ID conflict. Create this post manually.')
+                results.append({'id': gid, 'status': 'exists', 'post_id': str(oid)})
+                continue
+            group = await search_api.groups.find_one({'_id': gid})
+            if not group or search_api._group_preview_signature(group) != item['signature']:
+                raise ValueError('Group changed or was deleted. Reload and review it again.')
+            snapshot = await _post_group_snapshot(group)
+            if snapshot['missing'] or not snapshot['videos']:
+                raise ValueError('Group has missing files or no available videos. Review it manually.')
+            # Re-read before writing so a group edited during file lookup is not silently used.
+            fresh = await search_api.groups.find_one({'_id': gid})
+            if not fresh or search_api._group_preview_signature(fresh) != item['signature']:
+                raise ValueError('Group changed while loading. Reload and review it again.')
+            post_data = {'_id': oid, 'source_group_id': gid, 'title': item['title'].strip(),
+                         'description': item.get('description', '').strip(), 'category': item.get('category', ''),
+                         'cover_image': snapshot['group']['cover'], 'screenshots': [], 'tags': [],
+                         'videos': [{'file_id': v['file_id'], 'heading': v['heading'], 'custom_name': v['label']}
+                                    for v in snapshot['videos']], 'created_at': int(time.time())}
+            try:
+                await posts_col.insert_one(post_data)
+            except DuplicateKeyError:
+                prior = await posts_col.find_one({'_id': oid}, {'source_group_id': 1})
+                if not prior or prior.get('source_group_id') != gid:
+                    raise ValueError('Post ID conflict. Create this post manually.')
+                results.append({'id': gid, 'status': 'exists', 'post_id': str(oid)})
+            else:
+                results.append({'id': gid, 'status': 'created', 'post_id': str(oid)})
+        except ValueError as exc:
+            results.append({'id': gid, 'status': 'error', 'error': str(exc)})
+        except Exception:
+            search_api.logger.exception('Could not create post for group %s', gid)
+            results.append({'id': gid, 'status': 'error', 'error': 'Could not create post. Retry this group.'})
+    return web.json_response({'results': results}, dumps=fast_json, headers={'Cache-Control': 'no-store'})
 
 
 @post_routes.get('/admin/edit_post/{id}')
@@ -138,7 +354,7 @@ async def process_multipart_post(req, action="publish"):
              if all_results[0]: post_data["cover_image"] = all_results[0][0]
 
     post_data["screenshots"].extend(uploaded_screenshots)
-    if not post_data["title"] or not post_data["description"]:
+    if not post_data["title"] or (action == 'publish' and not post_data["description"]):
         raise ValueError('Title and description are required.')
     if not (len(temp_v_ids) == len(temp_v_headings) == len(temp_v_names)):
         raise ValueError('A selected video is incomplete. Check its episode and label.')
@@ -183,6 +399,8 @@ async def api_update_post(req):
         oid = ObjectId(post_id)
         old_post = await posts_col.find_one({"_id": oid})
         if not old_post: return _post_result(req, '/posts', 'Post not found.', 404)
+        if not old_post.get('source_group_id') and not post_data.get('description'):
+            return _post_result(req, '/posts', 'Title and description are required.')
         if not post_data.get("cover_image") and old_post.get("cover_image"):
             post_data["cover_image"] = old_post["cover_image"]
         result = await posts_col.update_one({"_id": oid}, {"$set": post_data})
@@ -204,6 +422,9 @@ async def api_delete_post(req):
 
 @post_routes.get('/api/post/photo')
 async def get_post_photo(req):
+    role, _ = await get_auth(req)
+    if role != "admin":
+        return web.Response(status=403, headers={"Cache-Control": "no-store"})
     tg_id = req.query.get("id")
     if not tg_id: return web.Response(status=400)
     try:
@@ -211,7 +432,7 @@ async def get_post_photo(req):
         if not file_data: return web.Response(status=404)
         body_bytes = file_data.getvalue()
         file_data.close()
-        return web.Response(body=body_bytes, content_type="image/jpeg", headers={"Cache-Control": "public, max-age=31536000"})
+        return web.Response(body=body_bytes, content_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
     except: return web.Response(status=500)
 
 @post_routes.get('/posts')
@@ -222,7 +443,12 @@ async def posts_directory_page(req):
     all_posts, has_next_init = await catalog_page(posts_col, {})
 
     admin_btn = '''<button onclick="window.location.href='/admin/create_post'" style="background:var(--accent); color:#fff; border:none; padding:10px 15px; border-radius:8px; font-weight:800; cursor:pointer; font-size:13px; flex:1; min-width:130px; box-shadow:0 4px 15px rgba(229,9,20,0.3); transition:0.2s;">➕ Create</button>''' if role == 'admin' else ""
+    if role == 'admin':
+        admin_btn += '<button onclick="window.location.href=\'/admin/bulk_posts\'" style="background:var(--bg3);color:var(--text);border:1px solid var(--border);padding:10px 15px;border-radius:8px;font-weight:800;cursor:pointer;font-size:13px;flex:1;min-width:130px;">⚡ Group posts</button>'
 
+
+    needs_details_option = ('<div class="cdd-item" onclick="pickPostCat(\'__needs_details\', \'Needs details\', event)">Needs details</div>'
+                            if role == 'admin' else '')
     search_ui = f'''
     {DIRECTORY_CSS}
     
@@ -247,6 +473,8 @@ async def posts_directory_page(req):
                     <div class="cdd-item" onclick="pickPostCat('Web Series', '📺 Web Series', event)">📺 Web Series</div>
                     <div class="cdd-item" onclick="pickPostCat('App Video', '📱 App Video', event)">📱 App Video</div>
                     <div class="cdd-item" onclick="pickPostCat('Porn', '🔞 Porn', event)">🔞 Porn</div>
+                    <div class="cdd-item" onclick="pickPostCat('Uncategorized', 'Uncategorized', event)">Uncategorized</div>
+                    {needs_details_option}
                 </div>
             </div>
             {admin_btn}
@@ -284,7 +512,7 @@ async def posts_directory_page(req):
             pOff = parseInt(sessionStorage.getItem('ff_post_off') || "0");
             pPage = parseInt(sessionStorage.getItem('ff_post_page') || "1");
 
-            const catMap = {{'All':'All', 'Movies':'🎬 Movies', 'Web Series':'📺 Web Series', 'App Video':'📱 App Video', 'Porn':'🔞 Porn'}};
+            const catMap = {{'All':'All', 'Movies':'🎬 Movies', 'Web Series':'📺 Web Series', 'App Video':'📱 App Video', 'Porn':'🔞 Porn', 'Uncategorized':'Uncategorized', '__needs_details':'Needs details'}};
             const viewMap = {{'poster':'🖼️ Poster', 'text':'📄 Text'}};
             document.getElementById('post_cat_lbl').innerText = catMap[currentPCat] || 'All';
             document.getElementById('post_view_lbl').innerText = viewMap[currentPView] || viewMap['{DEFAULT_CATALOG_MODE}'];
@@ -390,7 +618,12 @@ async def api_posts_search(req):
         safe_q = re.escape(q)
         query["$or"] = [{"title": {"$regex": safe_q, "$options": "i"}}, {"tags": {"$regex": safe_q, "$options": "i"}}]
 
-    if category and category != "All":
+    if category == "__needs_details" and role == 'admin':
+        query["$and"] = [{"$or": [{"category": {"$in": ["", None, "Uncategorized"]}},
+                                  {"description": {"$in": ["", None]}}]}]
+    elif category == "Uncategorized":
+        query["category"] = {"$in": ["", None, "Uncategorized"]}
+    elif category and category != "All":
         query["category"] = category
 
     try:

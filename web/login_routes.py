@@ -13,6 +13,8 @@ login_routes = web.RouteTableDef()
 
 MIN_PASSWORD_LEN = 6
 _AUTH_BUCKETS = {}
+_AUTH_BUCKET_WINDOWS = {}
+_AUTH_BUCKET_LIMIT = 4000
 _client_ip = get_client_ip
 
 
@@ -20,29 +22,44 @@ def _prune_bucket(key, window):
     now = time.time()
     q = _AUTH_BUCKETS.get(key)
     if q is None:
+        _AUTH_BUCKET_WINDOWS.pop(key, None)
         return None
     while q and now - q[0] >= window:
         q.popleft()
     if not q:
         _AUTH_BUCKETS.pop(key, None)
+        _AUTH_BUCKET_WINDOWS.pop(key, None)
         return None
     return q
 
 
+def _prune_all_buckets():
+    # Login uses five-minute windows, registration/reset ten-minute windows.
+    # Never prune one bucket using the duration of an unrelated request.
+    for key in list(_AUTH_BUCKETS):
+        _prune_bucket(key, _AUTH_BUCKET_WINDOWS.get(key, 600))
+
+
 def _is_throttled(key, limit, window):
     q = _prune_bucket(key, window)
-    return bool(q and len(q) >= limit)
+    if q is not None:
+        return len(q) >= limit
+    if len(_AUTH_BUCKETS) >= _AUTH_BUCKET_LIMIT:
+        _prune_all_buckets()
+    # At capacity, fail closed for new identities rather than erasing every
+    # active limit and allowing an attacker to reset everyone else's counter.
+    return len(_AUTH_BUCKETS) >= _AUTH_BUCKET_LIMIT
 
 
 def _record_hit(key, window):
-    if len(_AUTH_BUCKETS) > 4000 and key not in _AUTH_BUCKETS:
-        for k in list(_AUTH_BUCKETS):
-            _prune_bucket(k, window)
-        if len(_AUTH_BUCKETS) > 4000:
-            _AUTH_BUCKETS.clear()
     q = _AUTH_BUCKETS.get(key)
     if q is None:
+        if len(_AUTH_BUCKETS) >= _AUTH_BUCKET_LIMIT:
+            _prune_all_buckets()
+        if len(_AUTH_BUCKETS) >= _AUTH_BUCKET_LIMIT:
+            return
         q = _AUTH_BUCKETS[key] = deque()
+        _AUTH_BUCKET_WINDOWS[key] = window
     q.append(time.time())
 
 
@@ -71,7 +88,9 @@ async def api_login_user(req):
             return web.HTTPFound('/login?err=Sirf bot admin hi login kar sakta hai.')
         if int(user['tg_id']) in temp.BANNED_USERS:
             return web.HTTPFound('/login?err=This account is suspended.')
-        _AUTH_BUCKETS.pop(f"login:{ip}:{email}", None)
+        key = f"login:{ip}:{email}"
+        _AUTH_BUCKETS.pop(key, None)
+        _AUTH_BUCKET_WINDOWS.pop(key, None)
         await web_db.col.update_one(
             {"tg_id": user['tg_id']},
             {"$set": {"last_login": get_local_now()}}
@@ -207,7 +226,7 @@ async def api_forgot_password(req):
         pass
     if otp:
         try:
-            await temp.BOT.send_message(tg_id, f"🔐 **Fast Finder Password Reset**\n\nYour Password Reset OTP is: `{otp}`\n\nValid for 10 minutes. Do not share!")
+            await temp.BOT.send_message(tg_id, f"🔐 **YourX Password Reset**\n\nYour Password Reset OTP is: `{otp}`\n\nValid for 10 minutes. Do not share!")
         except Exception as e:
             logger.warning(f"Forgot-password OTP DM failed for {tg_id}: {e}")
     return web.HTTPFound('/forgot_password?msg=If that Telegram ID is registered and can receive bot messages, an OTP has been sent to your Telegram.')
@@ -221,6 +240,8 @@ async def api_reset_password(req):
             raise ValueError
     except (TypeError, ValueError):
         return web.HTTPFound('/forgot_password?err=Invalid Input')
+    if tg_id not in ADMINS:
+        return web.HTTPFound('/forgot_password?err=Sirf bot admin hi account use kar sakta hai.')
     new_password = d.get('new_password') or ''
     if len(new_password) < MIN_PASSWORD_LEN:
         return web.HTTPFound(f'/forgot_password?err=Password must be at least {MIN_PASSWORD_LEN} characters')

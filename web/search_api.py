@@ -32,7 +32,9 @@ from media_probe import probe_telegram_file, should_probe_media
 from database.users_chats_db import db
 from web.web_assets import get_auth as web_get_auth, get_client_ip, fast_json, fast_json_response, DEFAULT_MEDIA_MODE
 from web.media_cards import MEDIA_CARD_JS
-from web.brand import BRAND_MARKUP, BRAND_CSS
+from web.playlist_picker import PLAYLIST_PICKER
+from web.brand import BRAND_MARKUP, BRAND_CSS, FAVICON_LINKS
+from web.theme import THEME_TOKENS, MINI_SKIN
 from web.player_assets import PLAYER_UI
 from web.grouping import (AUTO_QUALITY_MAX, AUTO_SERIES_MAX, GROUP_TYPES,
                           ambiguous_episode, ambiguous_release, auto_group_plan, duration_seconds, episode_identity, filename_release_label, group_type,
@@ -863,11 +865,17 @@ async def _mark_files(ids, gid, expected_gid=None, suppress_auto=False, strict=F
 async def _live_group_files(ids):
     ids = list(dict.fromkeys(i for i in ids if i))
     rows, runtimes, blocked = {}, defaultdict(set), set()
+    async def read_collection(col, batch):
+        projection = {"file_name": 1, "duration": 1, "duration_seconds": 1, "group_auto_excluded": 1}
+        return [doc async for doc in col.find({"_id": {"$in": batch}}, projection)]
+
     for start in range(0, len(ids), 1000):
         batch = ids[start:start + 1000]
-        for col in FILE_COLLECTIONS.values():
-            projection = {"file_name": 1, "duration": 1, "duration_seconds": 1, "group_auto_excluded": 1}
-            async for doc in col.find({"_id": {"$in": batch}}, projection):
+        # Read the independent collections concurrently, but merge in their
+        # original order so filename precedence and conflict handling stay intact.
+        pages = await asyncio.gather(*(read_collection(col, batch) for col in FILE_COLLECTIONS.values()))
+        for docs in pages:
+            for doc in docs:
                 fid = doc["_id"]
                 rows.setdefault(fid, {"_id": fid, "file_name": str(doc.get("file_name") or "")})
                 seconds = duration_seconds(doc)
@@ -1846,6 +1854,9 @@ def _thumb_rate_limited(req) -> bool:
 
 @search_routes.get("/api/thumb")
 async def get_telegram_thumb(req):
+    role, _ = await get_user_role(req)
+    if role != "admin":
+        return web.Response(status=403, headers={"Cache-Control": "no-store"})
     fid = req.query.get("file_id")
     col_name = req.query.get("col", "primary").lower()
     is_retry = req.query.get("retry", "false").lower() == "true"
@@ -1858,7 +1869,7 @@ async def get_telegram_thumb(req):
 
     headers = {
         "Content-Disposition": 'inline; filename="poster.jpg"',
-        "Cache-Control": "max-age=86400"
+        "Cache-Control": "private, no-store"
     }
 
     res = await _get_or_fetch_thumb(fid, col_name=col_name, is_retry=is_retry, version=req.query.get("v", ""))
@@ -2971,6 +2982,9 @@ async def api_group_update(req):
 
 @search_routes.get("/api/actor_suggest")
 async def api_actor_suggest(req):
+    role, _ = await get_user_role(req)
+    if role != "admin":
+        return web.json_response({"error": "Admin only."}, status=403, dumps=fast_json)
     q = str(req.rel_url.query.get("q") or "").strip()
     if not q:
         return web.json_response({"items": []}, dumps=fast_json)
@@ -3139,6 +3153,9 @@ async def api_group_upload_thumb(req):
 
 @search_routes.get("/api/group/thumb")
 async def api_group_thumb(req):
+    role, _ = await get_user_role(req)
+    if role != "admin":
+        return web.Response(status=403, headers={"Cache-Control": "no-store"})
     gid = req.query.get("gid", "").strip()
     if not gid:
         return web.Response(status=400)
@@ -3148,7 +3165,7 @@ async def api_group_thumb(req):
     if not img:
         return web.Response(status=404)
     return web.Response(body=img, content_type="image/jpeg",
-                        headers={"Content-Disposition": 'inline; filename="poster.jpg"', "Cache-Control": "max-age=86400"})
+                        headers={"Content-Disposition": 'inline; filename="poster.jpg"', "Cache-Control": "private, no-store"})
 
 
 async def _get_or_fetch_group_thumb(gid, cache_key):
@@ -3298,5 +3315,7 @@ async def miniapp_page(req):
         html_src = f.read()
     html_src = (html_src.replace("__DEFAULT_MEDIA_MODE__", DEFAULT_MEDIA_MODE).replace("__MEDIA_CARD_JS__", MEDIA_CARD_JS)
                 .replace("__BRAND_CSS__", BRAND_CSS).replace("__BRAND_MARKUP__", BRAND_MARKUP)
-                .replace("__PLAYER_UI__", PLAYER_UI))
+                .replace("__FAVICON_LINKS__", FAVICON_LINKS)
+                .replace("__THEME_TOKENS__", THEME_TOKENS).replace("__MINI_SKIN__", MINI_SKIN)
+                .replace("__PLAYLIST_PICKER__", PLAYLIST_PICKER).replace("__PLAYER_UI__", PLAYER_UI))
     return web.Response(text=html_src, content_type="text/html", charset="utf-8")

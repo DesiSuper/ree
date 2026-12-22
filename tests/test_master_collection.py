@@ -1,3 +1,4 @@
+import asyncio
 import os
 import unittest
 from types import SimpleNamespace
@@ -146,6 +147,38 @@ class MasterCollectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(await self.cols["primary"].find_one({"_id": "a"}))
         self.assertIsNotNone(await self.cols["master"].find_one({"_id": "a"}))
 
+    async def test_restore_existing_other_copy_updates_master_source_tags(self):
+        await self._seed("primary", "a")
+        await self._seed("cloud", "a")
+        await db_layer.sync_master_collection()
+        self.assertTrue(await db_layer.delete_single_file("a", "cloud"))
+        self.assertEqual((await self.cols["master"].find_one({"_id": "a"}))["sources"], ["primary"])
+        entry = await self.recycle.find_one({"file_id": "a", "source_col": "cloud"})
+        self.assertTrue((await db_layer.restore_recycle_file(entry["_id"]))["ok"])
+        self.assertIsNotNone(await self.cols["cloud"].find_one({"_id": "a"}))
+        self.assertEqual(set((await self.cols["master"].find_one({"_id": "a"}))["sources"]), {"primary", "cloud"})
+
+    async def test_restore_copy_preserves_current_hidden_catalog_state(self):
+        await self._seed("primary", "a")
+        await self._seed("cloud", "a")
+        await db_layer.sync_master_collection()
+        self.assertTrue(await db_layer.delete_single_file("a", "primary"))
+        entry = await self.recycle.find_one({"file_id": "a", "source_col": "primary"})
+        self.assertTrue(await db_layer.hide_from_master("a"))
+        self.assertTrue((await db_layer.restore_recycle_file(entry["_id"]))["ok"])
+        self.assertTrue((await self.cols["primary"].find_one({"_id": "a"}))["master_hidden"])
+        self.assertIsNone(await self.cols["master"].find_one({"_id": "a"}))
+
+    async def test_restore_copy_uses_unhidden_state_of_live_copy(self):
+        await self._seed("primary", "a", master_hidden=True)
+        await self._seed("cloud", "a", master_hidden=True)
+        self.assertTrue(await db_layer.delete_single_file("a", "primary"))
+        entry = await self.recycle.find_one({"file_id": "a", "source_col": "primary"})
+        await self.cols["cloud"].update_one({"_id": "a"}, {"$unset": {"master_hidden": ""}})
+        self.assertTrue((await db_layer.restore_recycle_file(entry["_id"]))["ok"])
+        self.assertNotIn("master_hidden", await self.cols["primary"].find_one({"_id": "a"}))
+        self.assertEqual((await self.cols["master"].find_one({"_id": "a"}))["sources"], ["primary"])
+
     async def test_restore_with_live_mirror_only_counts_real_source_copies(self):
         await self._seed("master", "ghost")
         await self.recycle.insert_one({
@@ -167,6 +200,55 @@ class MasterCollectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(by_id), {"m1", "s1"})
         self.assertEqual(by_id["m1"]["source_col"], "master")
         self.assertEqual(by_id["s1"]["source_col"], "cloud")
+
+    async def test_file_copy_presence_reads_overlap_and_keep_source_tags(self):
+        await self._seed('master', 'a', 'Master name')
+        ready = asyncio.Event()
+        started = []
+        class Source:
+            def __init__(self, name, found):
+                self.name, self.found = name, found
+            def find(self, query, projection):
+                async def cursor():
+                    started.append(self.name)
+                    if len(started) == 3:
+                        ready.set()
+                    await ready.wait()
+                    if self.found:
+                        yield {'_id': 'a'}
+                return cursor()
+        sources = {'primary': Source('primary', True), 'cloud': Source('cloud', True),
+                   'archive': Source('archive', False)}
+        with patch.object(db_layer, 'source_file_collections', return_value=sources):
+            docs = await asyncio.wait_for(db_layer.get_files_by_ids(['a']), 1)
+        self.assertEqual(set(started), set(sources))
+        self.assertEqual(docs[0]['file_name'], 'Master name')
+        self.assertEqual(docs[0]['copies'], ['cloud', 'master', 'primary'])
+
+    async def test_file_copy_presence_failure_remains_isolated(self):
+        await self._seed('master', 'a')
+        await self._seed('primary', 'a')
+        class Broken:
+            name = 'Cloud'
+            def find(self, *_args):
+                raise RuntimeError('offline')
+        sources = {'primary': self.cols['primary'], 'cloud': Broken(), 'archive': self.cols['archive']}
+        with patch.object(db_layer, 'source_file_collections', return_value=sources):
+            docs = await db_layer.get_files_by_ids(['a'])
+        self.assertEqual(docs[0]['copies'], ['master', 'primary'])
+
+    async def test_file_copy_presence_retains_partial_results_on_cursor_failure(self):
+        await self._seed('master', 'a')
+        class Partial:
+            name = 'Cloud'
+            def find(self, *_args):
+                async def cursor():
+                    yield {'_id': 'a'}
+                    raise RuntimeError('cursor interrupted')
+                return cursor()
+        with patch.object(db_layer, 'source_file_collections', return_value={'cloud': Partial()}):
+            docs = await db_layer.get_files_by_ids(['a'])
+        self.assertEqual(docs[0]['copies'], ['cloud', 'master'])
 
     async def test_get_file_details_falls_back_to_master(self):
         await self._seed("master", "only-mirror", "Mirror.mkv")

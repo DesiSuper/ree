@@ -1,5 +1,8 @@
 import os
+import asyncio
+import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 for key, value in {
@@ -166,11 +169,13 @@ class RecycleBinTests(unittest.IsolatedAsyncioTestCase):
         entry = await self.recycle.find_one({"file_id": "a"})
         await self._file("primary", name="Newly indexed copy")
         result = await db_layer.restore_recycle_file(entry["_id"])
-        self.assertEqual(result, {"ok": True, "already": True, "collection": "primary"})
+        self.assertFalse(result['ok'])
+        self.assertTrue(result['conflict'])
+        self.assertEqual(result['collection'], 'primary')
         self.assertEqual((await self.cols["primary"].find_one({"_id": "a"}))["file_name"], "Newly indexed copy")
         self.assertEqual(await self.cols["primary"].count_documents({"_id": "a"}), 1)
         self.assertEqual(await self.cols["cloud"].count_documents({"_id": "a"}), 1)
-        self.assertIsNone(await self.recycle.find_one({"_id": entry["_id"]}))
+        self.assertIsNotNone(await self.recycle.find_one({"_id": entry["_id"]}))
 
     async def test_restore_handles_concurrent_insert_into_original_collection(self):
         await self._file("primary")
@@ -185,9 +190,151 @@ class RecycleBinTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(self.cols["primary"], "insert_one", side_effect=competing_insert):
             result = await db_layer.restore_recycle_file(entry["_id"])
-        self.assertEqual(result, {"ok": True, "already": True, "collection": "primary"})
+        self.assertTrue(result['conflict'])
+        self.assertEqual(result['collection'], 'primary')
         self.assertEqual((await self.cols["primary"].find_one({"_id": "a"}))["file_name"], "Concurrent copy")
-        self.assertIsNone(await self.recycle.find_one({"_id": entry["_id"]}))
+        self.assertIsNotNone(await self.recycle.find_one({"_id": entry["_id"]}))
+
+    async def test_conflict_replace_is_explicit_and_keeps_other_collection(self):
+        original = await self._file('primary', name='Old copy')
+        other = await self._file('cloud', name='Other collection')
+        await db_layer.delete_single_file('a', 'primary')
+        entry = await self.recycle.find_one({'file_id': 'a'})
+        await self._file('primary', name='New indexed copy', group_id='9', group_auto_excluded=True)
+        conflict = await db_layer.restore_recycle_file(entry['_id'])
+        self.assertTrue(conflict['conflict'])
+        result = await db_layer.restore_recycle_file(entry['_id'], replace=True, revision=conflict['revision'])
+        self.assertEqual(result, {'ok': True, 'collection': 'primary', 'replaced': True})
+        restored = await self.cols['primary'].find_one({'_id': 'a'})
+        self.assertEqual(restored['file_name'], original['file_name'])
+        self.assertEqual(restored['group_id'], '9')
+        self.assertTrue(restored['group_auto_excluded'])
+        self.assertEqual(await self.cols['cloud'].find_one({'_id': 'a'}), other)
+        self.assertIsNone(await self.recycle.find_one({'_id': entry['_id']}))
+
+    async def test_stale_confirmation_never_replaces_newer_record(self):
+        await self._file('primary', name='Old copy')
+        await db_layer.delete_single_file('a', 'primary')
+        entry = await self.recycle.find_one({'file_id': 'a'})
+        await self._file('primary', name='New copy')
+        conflict = await db_layer.restore_recycle_file(entry['_id'])
+        await self.cols['primary'].update_one({'_id': 'a'}, {'$set': {'file_name': 'Edited again'}})
+        result = await db_layer.restore_recycle_file(entry['_id'], replace=True, revision=conflict['revision'])
+        self.assertTrue(result['conflict'])
+        self.assertNotEqual(result['revision'], conflict['revision'])
+        self.assertEqual((await self.cols['primary'].find_one({'_id': 'a'}))['file_name'], 'Edited again')
+        self.assertIsNotNone(await self.recycle.find_one({'_id': entry['_id']}))
+
+    async def test_compare_and_replace_rejects_change_after_revision_check(self):
+        await self._file('primary', name='Old copy')
+        await db_layer.delete_single_file('a', 'primary')
+        entry = await self.recycle.find_one({'file_id': 'a'})
+        await self._file('primary', name='New copy')
+        conflict = await db_layer.restore_recycle_file(entry['_id'])
+        actual = db_layer._replace_if_unchanged
+        async def concurrent_edit(col, current, restored):
+            await col.update_one({'_id': 'a'}, {'$set': {'file_name': 'Concurrent edit'}})
+            return await actual(col, current, restored)
+        with patch.object(db_layer, '_replace_if_unchanged', side_effect=concurrent_edit):
+            result = await db_layer.restore_recycle_file(entry['_id'], replace=True, revision=conflict['revision'])
+        self.assertTrue(result['changed'])
+        self.assertEqual((await self.cols['primary'].find_one({'_id': 'a'}))['file_name'], 'Concurrent edit')
+        self.assertIsNotNone(await self.recycle.find_one({'_id': entry['_id']}))
+
+    async def test_purge_conflicting_entry_leaves_live_file(self):
+        await self._file('primary', name='Old copy')
+        await db_layer.delete_single_file('a', 'primary')
+        entry = await self.recycle.find_one({'file_id': 'a'})
+        live = await self._file('primary', name='New copy')
+        self.assertTrue((await db_layer.restore_recycle_file(entry['_id']))['conflict'])
+        self.assertTrue(await db_layer.purge_recycle_file(entry['_id']))
+        self.assertEqual(await self.cols['primary'].find_one({'_id': 'a'}), live)
+        self.assertIsNone(await self.recycle.find_one({'_id': entry['_id']}))
+
+    async def test_second_delete_does_not_replace_existing_bin_entry(self):
+        await self._file('primary', name='First copy')
+        self.assertTrue(await db_layer.delete_single_file('a', 'primary'))
+        entry = await self.recycle.find_one({'file_id': 'a'})
+        live = await self._file('primary', name='Reindexed copy')
+        self.assertFalse(await db_layer.delete_single_file('a', 'primary'))
+        self.assertEqual(await self.recycle.find_one({'_id': entry['_id']}), entry)
+        self.assertEqual(await self.cols['primary'].find_one({'_id': 'a'}), live)
+
+    async def test_bulk_delete_reports_conflict_without_overwriting_bin(self):
+        await self._file('primary', name='Film old')
+        self.assertTrue(await db_layer.delete_single_file('a', 'primary'))
+        old = await self.recycle.find_one({'file_id': 'a'})
+        await self._file('primary', name='Film new')
+        await self._file('primary', fid='b', name='Film other')
+        moved, failed = await db_layer.delete_files('Film', 'primary', detailed=True)
+        self.assertEqual((moved, failed), (1, 1))
+        self.assertEqual(await self.recycle.find_one({'_id': old['_id']}), old)
+        self.assertEqual((await self.cols['primary'].find_one({'_id': 'a'}))['file_name'], 'Film new')
+        self.assertIsNone(await self.cols['primary'].find_one({'_id': 'b'}))
+        self.assertIsNotNone(await self.recycle.find_one({'file_id': 'b'}))
+
+    async def test_bulk_delete_does_not_remove_file_edited_after_snapshot(self):
+        await self._file('primary', name='Film old')
+        actual = db_layer._move_to_recycle
+        async def concurrent_edit(*args, **kwargs):
+            saved = await actual(*args, **kwargs)
+            await self.cols['primary'].update_one({'_id': 'a'}, {'$set': {'file_name': 'Edited during delete'}})
+            return saved
+        with patch.object(db_layer, '_move_to_recycle', side_effect=concurrent_edit):
+            moved, failed = await db_layer.delete_files('Film', 'primary', detailed=True)
+        self.assertEqual((moved, failed), (0, 1))
+        self.assertEqual((await self.cols['primary'].find_one({'_id': 'a'}))['file_name'], 'Edited during delete')
+        self.assertEqual((await self.recycle.find_one({'file_id': 'a'}))['original']['file_name'], 'Film old')
+
+    async def test_single_delete_does_not_remove_file_edited_after_snapshot(self):
+        await self._file('primary', name='Film old')
+        actual = db_layer._move_to_recycle
+        async def concurrent_edit(*args, **kwargs):
+            saved = await actual(*args, **kwargs)
+            await self.cols['primary'].update_one({'_id': 'a'}, {'$set': {'file_name': 'Edited during delete'}})
+            return saved
+        with patch.object(db_layer, '_move_to_recycle', side_effect=concurrent_edit):
+            self.assertFalse(await db_layer.delete_single_file('a', 'primary'))
+        self.assertEqual((await self.cols['primary'].find_one({'_id': 'a'}))['file_name'], 'Edited during delete')
+        self.assertEqual((await self.recycle.find_one({'file_id': 'a'}))['original']['file_name'], 'Film old')
+
+    async def test_purge_and_second_restore_are_blocked_during_restore(self):
+        await self._file('primary', name='Old copy')
+        await db_layer.delete_single_file('a', 'primary')
+        entry = await self.recycle.find_one({'file_id': 'a'})
+        started, release = asyncio.Event(), asyncio.Event()
+        async def wait_in_mirror(*args, **kwargs):
+            started.set()
+            await release.wait()
+        with patch.object(db_layer, '_restore_source_mirror', side_effect=wait_in_mirror):
+            task = asyncio.create_task(db_layer.restore_recycle_file(entry['_id']))
+            try:
+                await asyncio.wait_for(started.wait(), 3)
+                self.assertFalse(await db_layer.purge_recycle_file(entry['_id']))
+                self.assertTrue((await db_layer.restore_recycle_file(entry['_id']))['changed'])
+            finally:
+                release.set()
+            self.assertTrue((await task)['ok'])
+        self.assertIsNone(await self.recycle.find_one({'_id': entry['_id']}))
+
+    async def test_expired_restore_claim_allows_recovery(self):
+        await self._file('primary')
+        await db_layer.delete_single_file('a', 'primary')
+        entry = await self.recycle.find_one({'file_id': 'a'})
+        await self.recycle.update_one({'_id': entry['_id']}, {'$set': {'restore_lock': {'token': 'old', 'expires': time.time() - 1}}})
+        self.assertTrue((await db_layer.restore_recycle_file(entry['_id']))['ok'])
+        self.assertIsNone(await self.recycle.find_one({'_id': entry['_id']}))
+
+    async def test_bulk_delete_saves_group_snapshot_for_later_restore(self):
+        await self._file(name='Target video', group_id='7')
+        await self._file(fid='b', name='Other video', group_id='7')
+        await self.groups.insert_one({'_id': '7', 'instance_id': 'unique-group', 'file_ids': ['a', 'b']})
+        self.assertEqual(await db_layer.delete_files('Target video', 'primary'), 1)
+        entry = await self.recycle.find_one({'file_id': 'a'})
+        self.assertEqual(entry['group_snapshot']['instance_id'], 'unique-group')
+        await self.groups.delete_one({'_id': '7'})
+        self.assertTrue((await db_layer.restore_recycle_file(entry['_id']))['ok'])
+        self.assertEqual(set((await self.groups.find_one({'_id': '7'}))['file_ids']), {'a', 'b'})
 
     async def test_restore_keeps_recycle_entry_if_original_collection_write_fails(self):
         await self._file("primary")
@@ -244,6 +391,30 @@ class RecycleBinTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(total, 3)
 
 
+class RecycleCommandTests(unittest.IsolatedAsyncioTestCase):
+    async def test_bot_reports_partial_delete_instead_of_success(self):
+        from plugins import commands
+        status = SimpleNamespace(edit=AsyncMock())
+        message = SimpleNamespace(command=['delete', 'all', 'Film'], from_user=SimpleNamespace(id=1),
+                                  reply=AsyncMock(return_value=status))
+        with patch.object(commands, 'delete_files', AsyncMock(return_value=(1, 1))) as delete, \
+             patch.object(commands, '_clear_web_search_cache'):
+            await commands.delete_file_cmd(None, message)
+        delete.assert_awaited_once_with('Film', 'all', deleted_by=1, detailed=True)
+        self.assertIn('operations failed', status.edit.await_args.args[0])
+
+    async def test_delete_all_reports_partial_failure(self):
+        from plugins import commands
+        status = SimpleNamespace(edit=AsyncMock())
+        query = SimpleNamespace(from_user=SimpleNamespace(id=1), data='confirm_del#all',
+                                answer=AsyncMock(), message=status)
+        with patch.object(commands, 'ADMINS', [1]), \
+             patch.object(commands, 'delete_files', AsyncMock(return_value=(2, 1))), \
+             patch.object(commands, '_clear_web_search_cache'):
+            await commands.confirm_del(None, query)
+        self.assertIn('operations failed', status.edit.await_args.args[0])
+
+
 class RecyclePageTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         app = web.Application()
@@ -294,6 +465,48 @@ class RecyclePageTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('id="rbModeMenu"', page)
         self.assertIn('id="inlinePlayer"', page)
         self.assertNotIn('id="rbSearchBtn"', page)
+
+    async def test_restore_conflict_and_explicit_replace_api(self):
+        conflict = {'ok': False, 'conflict': True, 'collection': 'primary',
+                    'current_name': 'Indexed copy', 'revision': 'a' * 64, 'error': 'Already exists'}
+        with patch.object(recycle_web, 'get_auth', AsyncMock(return_value=('user', 5))), \
+             patch.object(recycle_web, 'restore_recycle_file', AsyncMock()) as restore:
+            denied = await self.client.post('/api/recycle/restore', json={'id': 'a', 'replace': True, 'revision': 'a' * 64})
+            self.assertEqual(denied.status, 403)
+            restore.assert_not_awaited()
+        with patch.object(recycle_web, 'get_auth', AsyncMock(return_value=('admin', 1))), \
+             patch.object(recycle_web, 'get_recycle_original', AsyncMock(return_value={'_id': 'file'})), \
+             patch.object(recycle_web, 'restore_recycle_file', AsyncMock(return_value=conflict)) as restore:
+            response = await self.client.post('/api/recycle/restore', json={'id': 'a'})
+            self.assertEqual(response.status, 409)
+            self.assertTrue((await response.json())['conflict'])
+            restore.assert_awaited_once_with('a', replace=False, revision=None)
+            invalid = await self.client.post('/api/recycle/restore', json={'id': 'a', 'replace': True})
+            self.assertEqual(invalid.status, 400)
+        with patch.object(recycle_web, 'get_auth', AsyncMock(return_value=('admin', 1))), \
+             patch.object(recycle_web, 'get_recycle_original', AsyncMock(return_value={'_id': 'file'})), \
+             patch.object(recycle_web, 'restore_recycle_file', AsyncMock(return_value={'ok': True, 'replaced': True, 'collection': 'primary'})) as restore:
+            response = await self.client.post('/api/recycle/restore', json={'id': 'a', 'replace': True, 'revision': 'a' * 64})
+            self.assertEqual(response.status, 200)
+            self.assertTrue((await response.json())['replaced'])
+            restore.assert_awaited_once_with('a', replace=True, revision='a' * 64)
+
+    async def test_restore_clears_versioned_thumbnail_cache(self):
+        from web import search_api
+        search_api.thumb_cache['primary:file:old'] = b'old'
+        search_api.thumb_cache['master:file:old'] = b'old'
+        search_api.thumb_cache['primary:other:old'] = b'other'
+        try:
+            with patch.object(recycle_web, 'get_auth', AsyncMock(return_value=('admin', 1))), \
+                 patch.object(recycle_web, 'get_recycle_original', AsyncMock(return_value={'_id': 'file'})), \
+                 patch.object(recycle_web, 'restore_recycle_file', AsyncMock(return_value={'ok': True, 'collection': 'primary'})):
+                response = await self.client.post('/api/recycle/restore', json={'id': 'a'})
+                self.assertEqual(response.status, 200)
+            self.assertNotIn('primary:file:old', search_api.thumb_cache)
+            self.assertNotIn('master:file:old', search_api.thumb_cache)
+            self.assertIn('primary:other:old', search_api.thumb_cache)
+        finally:
+            search_api.thumb_cache.pop('primary:other:old', None)
 
     async def test_stream_requires_admin_and_uses_server_side_file_ref(self):
         with patch.object(recycle_web, "get_auth", AsyncMock(return_value=("user", 5))):

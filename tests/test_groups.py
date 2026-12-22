@@ -891,6 +891,14 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(survivor)
         self.assertNotIn("group_id", survivor)
 
+    async def test_delete_all_reports_partial_failure_and_invalidates_cache(self):
+        with patch.object(api, 'delete_single_file', AsyncMock(return_value=False)), \
+             patch.object(api, '_invalidate_search_caches') as invalidate:
+            status, result = await self.post('/api/delete', {'file_id': 'a', 'scope': 'all'})
+        self.assertEqual(status, 409)
+        self.assertIn('Some copies may already be', result['error'])
+        invalidate.assert_called()
+
     async def test_delete_reports_when_post_delete_cleanup_fails(self):
         await self.insert_files(doc("a", "Film 720p.mkv", group_id="7"))
 

@@ -192,6 +192,57 @@ class MasterCollectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("already", result)
         self.assertIsNotNone(await self.cols["primary"].find_one({"_id": "ghost"}))
 
+    async def test_restore_retains_bin_when_master_write_fails(self):
+        await self._seed('primary', 'a')
+        await db_layer.sync_master_collection()
+        self.assertTrue(await db_layer.delete_single_file('a', 'primary'))
+        entry = await self.recycle.find_one({'file_id': 'a'})
+        with patch.object(self.cols['master'], 'insert_one', AsyncMock(side_effect=RuntimeError('offline'))):
+            result = await db_layer.restore_recycle_file(entry['_id'])
+        self.assertFalse(result['ok'])
+        self.assertIsNotNone(await self.recycle.find_one({'_id': entry['_id']}))
+        self.assertIsNotNone(await self.cols['primary'].find_one({'_id': 'a'}))
+        self.assertIsNone(await self.cols['master'].find_one({'_id': 'a'}))
+
+    async def test_delete_reports_master_cleanup_failure_with_safe_bin_copy(self):
+        await self._seed('primary', 'a')
+        await db_layer.sync_master_collection()
+        with patch.object(self.cols['master'], 'update_many', AsyncMock(side_effect=RuntimeError('offline'))):
+            self.assertFalse(await db_layer.delete_single_file('a', 'primary'))
+        self.assertIsNone(await self.cols['primary'].find_one({'_id': 'a'}))
+        self.assertIsNotNone(await self.recycle.find_one({'file_id': 'a', 'source_col': 'primary'}))
+        self.assertIsNotNone(await self.cols['master'].find_one({'_id': 'a'}))
+
+    async def test_replace_updates_master_and_preserves_other_copy(self):
+        await self._seed('primary', 'a', 'Old file')
+        await self._seed('cloud', 'a', 'Cloud copy')
+        await db_layer.sync_master_collection()
+        await db_layer.delete_single_file('a', 'primary')
+        entry = await self.recycle.find_one({'file_id': 'a', 'source_col': 'primary'})
+        await self._seed('primary', 'a', 'Reindexed')
+        conflict = await db_layer.restore_recycle_file(entry['_id'])
+        result = await db_layer.restore_recycle_file(entry['_id'], replace=True, revision=conflict['revision'])
+        self.assertTrue(result['ok'])
+        self.assertEqual((await self.cols['primary'].find_one({'_id': 'a'}))['file_name'], 'Old file')
+        self.assertEqual((await self.cols['cloud'].find_one({'_id': 'a'}))['file_name'], 'Cloud copy')
+        mirror = await self.cols['master'].find_one({'_id': 'a'})
+        self.assertEqual(mirror['file_name'], 'Old file')
+        self.assertEqual(set(mirror['sources']), {'primary', 'cloud'})
+
+    async def test_all_delete_failure_keeps_master_for_unremoved_copy(self):
+        await self._seed('primary', 'a')
+        await self._seed('cloud', 'a')
+        await db_layer.sync_master_collection()
+        original = db_layer._move_to_recycle
+        async def fail_cloud(name, *args, **kwargs):
+            return [] if name == 'cloud' else await original(name, *args, **kwargs)
+        with patch.object(db_layer, '_move_to_recycle', side_effect=fail_cloud):
+            self.assertFalse(await db_layer.delete_single_file('a', 'master'))
+        self.assertIsNone(await self.cols['primary'].find_one({'_id': 'a'}))
+        self.assertIsNotNone(await self.cols['cloud'].find_one({'_id': 'a'}))
+        self.assertIsNotNone(await self.cols['master'].find_one({'_id': 'a'}))
+        self.assertIsNotNone(await self.recycle.find_one({'file_id': 'a', 'source_col': 'primary'}))
+
     async def test_get_files_by_ids_prefers_master_and_falls_back_to_sources(self):
         await self._seed("master", "m1", "Master One.mkv")
         await self._seed("cloud", "s1", "Source One.mkv")
@@ -485,6 +536,39 @@ class DeleteScopeTests(unittest.IsolatedAsyncioTestCase):
         for key in keys:
             await self.cols[key].insert_one({"_id": fid, "file_name": name,
                                              "file_ref": f"ref-{fid}", "file_size": 1024})
+
+    async def test_hide_recycle_failure_does_not_hide_or_remove_master(self):
+        await self._seed('a', 'Film')
+        with patch.object(db_layer, '_move_to_recycle', AsyncMock(return_value=[])):
+            self.assertFalse(await db_layer.hide_from_master('a'))
+        self.assertIsNotNone(await self.cols['master'].find_one({'_id': 'a'}))
+        self.assertNotIn('master_hidden', await self.cols['primary'].find_one({'_id': 'a'}))
+
+    async def test_master_restore_failure_retains_bin(self):
+        await self._seed('a', 'Film')
+        self.assertTrue(await db_layer.hide_from_master('a'))
+        entry = await self.recycle.find_one({'source_col': 'master', 'file_id': 'a'})
+        with patch.object(self.cols['master'], 'insert_one', AsyncMock(side_effect=RuntimeError('offline'))):
+            result = await db_layer.restore_recycle_file(entry['_id'])
+        self.assertFalse(result['ok'])
+        self.assertIsNotNone(await self.recycle.find_one({'_id': entry['_id']}))
+        self.assertIsNone(await self.cols['master'].find_one({'_id': 'a'}))
+
+    async def test_master_restore_conflict_requires_choice_and_preserves_real_sources(self):
+        await self._seed('a', 'Old master')
+        self.assertTrue(await db_layer.hide_from_master('a'))
+        entry = await self.recycle.find_one({'source_col': 'master', 'file_id': 'a'})
+        await self.cols['master'].insert_one({'_id': 'a', 'file_name': 'Reindexed master', 'sources': ['cloud']})
+        conflict = await db_layer.restore_recycle_file(entry['_id'])
+        self.assertTrue(conflict['conflict'])
+        self.assertIsNotNone(await self.recycle.find_one({'_id': entry['_id']}))
+        result = await db_layer.restore_recycle_file(entry['_id'], replace=True, revision=conflict['revision'])
+        self.assertTrue(result['replaced'])
+        master = await self.cols['master'].find_one({'_id': 'a'})
+        self.assertEqual(master['file_name'], 'Old master')
+        self.assertEqual(set(master['sources']), {'primary', 'cloud'})
+        self.assertNotIn('master_hidden', await self.cols['primary'].find_one({'_id': 'a'}))
+        self.assertIsNone(await self.recycle.find_one({'_id': entry['_id']}))
 
     async def test_hide_from_master_keeps_sources_and_blocks_remirror(self):
         await self._seed("a", "Alpha 1080p.mkv")

@@ -2152,6 +2152,15 @@ async def api_delete(req):
                 cleanup_col = scope
         else:
             return web.json_response({"error": "Invalid target collection!"}, status=400, dumps=fast_json)
+        if not success:
+            # A multi-copy operation may already have recycled some copies.
+            # Refresh the views and make the partial outcome explicit.
+            for _copy_col in FILE_COLLECTIONS:
+                thumb_cache.pop(f"{_copy_col}:{fid}", None)
+            _invalidate_search_caches()
+            msg = ("Could not delete every copy. Some copies may already be in the Recycle Bin; check the library and Recycle Bin before retrying."
+                   if scope == "all" else "Could not move this file to the Recycle Bin. Check the library and Recycle Bin before retrying.")
+            return web.json_response({"error": msg}, status=409, dumps=fast_json)
         if success and cleanup_col:
             try:
                 await _cleanup_deleted_copy(fid, cleanup_col)

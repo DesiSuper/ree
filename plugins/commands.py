@@ -504,9 +504,14 @@ async def delete_file_cmd(client, message):
 
     msg = await message.reply("🙈 All catalog se hata rahe hain (copies safe rahengi)..."
                               if storage == "master" else "♻️ Moving matching files to Recycle Bin...")
-    count = await delete_files(" ".join(message.command[2:]), storage,
-                               deleted_by=message.from_user.id)
+    count, failed = await delete_files(" ".join(message.command[2:]), storage,
+                                       deleted_by=message.from_user.id, detailed=True)
     _clear_web_search_cache()
+    if failed:
+        return await msg.edit(
+            f"⚠️ `{count}` file records moved/hidden, but one or more delete or cleanup operations failed. "
+            "Check the library and Recycle Bin before retrying; an older bin entry may already exist."
+        )
     if storage == "master":
         await msg.edit(
             f"📚 `{count}` files All catalog se hata di gayi (Primary/Cloud/Archive me safe). "
@@ -667,8 +672,13 @@ async def confirm_del(client, query):
     await query.message.edit("🙈 All catalog se hata rahe hain... Please stand by."
                              if storage == "master"
                              else "♻️ Moving collection blocks to Recycle Bin... Please stand by.")
-    count = await delete_files("*", storage, deleted_by=query.from_user.id)
+    count, failed = await delete_files("*", storage, deleted_by=query.from_user.id, detailed=True)
     _clear_web_search_cache()
+    if failed:
+        return await query.message.edit(
+            f"⚠️ `{count}` file records moved/hidden, but one or more delete or cleanup operations failed. "
+            "Check the library and Recycle Bin before retrying; an older bin entry may already exist."
+        )
     if storage == "master":
         await query.message.edit(
             f"📚 `{count}` files All catalog se hata di gayi (copies safe). "

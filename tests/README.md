@@ -50,8 +50,17 @@ searchable files. Targeted bot deletes, whole-collection bot deletes and web del
 move the full file document (including its group snapshot) out of Primary/Cloud/Archive
 before removing it, so bot PM/group search, web search and the mini app cannot return
 it. `/admin/recycle` is admin-only and supports searching, restoring one record and
-permanently purging it. Restore checks every active collection first so a surviving
-copy is not duplicated, and it repairs a dissolved two-file group only when a surviving file is still live, ungrouped and not explicitly excluded. It never rejoins a reused group number without a matching group instance. The admin page has live/debounced search, collection and
+permanently purging it. Restore returns a file to its original collection even if
+other collections contain a copy. If that original collection already contains the
+same file ID, the bin entry is retained and the admin chooses whether to replace the
+live record with the saved version, permanently delete only the bin entry, or cancel.
+A replacement is conditional on the live record remaining unchanged since the
+choice was presented. Other collection copies are not replaced. Bulk deletes retain
+per-file group snapshots; a dissolved two-file group is rebuilt only when a survivor
+is still live, ungrouped and not explicitly excluded. Restore never rejoins a reused
+group number without a matching group instance. Recycle entries are not silently
+overwritten by a second delete of the same collection/file. Failed restores keep the
+bin entry and report that the collection may require checking. The admin page has live/debounced search, collection and
 Poster/Text filters, a thumbnail action popover for restore/permanent delete, and an
 admin-only inline preview that reads the original Telegram file reference server-side.
 The test suite covers moving, hidden search, restore, duplicate protection, group

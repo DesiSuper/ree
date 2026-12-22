@@ -467,3 +467,18 @@ NODE_PATH=/tmp/all2-playwright/node_modules node tests/theme_ui_check.cjs
 It checks dark/light palettes, existing controls and overflow at mobile and
 desktop sizes, plus Telegram Mini App theme changes and authenticated posters.
 Set `CHROMIUM_PATH` if using a separate Chromium executable.
+
+### Shared sidebar drawer
+
+The authenticated sidebar slides in with a dimmed backdrop and staggered menu
+items. Escape, the close button, and the backdrop close it; focus returns to the
+menu button and background scrolling is restored. Reduced-motion preferences
+turn off the transitions. The menu content and permissions remain unchanged.
+
+Run the browser check with the group fixture running:
+
+```sh
+CHROMIUM_PATH=/path/to/chromium NODE_PATH=/path/to/node_modules node tests/sidebar_ui_check.cjs
+```
+
+The check exercises mobile and desktop sizing, animation, focus and reduced motion.

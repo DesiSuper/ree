@@ -296,8 +296,35 @@ CSS += THEME_TOKENS + WEB_SKIN
 JS = """
 (function(){if(localStorage.getItem('theme')==='light')document.documentElement.classList.add('light')})();
 function toggleThemeFixed(){var l=document.documentElement.classList.toggle('light');localStorage.setItem('theme',l?'light':'dark');}
-function openSidebar(){document.getElementById('sidebar').classList.add('open');document.getElementById('sbOverlay').classList.add('open');document.getElementById('hamBtn').classList.add('open');}
-function closeSidebar(){document.getElementById('sidebar').classList.remove('open');document.getElementById('sbOverlay').classList.remove('open');document.getElementById('hamBtn').classList.remove('open');}
+var sidebarPreviousFocus=null,sidebarPreviousOverflow='';
+function openSidebar(){
+    var sidebar=document.getElementById('sidebar'),overlay=document.getElementById('sbOverlay'),button=document.getElementById('hamBtn');
+    if(!sidebar||sidebar.classList.contains('open'))return;
+    sidebarPreviousFocus=document.activeElement;sidebarPreviousOverflow=document.body.style.overflow;
+    document.body.style.overflow='hidden';sidebar.inert=false;sidebar.setAttribute('aria-hidden','false');
+    button.setAttribute('aria-expanded','true');
+    sidebar.classList.add('open');overlay.classList.add('open');button.classList.add('open');
+    sidebar.querySelector('.sb-close').focus({preventScroll:true});
+}
+function closeSidebar(){
+    var sidebar=document.getElementById('sidebar'),overlay=document.getElementById('sbOverlay'),button=document.getElementById('hamBtn');
+    if(!sidebar||!sidebar.classList.contains('open'))return;
+    sidebar.classList.remove('open');overlay.classList.remove('open');button.classList.remove('open');
+    button.setAttribute('aria-expanded','false');document.body.style.overflow=sidebarPreviousOverflow;
+    if(sidebarPreviousFocus&&sidebarPreviousFocus.isConnected)sidebarPreviousFocus.focus({preventScroll:true});
+    sidebar.inert=true;sidebar.setAttribute('aria-hidden','true');sidebarPreviousFocus=null;
+}
+document.addEventListener('keydown',function(event){
+    var sidebar=document.getElementById('sidebar');
+    if(!sidebar||!sidebar.classList.contains('open'))return;
+    if(event.key==='Escape'){event.preventDefault();closeSidebar();return;}
+    if(event.key!=='Tab')return;
+    var items=Array.from(sidebar.querySelectorAll('a[href],button:not([disabled])'));
+    if(!items.length){event.preventDefault();return;}
+    var first=items[0],last=items[items.length-1];
+    if(event.shiftKey&&(document.activeElement===first||!sidebar.contains(document.activeElement))){event.preventDefault();last.focus();}
+    else if(!event.shiftKey&&(document.activeElement===last||!sidebar.contains(document.activeElement))){event.preventDefault();first.focus();}
+});
 
 async function fetchGroupPreview(id,signal){
     var r=await fetch('/api/group/preview?id='+encodeURIComponent(id),{cache:'no-store',signal:signal});
@@ -1069,13 +1096,13 @@ _ADMIN_MODALS = """
     </div>
     """
 
-_NAV_SHELL = ('<div class="sidebar-overlay" id="sbOverlay" onclick="closeSidebar()"></div>'
-    '<div class="sidebar" id="sidebar"><div class="sb-header"><div class="sb-logo">'
+_NAV_SHELL = ('<div class="sidebar-overlay" id="sbOverlay" aria-hidden="true" onclick="closeSidebar()"></div>'
+    '<div class="sidebar" id="sidebar" role="dialog" aria-modal="true" aria-label="Navigation menu" aria-hidden="true" inert><div class="sb-header"><div class="sb-logo">'
     + BRAND_MARKUP + '</div>'
-    '<button class="sb-close" onclick="closeSidebar()">&#10005;</button></div>'
-    '<nav class="sb-nav"><div class="sb-section">Menu</div>{links}</nav>'
+    '<button class="sb-close" type="button" aria-label="Close navigation menu" onclick="closeSidebar()">&#10005;</button></div>'
+    '<nav class="sb-nav" aria-label="Main navigation"><div class="sb-section">Menu</div>{links}</nav>'
     '<div class="sb-footer"><a href="/logout" class="sb-logout"><span aria-hidden="true">🚪</span> Sign Out</a></div></div>'
-    '<div class="topbar"><button class="ham-btn" id="hamBtn" onclick="openSidebar()">'
+    '<div class="topbar"><button class="ham-btn" id="hamBtn" type="button" aria-label="Open navigation menu" aria-controls="sidebar" aria-expanded="false" onclick="openSidebar()">'
     '<span class="ham-line"></span><span class="ham-line"></span><span class="ham-line"></span></button>'
     '<a class="logo" href="/dashboard" aria-label="YourX home">' + BRAND_MARKUP + '</a>'
     '<div class="topbar-right"><button class="theme-btn" onclick="toggleThemeFixed()"><span aria-hidden="true">🌗</span> Theme</button></div></div>')

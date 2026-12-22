@@ -1,6 +1,6 @@
 from web.media_cards import MEDIA_CARD_JS
 from web.playlist_picker import PLAYLIST_PICKER
-from web.brand import BRAND_MARKUP, BRAND_CSS
+from web.brand import BRAND_MARKUP, BRAND_CSS, FAVICON_LINKS
 from web.theme import THEME_TOKENS, WEB_SKIN
 import time
 import html
@@ -1028,6 +1028,7 @@ NAV_MENU = (
 _HEAD_PRE = '<!DOCTYPE html><html><head>'
 _HEAD_POST = (
     '</title><meta name="viewport" content="width=device-width,initial-scale=1">'
+    + FAVICON_LINKS +
     '<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700;900&display=swap" rel="stylesheet">'
     f'<style>{CSS}{BRAND_CSS}</style>'
     '<script src="https://cdn.jsdelivr.net/npm/cropperjs@2.3.1/dist/cropper.min.js"></script>'

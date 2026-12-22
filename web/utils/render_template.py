@@ -2,7 +2,7 @@ import asyncio, urllib.parse, html, json, logging
 from info import URL
 from web.utils.custom_dl import TGCustomYield
 from web.utils.media_info import get_media_info
-from web.brand import BRAND_MARKUP, BRAND_CSS
+from web.brand import BRAND_MARKUP, BRAND_CSS, FAVICON_LINKS
 from web.theme import THEME_TOKENS, WATCH_SKIN
 from web.player_assets import PLAYER_CSS, PLAYER_JS, build_player_card_html
 
@@ -12,6 +12,7 @@ watch_tmplt = """<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title>{heading}</title>
+__FAVICON_LINKS__
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700;900&display=swap" rel="stylesheet">
 <style>
@@ -128,6 +129,7 @@ async def media_watch(message_id, query=""):
                     .replace("__WATCH_SKIN__", WATCH_SKIN)
                     .replace("__BRAND_CSS__", BRAND_CSS)
                     .replace("__BRAND_MARKUP__", BRAND_MARKUP)
+                    .replace("__FAVICON_LINKS__", FAVICON_LINKS)
                     .replace("__PLAYER_CSS__", PLAYER_CSS)
                     .replace("__PLAYER_CARD__", card_html)
                     .replace("__PLAYER_JS__", PLAYER_JS)

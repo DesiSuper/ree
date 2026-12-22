@@ -1,6 +1,14 @@
 const {chromium}=require('playwright-core');
 const assert=require('node:assert/strict');
 
+async function checkIcons(page){
+  const icons=await page.locator('head link[rel="icon"]').evaluateAll(links=>links.map(l=>({href:l.getAttribute('href'),sizes:l.getAttribute('sizes')})));
+  assert.deepEqual(icons,[{href:'/favicon.ico?v=1',sizes:'any'},
+    {href:'/brand-icon-32.png?v=1',sizes:'32x32'},
+    {href:'/brand-icon-192.png?v=1',sizes:'192x192'}]);
+  assert.equal(await page.locator('head link[rel="apple-touch-icon"]').getAttribute('href'),'/brand-icon-192.png?v=1');
+}
+
 async function checkBrand(logo){
   assert.equal(await logo.locator('.brand-mark').getAttribute('aria-hidden'),'true');
   assert.equal(await logo.locator('.brand-mark svg').count(),1);
@@ -37,6 +45,18 @@ async function checkBrand(logo){
  await page.route('**/*',r=>r.request().url().startsWith(base+'/')?r.continue():r.abort());
  await page.addInitScript(()=>{window.Telegram={WebApp:{expand(){},ready(){},initData:'fixture'}};window.Plyr=class {on(){}};});
  await page.goto(base+'/dashboard');await page.locator('.grp-card').first().waitFor();
+ await checkIcons(page);
+ const icon=await page.request.get(base+'/brand-icon-192.png?v=1');
+ assert.equal(icon.status(),200);assert.match(icon.headers()['content-type'],/^image\/png/);
+ const colors=await page.evaluate(async()=>{
+   const image=new Image();image.src='/brand-icon-192.png?v=1';await image.decode();
+   const canvas=document.createElement('canvas');canvas.width=192;canvas.height=192;
+   const ctx=canvas.getContext('2d');ctx.drawImage(image,0,0);
+   return [[0,0],[96,40],[96,96]].map(([x,y])=>Array.from(ctx.getImageData(x,y,1,1).data));
+ });
+ assert.equal(colors[0][3],0,'rounded transparent icon corner');
+ assert.ok(colors[1][0]>200&&colors[1][1]<100,'red icon background');
+ assert.ok(colors[2][0]>240&&colors[2][1]>240&&colors[2][2]>240,'white X symbol');
  const logo=page.locator('.topbar .logo');
  assert.equal(await logo.getAttribute('aria-label'),'YourX home');
  for(const width of [320,390,768,1200]){
@@ -70,12 +90,12 @@ async function checkBrand(logo){
  await page.locator('#sbOverlay').click({position:{x:300,y:400}});
  await page.goto(base+'/posts');await checkBrand(page.locator('.topbar .logo'));
  await page.goto(base+'/fixture/user-dashboard');await page.locator('#hamBtn').click();assert.equal(await page.locator('.sb-link[href="/stats"]').count(),0);
- await page.goto(base+'/miniapp');assert.equal(await page.title(),'YourX');assert.equal(await page.locator('.tb .logo').getAttribute('aria-label'),'YourX');await checkBrand(page.locator('.tb .logo'));
- await page.goto(base+'/fixture/guest');await checkBrand(page.locator('.guest-brand'));
+ await page.goto(base+'/miniapp');await checkIcons(page);assert.equal(await page.title(),'YourX');assert.equal(await page.locator('.tb .logo').getAttribute('aria-label'),'YourX');await checkBrand(page.locator('.tb .logo'));
+ await page.goto(base+'/fixture/guest');await checkIcons(page);await checkBrand(page.locator('.guest-brand'));
  const guest=await page.locator('.guest-brand .brand-copy').boundingBox(),guestTheme=await page.locator('.topbar .theme-btn').boundingBox();
  assert.ok(guest.x+guest.width<guestTheme.x,'guest header overlap');
  for(const [path,selector,other] of [['/fixture/landing','.landing-brand','.header-actions'],['/fixture/watch','.watch-brand','.navbar .theme-btn']]){
-   await page.goto(base+path);
+   await page.goto(base+path);await checkIcons(page);
    for(const width of [320,768,1200]){
      await page.setViewportSize({width,height:800});
      for(const theme of ['dark','light']){

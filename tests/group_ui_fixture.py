@@ -23,6 +23,7 @@ from web.actor_routes import ACTOR_MEDIA_SCRIPT
 from web import actor_routes as actor, post_routes as post, stream_routes as stream, stats_routes as stats, playlist_routes as playlist
 from bson import ObjectId
 from web.web_assets import build_page
+from web.brand_routes import brand_routes
 
 mongo = AsyncMongoMockClient()
 store = mongo["group_ui_fixture"]
@@ -226,6 +227,7 @@ app.router.add_post("/fixture/seed_scan", seed_scan_examples)
 app.router.add_post("/fixture/seed_mixed_recent", seed_mixed_recent)
 app.router.add_get("/api/thumb", thumb)
 app.router.add_get("/fixture/source-card", source_card)
+app.add_routes(brand_routes)
 app.add_routes(api.search_routes)
 app.add_routes(actor.actor_routes)
 app.add_routes(post.post_routes)

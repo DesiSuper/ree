@@ -6,7 +6,7 @@ from web.utils.custom_dl import TGCustomYield, chunk_size, offset_fix
 from web.utils.render_template import media_watch
 from web.utils.media_info import get_media_info
 from web.web_assets import get_auth, get_client_ip
-from web.brand import BRAND_MARKUP, BRAND_CSS
+from web.brand import BRAND_MARKUP, BRAND_CSS, FAVICON_LINKS
 from stream_security import verify
 
 routes = web.RouteTableDef()
@@ -24,6 +24,7 @@ async def root_route_handler(request):
 <head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>YourX — Movies, Series & More</title>
+__FAVICON_LINKS__
 <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700;900&display=swap" rel="stylesheet">
 <style>
 :root{--bg:#000;--text:#fff;--box:rgba(0,0,0,.7);--tag-bg:rgba(51,51,51,.8);--red:#E50914;--red-hover:#b30710}
@@ -101,7 +102,7 @@ document.getElementById('searchInput').addEventListener('keydown',e=>{
 });
 </script>
 </body>
-</html>""".replace("BOT_USERNAME_PLACEHOLDER", bot_username).replace("__BRAND_CSS__", BRAND_CSS).replace("__BRAND_MARKUP__", BRAND_MARKUP)
+</html>""".replace("BOT_USERNAME_PLACEHOLDER", bot_username).replace("__BRAND_CSS__", BRAND_CSS).replace("__BRAND_MARKUP__", BRAND_MARKUP).replace("__FAVICON_LINKS__", FAVICON_LINKS)
 
     return web.Response(text=html_content, content_type='text/html')
 

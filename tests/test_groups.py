@@ -1192,6 +1192,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
               patch.object(bot_module.web, "AppRunner", return_value=runner),
               patch.object(bot_module.web, "TCPSite", return_value=site),
               patch.object(bot_module, "auto_delete_worker", background),
+              patch.object(bot_module, "sync_command_menu", AsyncMock(side_effect=background)) as sync_menu,
               patch.object(bot_module, "ADMINS", []), patch.object(bot_module, "LOG_CHANNEL", None),
               patch.object(bot_module, "STARTUP_GROUP_SCAN", True),
               patch.object(bot_module, "load_send_all_setting", AsyncMock()),
@@ -1200,6 +1201,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
               patch.object(api, "_scan_all_groups", delayed_scan)):
             await asyncio.wait_for(instance.start(), 2)
             await asyncio.wait_for(entered.wait(), 2)
+            sync_menu.assert_awaited_once_with(instance)
             self.assertTrue(api.SCAN_STATE["running"])
             self.assertEqual(await self.groups.count_documents({}), 0)
             release.set()
@@ -1210,6 +1212,7 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await self.insert_files(doc("c", "Film 480p", "archive"))
             await instance.start()
             await api._SCAN_TASK
+            self.assertEqual(sync_menu.await_count, 2)
             self.assertEqual(set((await self.groups.find_one({"_id": first["_id"]}))["file_ids"]), {"a", "b", "c"})
             self.assertEqual(await self.groups.count_documents({}), 1)
             await instance.stop()

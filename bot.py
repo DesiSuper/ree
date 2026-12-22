@@ -47,6 +47,7 @@ from utils import temp
 from database.users_chats_db import db
 from database.ia_filterdb import ensure_indexes, sync_master_collection, master_needs_backfill
 from plugins.commands import ACCESS_DENIED, load_send_all_setting, load_search_mode
+from bot_commands import sync_command_menu
 from stream_security import init_secret
 
 
@@ -193,6 +194,7 @@ class Bot(Client):
         self._use_mongo_session = use_mongo_session
         self._runner = None
         self._delete_task = None
+        self._command_menu_task = None
 
     async def _start_web(self):
         if getattr(self, "_runner", None):
@@ -273,6 +275,7 @@ class Bot(Client):
                 self.plugins = configured_plugins
 
     async def start(self):
+        self._stopped = False
         try:
             await init_secret()
         except Exception as e:
@@ -281,6 +284,10 @@ class Bot(Client):
         await self._start_web()
 
         await self._start_telegram()
+
+        # Telegram menu updates run separately so a temporary API failure or
+        # FloodWait cannot block database initialization or the web app.
+        self._command_menu_task = asyncio.create_task(sync_command_menu(self))
 
         await ensure_indexes()
         await db._ensure_indexes()
@@ -409,6 +416,11 @@ class Bot(Client):
 
         await stop_group_scan()
 
+        if getattr(self, '_command_menu_task', None):
+            self._command_menu_task.cancel()
+            try: await self._command_menu_task
+            except asyncio.CancelledError: pass
+            self._command_menu_task = None
 
         if getattr(self, '_delete_task', None):
             self._delete_task.cancel()

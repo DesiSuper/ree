@@ -483,3 +483,18 @@ CHROMIUM_PATH=/path/to/chromium NODE_PATH=/path/to/node_modules node tests/sideb
 ```
 
 The check exercises mobile and desktop sizing, animation, focus and reduced motion.
+
+### Telegram command menu
+
+After connecting to Telegram, the bot updates its default command menu in the
+background on every startup, including the commands in `plugins/temp`. The menu
+is visible to users as Telegram's default command list, but it does not grant
+access: the existing admin guard and each handler's checks still apply. Group-only
+and private-only operations remain restricted to those contexts. Telegram errors
+are logged and retried with backoff; FloodWait is respected and shutdown cancels
+an in-progress retry. More specific language- or chat-scoped command lists already
+configured on Telegram may take precedence over this default menu.
+
+Run `python -m unittest discover -s tests -p test_bot_commands.py` for mock-based
+coverage, including an inventory check against plugin command decorators. Actual
+Telegram menu updates and client caching require a live bot test.

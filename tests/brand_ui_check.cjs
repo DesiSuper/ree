@@ -12,13 +12,16 @@ async function checkBrand(logo){
     return {background:m.backgroundImage,radius:parseFloat(m.borderRadius),shadow:m.boxShadow,
       mark:mb.toJSON(),word:wb.toJSON(),sub:sb.toJSON(),wordColor:w.color,subColor:s.color,
       wordStyle:w.fontStyle,wordWeight:Number(w.fontWeight),wordShadow:w.textShadow,
+      wordFamily:w.fontFamily,wordSize:parseFloat(w.fontSize),logoSize:parseFloat(getComputedStyle(el).fontSize),
       wordTransform:w.textTransform,subStyle:s.fontStyle,subTransform:s.textTransform};
   });
   assert.notEqual(style.background,'none');assert.ok(style.radius>0);assert.equal(style.shadow,'none');
   assert.ok(Math.abs(style.mark.width-style.mark.height)<1,'square badge');
   assert.ok(style.mark.x+style.mark.width<=style.word.x,'word follows badge');
   assert.ok(style.sub.y>=style.word.y+style.word.height-1,'subtitle below word');
-  assert.equal(style.wordStyle,'italic');assert.ok(style.wordWeight>=700);
+  assert.equal(style.wordStyle,'italic');assert.equal(style.wordWeight,900);
+  assert.match(style.wordFamily,/system-ui/);
+  assert.ok(Math.abs(style.wordSize-style.logoSize*1.08)<.05,'prominent wordmark');
   assert.equal(style.wordShadow,'none');assert.equal(style.wordTransform,'none');
   assert.equal(style.subStyle,'italic');assert.equal(style.subTransform,'uppercase');
   return style;

@@ -25,6 +25,15 @@ class CatalogCardTests(unittest.TestCase):
         self.assertIn('act-text-card', render_catalog_card(item, 'actor', 'text'))
         self.assertIn('act-poster', render_catalog_card(item, 'actor', 'poster'))
 
+    def test_poster_titles_are_outside_the_image(self):
+        for kind, item in (('actor', {'name': 'Profile'}), ('post', {'title': 'Post'})):
+            card = render_catalog_card(item, kind, 'poster')
+            poster, body = card.split('<div class="card-body">', 1)
+            self.assertNotIn('class="act-name"', poster)
+            self.assertNotIn('linear-gradient', poster)
+            self.assertNotIn('backdrop-filter', poster)
+            self.assertIn('class="act-name"', body)
+
     def test_actor_name_glow_css_and_gzip_helper(self):
         from web import web_assets
         self.assertNotIn('actorNameRedBounce', web_assets.CSS)

@@ -180,6 +180,14 @@ async def ensure_indexes():
             logger.warning(f"QualityGroups Index warning: {e}")
 
     try:
+        # The dashboard lists saved groups newest first, with _id as a stable
+        # tie-breaker. Keep that common listing off a full collection sort.
+        await groups.create_index([("updated_at", -1), ("_id", -1)], name="qg_recent_idx")
+    except Exception as e:
+        if "already exists" not in str(e) and "IndexKeySpecsConflict" not in str(e) and "IndexOptionsConflict" not in str(e):
+            logger.warning(f"QualityGroups recent index warning: {e}")
+
+    try:
         await group_search_cursors.create_index("expires_at", expireAfterSeconds=0,
                                                 name="group_search_cursor_ttl")
     except Exception as e:
@@ -1434,18 +1442,30 @@ async def group_tag_gids(raw_query, regex=None, limit=400):
                 seen.add(gid)
                 out.append(gid)
 
-        cur = groups.find({"$or": [{"caption": regex}, {"actors": regex}]}, {"_id": 1})
-        for d in await cur.to_list(length=limit):
+        async def direct_tags():
+            cur = groups.find({"$or": [{"caption": regex}, {"actors": regex}]}, {"_id": 1})
+            return await cur.to_list(length=limit)
+
+        async def actor_tags():
+            try:
+                acur = actors.find({"$or": [{"name": regex}, {"tags": regex}]}, {"name": 1})
+                names = [a.get("name") for a in await acur.to_list(length=200) if a.get("name")]
+                if names:
+                    ecur = groups.find({"actors": {"$in": names}}, {"_id": 1})
+                    return await ecur.to_list(length=limit)
+            except Exception as exc:
+                logger.debug(f"group_tag_gids actor expansion failed: {exc}")
+            return []
+
+        # Independent direct-tag and actor lookups can run together. Preserve
+        # direct matches first and keep actor lookup failures non-fatal.
+        direct, expanded = await asyncio.gather(direct_tags(), actor_tags(), return_exceptions=True)
+        if isinstance(direct, BaseException):
+            raise direct
+        if isinstance(expanded, BaseException):
+            raise expanded
+        for d in direct + expanded:
             _add(d)
-        try:
-            acur = actors.find({"$or": [{"name": regex}, {"tags": regex}]}, {"name": 1})
-            names = [a.get("name") for a in await acur.to_list(length=200) if a.get("name")]
-            if names:
-                ecur = groups.find({"actors": {"$in": names}}, {"_id": 1})
-                for d in await ecur.to_list(length=limit):
-                    _add(d)
-        except Exception as exc:
-            logger.debug(f"group_tag_gids actor expansion failed: {exc}")
         return _done(out)
     except Exception as e:
         logger.warning(f"group_tag_gids failed: {e}")
@@ -1568,12 +1588,23 @@ async def get_files_by_ids(ids):
     if out:
         presence = {}
         wanted = [d["_id"] for d in out]
-        for name, col in source_file_collections().items():
+
+        async def find_copies(name, col):
+            found = []
             try:
                 async for hit in col.find({"_id": {"$in": wanted}}, {"_id": 1}):
-                    presence.setdefault(hit["_id"], set()).add(name)
+                    found.append(hit["_id"])
             except Exception:
                 logger.warning("file copies lookup failed (%s)", name, exc_info=True)
+            return name, found
+
+        # Copy-presence queries are independent; keep their existing failure
+        # isolation while avoiding one network round trip per source in series.
+        copies = await asyncio.gather(*(find_copies(name, col)
+                                        for name, col in source_file_collections().items()))
+        for name, found_ids in copies:
+            for fid in found_ids:
+                presence.setdefault(fid, set()).add(name)
         for d in out:
             copies = set(presence.get(d["_id"], ()))
             copies.add(d.get("source_col") or "primary")

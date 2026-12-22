@@ -1828,10 +1828,13 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_cursor_ttl_index_is_created(self):
         with patch.object(db, "db", self.db), patch.object(db, "FILE_COLLECTIONS", self.cols), \
              patch.object(db, "actors", self.db.Actors), patch.object(db, "posts", self.db.Posts), \
+             patch.object(db, "recycle_bin", self.db.RecycleBin), \
              patch.object(db, "group_search_cursors", self.db.GroupSearchCursors):
             await db.ensure_indexes()
         indexes = await self.db.GroupSearchCursors.index_information()
         self.assertEqual(indexes["group_search_cursor_ttl"]["expireAfterSeconds"], 0)
+        group_indexes = await self.groups.index_information()
+        self.assertEqual(group_indexes["qg_recent_idx"]["key"], [('updated_at', -1), ('_id', -1)])
 
     async def test_group_pages_and_cursor_storage_failure(self):
         for i in range(5):
@@ -1936,6 +1939,47 @@ class GroupingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             response = await self.client.get('/api/search', params={'q':'Festival', 'group':'1', 'gf':'single', 'col':'archive'})
             self.assertEqual([r['file_id'] for r in (await response.json())['results']], ['c'])
         self.assertEqual(await self.groups.count_documents({}), 1)
+
+    async def test_live_group_file_reads_overlap_and_preserve_precedence(self):
+        ready = asyncio.Event()
+        started = []
+        rows = {
+            'primary': [{'_id': 'a', 'file_name': 'Primary name', 'duration': 100}],
+            'cloud': [{'_id': 'a', 'file_name': 'Cloud name', 'duration': 101},
+                      {'_id': 'b', 'file_name': 'Second', 'duration': 50}],
+            'archive': [{'_id': 'a', 'group_auto_excluded': True}],
+            'master': [{'_id': 'b', 'file_name': 'Master name', 'duration': 50}],
+        }
+        class Collection:
+            def __init__(self, name):
+                self.name = name
+            def find(self, query, projection):
+                async def cursor():
+                    started.append(self.name)
+                    if len(started) == len(rows):
+                        ready.set()
+                    await ready.wait()
+                    for item in rows[self.name]:
+                        yield item
+                return cursor()
+
+        collections = {name: Collection(name) for name in rows}
+        with patch.object(api, 'FILE_COLLECTIONS', collections):
+            live, blocked = await asyncio.wait_for(api._live_group_files(['a', 'b']), 1)
+        self.assertEqual(set(started), set(rows))
+        self.assertEqual(live['a']['file_name'], 'Primary name')
+        self.assertEqual(live['a']['duration_seconds'], 0)  # conflicting copies
+        self.assertEqual(live['b']['file_name'], 'Second')
+        self.assertEqual(live['b']['duration_seconds'], 50)
+        self.assertEqual(blocked, {'a'})
+
+    async def test_live_group_file_read_failure_still_propagates(self):
+        class Broken:
+            def find(self, *_args):
+                raise RuntimeError('offline')
+        with patch.object(api, 'FILE_COLLECTIONS', {'primary': Broken()}):
+            with self.assertRaisesRegex(RuntimeError, 'offline'):
+                await api._live_group_files(['a'])
 
     async def test_group_page_batches_member_reads_and_keeps_overlaps(self):
         await self.insert_files(doc('a', 'A'), doc('b', 'B', 'cloud'), doc('c', 'C', 'archive'))

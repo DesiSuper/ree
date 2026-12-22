@@ -865,11 +865,17 @@ async def _mark_files(ids, gid, expected_gid=None, suppress_auto=False, strict=F
 async def _live_group_files(ids):
     ids = list(dict.fromkeys(i for i in ids if i))
     rows, runtimes, blocked = {}, defaultdict(set), set()
+    async def read_collection(col, batch):
+        projection = {"file_name": 1, "duration": 1, "duration_seconds": 1, "group_auto_excluded": 1}
+        return [doc async for doc in col.find({"_id": {"$in": batch}}, projection)]
+
     for start in range(0, len(ids), 1000):
         batch = ids[start:start + 1000]
-        for col in FILE_COLLECTIONS.values():
-            projection = {"file_name": 1, "duration": 1, "duration_seconds": 1, "group_auto_excluded": 1}
-            async for doc in col.find({"_id": {"$in": batch}}, projection):
+        # Read the independent collections concurrently, but merge in their
+        # original order so filename precedence and conflict handling stay intact.
+        pages = await asyncio.gather(*(read_collection(col, batch) for col in FILE_COLLECTIONS.values()))
+        for docs in pages:
+            for doc in docs:
                 fid = doc["_id"]
                 rows.setdefault(fid, {"_id": fid, "file_name": str(doc.get("file_name") or "")})
                 seconds = duration_seconds(doc)

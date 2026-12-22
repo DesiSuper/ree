@@ -26,6 +26,7 @@ def render_catalog_card(item, kind, mode='poster'):
         <div class="poster-wrap" style="position:relative; padding-top:135%; background:var(--bg3); overflow:hidden;">
             <img src="{image}" class="act-poster" loading="lazy" decoding="async">
             <div style="position:absolute; top:8px; left:8px; background:#d40813; color:#fff; font-size:10px; padding:4px 8px; border-radius:4px; font-weight:800; z-index:2; text-transform:uppercase; box-shadow:0 2px 10px rgba(0,0,0,0.5);">{icon} {label}</div>
+            <div class="catalog-poster-title"><div class="act-name">{title}</div></div>
         </div>
         <div class="card-body"><div class="act-name" style="font-size:14px; font-weight:800; color:var(--text); text-overflow:ellipsis; overflow:hidden; white-space:nowrap;">{title}</div><div style="font-size:11px; color:var(--muted); font-weight:700; margin-top:4px;">{label}</div></div>
     </div>'''

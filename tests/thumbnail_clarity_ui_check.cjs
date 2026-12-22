@@ -19,9 +19,21 @@ const assert=require('node:assert/strict');
    await page.goto(base+path);await page.locator('.act-card .poster-wrap').first().waitFor();
    await page.evaluate(theme=>document.documentElement.classList.toggle('light',theme==='light'),theme);
    const card=page.locator('.act-card').first();
-   assert.equal(await card.locator('.poster-wrap .act-name').count(),0);
-   await card.locator('.card-body .act-name').waitFor({state:'visible'});
+   const title=card.locator('.poster-wrap .catalog-poster-title');
+   await title.locator('.act-name').waitFor({state:'visible'});
+   await clear(title);
+   assert.equal(await card.locator('.card-body').isVisible(),false);
+   const bounds=await card.evaluate(el=>{const p=el.querySelector('.poster-wrap').getBoundingClientRect(),t=el.querySelector('.catalog-poster-title').getBoundingClientRect();return t.top>=p.top-1&&t.bottom<=p.bottom+1;});
+   assert.equal(bounds,true,'title must remain inside the thumbnail');
    assert.equal(await card.locator('.poster-wrap').evaluate(el=>getComputedStyle(el.querySelector('div')).backdropFilter),'none');
+   // Text mode still displays the name without the poster, and toggles back.
+   const menu=path==='/actors'?'#dir_mode_lbl':'#post_view_lbl';
+   const items=path==='/actors'?'#dir_mode_menu .cdd-item':'#post_view_menu .cdd-item';
+   await page.locator(menu).click();await page.locator(items).filter({hasText:'Text'}).click();
+   if(path==='/actors')await page.locator('.act-text-card .act-name').first().waitFor({state:'visible'});
+   else await page.locator('.grid-text-mode .card-body .act-name').first().waitFor({state:'visible'});
+   await page.locator(menu).click();await page.locator(items).filter({hasText:'Poster'}).click();
+   await page.locator('.act-card .catalog-poster-title .act-name').first().waitFor({state:'visible'});
   }
   await page.goto(base+'/dashboard');await page.locator('.grp-card .grp-bottom').first().waitFor();
   await page.evaluate(theme=>document.documentElement.classList.toggle('light',theme==='light'),theme);

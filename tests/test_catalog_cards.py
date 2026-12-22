@@ -25,14 +25,21 @@ class CatalogCardTests(unittest.TestCase):
         self.assertIn('act-text-card', render_catalog_card(item, 'actor', 'text'))
         self.assertIn('act-poster', render_catalog_card(item, 'actor', 'poster'))
 
-    def test_poster_titles_are_outside_the_image(self):
+    def test_poster_titles_are_on_the_image_without_dark_overlay(self):
+        from web.web_assets import DIRECTORY_CSS
         for kind, item in (('actor', {'name': 'Profile'}), ('post', {'title': 'Post'})):
             card = render_catalog_card(item, kind, 'poster')
             poster, body = card.split('<div class="card-body">', 1)
-            self.assertNotIn('class="act-name"', poster)
+            self.assertIn('class="catalog-poster-title"', poster)
+            self.assertIn('class="act-name"', poster)
             self.assertNotIn('linear-gradient', poster)
             self.assertNotIn('backdrop-filter', poster)
-            self.assertIn('class="act-name"', body)
+            self.assertIn('class="act-name"', body)  # post text mode
+        title_css = DIRECTORY_CSS.split('.catalog-poster-title {', 1)[1].split('}', 1)[0]
+        self.assertNotIn('background', title_css)
+        self.assertNotIn('filter', title_css)
+        self.assertIn('.card-body { display: none; }', DIRECTORY_CSS)
+        self.assertIn('.grid-text-mode .card-body { display: block', DIRECTORY_CSS)
 
     def test_actor_name_glow_css_and_gzip_helper(self):
         from web import web_assets

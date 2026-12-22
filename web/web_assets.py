@@ -118,7 +118,9 @@ DIRECTORY_CSS = """
         .pg-info { color:var(--text); font-weight:800; font-size:14px; background:var(--bg3); padding:6px 14px; border-radius:6px; border:1px solid var(--border); }
 
         
-        .card-body { display: block; padding:12px; text-align:left; }
+        .catalog-poster-title { position:absolute; bottom:0; left:0; right:0; z-index:2; padding:10px 12px 12px; text-align:center; pointer-events:none; }
+        .catalog-poster-title .act-name { font-size:14.5px; font-weight:900; color:#fff; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; letter-spacing:.5px; text-shadow:0 1px 3px #000,0 0 5px #000; }
+        .card-body { display: none; }
         .grid-text-mode .poster-wrap { display: none !important; }
         .grid-text-mode .act-card { display:flex; align-items:center; padding:5px; background:var(--card); }
         .grid-text-mode .card-body { display: block !important; text-align:left !important; padding:10px 15px !important; flex:1; }

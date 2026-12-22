@@ -39,6 +39,18 @@ const assert = require('node:assert/strict');
       assert.ok(Math.abs(rect.x) < 1 && Math.abs(rect.y - 68) < 1, 'menu starts below topbar');
       assert.ok(Math.abs(rect.width - width) < 1, 'menu fills viewport width');
       assert.equal(await page.locator('.sb-link').count(), expected.length);
+      const logout = page.locator('.sb-logout');
+      assert.equal(await logout.getAttribute('href'), '/logout');
+      for (const theme of ['dark', 'light']) {
+        await page.evaluate(t => document.documentElement.classList.toggle('light', t === 'light'), theme);
+        const colors = await logout.evaluate(el => ({background: getComputedStyle(el).backgroundColor, color: getComputedStyle(el).color}));
+        assert.deepEqual(colors, {background: 'rgb(229, 9, 20)', color: 'rgb(255, 255, 255)'}, `${theme} sign out colors`);
+      }
+      await logout.hover();
+      await page.waitForTimeout(220);
+      assert.equal(await logout.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(178, 7, 16)', 'sign out hover color');
+      await page.mouse.move(1, 1);
+      await page.evaluate(() => document.documentElement.classList.remove('light'));
       for (const [href, icon, label] of expected) {
         const item = page.locator(`.sb-link[href="${href}"]`);
         const emoji = item.locator('.sb-icon');

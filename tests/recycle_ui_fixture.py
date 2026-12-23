@@ -15,6 +15,7 @@ from aiohttp import web
 from mongomock_motor import AsyncMongoMockClient
 from database import ia_filterdb as db
 from web import recycle_routes as recycle
+from web import search_api
 
 store = AsyncMongoMockClient().recycle_ui
 cols = {name: store[name.title()] for name in ('primary', 'cloud', 'archive', 'master')}
@@ -22,6 +23,8 @@ db.FILE_COLLECTIONS = cols
 db.COLLECTIONS = {**cols, 'actors': store.Actors}
 db.recycle_bin = store.RecycleBin
 db.groups = store.QualityGroups
+search_api.FILE_COLLECTIONS = cols
+search_api.groups = db.groups
 
 
 async def admin(_req):
@@ -48,6 +51,16 @@ db._restore_source_mirror = _fixture_mirror
 
 async def seed(_app):
     await db.recycle_bin.create_index([('source_col', 1), ('file_id', 1)], unique=True)
+    if os.environ.get('ACTIVE_BULK_FIXTURE') == '1':
+        for index in range(30):
+            fid = 'active%02d' % index
+            doc = {'_id': fid, 'file_name': 'Active test %02d' % index, 'file_ref': 'ref', 'caption': 'library search tag'}
+            await cols['primary'].insert_one(doc)
+            await cols['master'].insert_one({**doc, 'sources': ['primary']})
+        doc = {'_id': 'active00', 'file_name': 'Cloud copy', 'file_ref': 'cloud-ref'}
+        await cols['cloud'].insert_one(doc)
+        await cols['master'].update_one({'_id': 'active00'}, {'$addToSet': {'sources': 'cloud'}})
+        return
     if os.environ.get('RECYCLE_BULK_FIXTURE') == '1':
         for index in range(30):
             fid = 'bulk%02d' % index
@@ -79,6 +92,9 @@ async def state(_req):
         'primary_restore': await get(cols['primary'], 'restore'),
         'primary_partial': await get(cols['primary'], 'partial'),
         'bin_ids': sorted([d['file_id'] async for d in db.recycle_bin.find({})]),
+        'active_primary': sorted([d['_id'] async for d in cols['primary'].find({})]),
+        'active_cloud': sorted([d['_id'] async for d in cols['cloud'].find({})]),
+        'active_master': sorted([d['_id'] async for d in cols['master'].find({})]),
     })
 
 

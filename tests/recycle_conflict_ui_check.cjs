@@ -8,7 +8,7 @@ const assert=require('node:assert/strict');
  const browser=await chromium.launch(opts),page=await browser.newPage(),errors=[];
  page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>{errors.push('Unexpected native dialog');d.dismiss();});
  await page.route('**/*',r=>r.request().url().startsWith(base+'/')?r.continue():r.abort());
- await page.goto(base+'/admin/recycle');await page.locator('.rb-card').first().waitFor();
+ await page.goto(base+'/admin/recycle');await page.locator('#rbViewFilter').selectOption('bin');await page.locator('.rb-card').first().waitFor();
  async function conflict(name){
   const card=page.locator('.rb-card').filter({hasText:name});
   await card.locator('.rb-thumb-trigger').click();await card.locator('[data-action=restore]').click();

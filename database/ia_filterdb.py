@@ -1178,7 +1178,7 @@ async def delete_files(query, collection_type="all", deleted_by=None, *, detaile
     return (deleted, failed) if detailed else deleted
 
 
-async def hide_from_master(file_id, deleted_by=None):
+async def hide_from_master(file_id, deleted_by=None, *, expected_doc=None):
     try:
         mcol = _master_col()
         master_doc = await mcol.find_one({"_id": file_id}) if mcol is not None else None
@@ -1189,6 +1189,8 @@ async def hide_from_master(file_id, deleted_by=None):
                 if source_doc:
                     break
         original = master_doc or source_doc
+        if expected_doc is not None and original != expected_doc:
+            return False
         if not original:
             return False
         group_snapshot = await groups.find_one({"file_ids": file_id})
@@ -1235,7 +1237,7 @@ async def hide_matching_files(query, deleted_by=None, *, detailed=False, cleanup
     return (hidden, failed) if detailed else hidden
 
 
-async def delete_single_file(file_id, collection_type="primary", deleted_by=None):
+async def delete_single_file(file_id, collection_type="primary", deleted_by=None, *, expected_doc=None):
     try:
         if collection_type == "master":
             # An absent copy is not a failure, but failure to recycle an existing
@@ -1269,7 +1271,7 @@ async def delete_single_file(file_id, collection_type="primary", deleted_by=None
         if col is None:
             return False
         doc = await col.find_one({"_id": file_id})
-        if not doc:
+        if not doc or (expected_doc is not None and doc != expected_doc):
             return False
         await _backup_before_delete(doc)
         if collection_type in FILE_COLLECTIONS:

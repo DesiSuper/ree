@@ -675,6 +675,147 @@ class RecycleCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('operations failed', status.edit.await_args.args[0])
 
 
+class RecycleActiveBulkTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from web import search_api
+        self.cols = {name: AsyncMongoMockClient().test[name] for name in ('primary', 'cloud', 'archive', 'master')}
+        self.store = AsyncMongoMockClient().test
+        self.bin = self.store.bin
+        self.groups = self.store.groups
+        await self.bin.create_index([('source_col', 1), ('file_id', 1)], unique=True)
+        self.auth = AsyncMock(return_value=('admin', 1))
+        patches = [patch.object(recycle_web, 'get_auth', self.auth),
+                   patch.object(db_layer, 'FILE_COLLECTIONS', self.cols),
+                   patch.object(db_layer, 'COLLECTIONS', self.cols),
+                   patch.object(db_layer, 'recycle_bin', self.bin),
+                   patch.object(db_layer, 'groups', self.groups),
+                   patch.object(db_layer, '_backup_before_delete', AsyncMock()),
+                   patch.object(search_api, 'FILE_COLLECTIONS', self.cols),
+                   patch.object(search_api, 'groups', self.groups)]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        recycle_web._ACTIVE_PREVIEWS.clear()
+        self.addCleanup(recycle_web._ACTIVE_PREVIEWS.clear)
+        app = web.Application()
+        app.add_routes(recycle_web.recycle_routes)
+        self.client = TestClient(TestServer(app))
+        await self.client.start_server()
+        self.addCleanup(self.client.close)
+
+    async def _seed(self, fid='a'):
+        doc = {'_id': fid, 'file_name': 'Movie ' + fid, 'caption': 'Special tag', 'file_ref': 'ref'}
+        await self.cols['primary'].insert_one(doc)
+        await self.cols['cloud'].insert_one({**doc, 'file_name': 'Cloud copy'})
+        await self.cols['master'].insert_one({**doc, 'sources': ['primary', 'cloud']})
+        return doc
+
+    async def _select(self, query='tag', collection='all'):
+        r = await self.client.get('/api/recycle/active-select-all', params={'q': query, 'col': collection})
+        self.assertEqual(r.status, 200)
+        return (await r.json())['items']
+
+    async def _preview(self, items, view='all', scope='all'):
+        return await self.client.post('/api/recycle/active-preview', json={'view': view, 'scope': scope, 'items': items})
+
+    async def test_scoped_selection_preview_and_source_only_move_preserves_other_copies(self):
+        await self._seed()
+        items = await self._select('movie', 'primary')
+        self.assertEqual(len(items), 1)
+        preview = await self._preview(items, 'primary', 'primary')
+        self.assertEqual(preview.status, 200)
+        p = await preview.json()
+        self.assertEqual((p['files'], p['copies']), (1, 1))
+        r = await self.client.post('/api/recycle/active-execute', json={'token': p['token'], 'id': 'a'})
+        self.assertEqual(r.status, 200, await r.text())
+        self.assertIsNone(await self.cols['primary'].find_one({'_id': 'a'}))
+        self.assertIsNotNone(await self.cols['cloud'].find_one({'_id': 'a'}))
+        self.assertIsNotNone(await self.cols['master'].find_one({'_id': 'a'}))
+        self.assertEqual((await self.bin.find_one({'file_id': 'a'}))['source_col'], 'primary')
+        replay = await self.client.post('/api/recycle/active-execute', json={'token': p['token'], 'id': 'a'})
+        self.assertEqual(replay.status, 409)
+
+    async def test_changed_after_selection_or_preview_never_deletes_changed_copy(self):
+        await self._seed()
+        items = await self._select('movie', 'primary')
+        await self.cols['primary'].update_one({'_id': 'a'}, {'$set': {'caption': 'changed'}})
+        r = await self._preview(items, 'primary', 'primary')
+        self.assertEqual(r.status, 409)
+        self.assertEqual(await self.bin.count_documents({}), 0)
+        items = await self._select('movie', 'primary')
+        p = await (await self._preview(items, 'primary', 'primary')).json()
+        await self.cols['primary'].update_one({'_id': 'a'}, {'$set': {'caption': 'changed again'}})
+        r = await self.client.post('/api/recycle/active-execute', json={'token': p['token'], 'id': 'a'})
+        self.assertEqual(r.status, 409)
+        self.assertEqual((await self.cols['primary'].find_one({'_id': 'a'}))['caption'], 'changed again')
+        self.assertEqual(await self.bin.count_documents({}), 0)
+
+    async def test_old_bin_entry_not_overwritten_and_other_source_can_be_moved(self):
+        await self._seed()
+        await self.bin.insert_one({'source_col': 'primary', 'file_id': 'a', 'original': {'_id': 'a', 'file_ref': 'old'}})
+        items = await self._select()
+        p = await (await self._preview(items)).json()
+        r = await self.client.post('/api/recycle/active-execute', json={'token': p['token'], 'id': 'a'})
+        self.assertEqual(r.status, 409)
+        self.assertIsNotNone(await self.cols['primary'].find_one({'_id': 'a'}))
+        self.assertIsNone(await self.cols['cloud'].find_one({'_id': 'a'}))
+        self.assertEqual((await self.bin.find_one({'source_col': 'primary'}))['original']['file_ref'], 'old')
+        self.assertIsNotNone(await self.bin.find_one({'source_col': 'cloud'}))
+
+    async def test_all_scope_moves_both_captured_copies(self):
+        await self._seed()
+        items = await self._select()
+        p = await (await self._preview(items)).json()
+        self.assertEqual((p['files'], p['copies']), (1, 2))
+        r = await self.client.post('/api/recycle/active-execute', json={'token': p['token'], 'id': 'a'})
+        self.assertEqual(r.status, 200, await r.text())
+        self.assertEqual(await self.bin.count_documents({'file_id': 'a'}), 2)
+        for name in ('primary', 'cloud', 'master'):
+            self.assertIsNone(await self.cols[name].find_one({'_id': 'a'}))
+
+    async def test_new_source_copy_after_preview_is_not_deleted_and_reports_partial(self):
+        await self._seed()
+        items = await self._select()
+        p = await (await self._preview(items)).json()
+        await self.cols['archive'].insert_one({'_id': 'a', 'file_name': 'Newly indexed', 'file_ref': 'new'})
+        r = await self.client.post('/api/recycle/active-execute', json={'token': p['token'], 'id': 'a'})
+        self.assertEqual(r.status, 409)
+        self.assertIsNotNone(await self.cols['archive'].find_one({'_id': 'a'}))
+        self.assertEqual(await self.bin.count_documents({'file_id': 'a'}), 2)
+
+    async def test_expired_preview_cannot_modify_anything(self):
+        await self._seed()
+        items = await self._select()
+        p = await (await self._preview(items)).json()
+        recycle_web._ACTIVE_PREVIEWS[p['token']]['expires'] = 0
+        r = await self.client.post('/api/recycle/active-execute', json={'token': p['token'], 'id': 'a'})
+        self.assertEqual(r.status, 409)
+        self.assertIsNotNone(await self.cols['primary'].find_one({'_id': 'a'}))
+        self.assertEqual(await self.bin.count_documents({}), 0)
+
+    async def test_all_hide_preserves_both_sources_and_admin_owner(self):
+        await self._seed()
+        items = await self._select()
+        p = await (await self._preview(items, 'all', 'master')).json()
+        self.auth.return_value = ('admin', 2)
+        denied = await self.client.post('/api/recycle/active-execute', json={'token': p['token'], 'id': 'a'})
+        self.assertEqual(denied.status, 409)
+        self.auth.return_value = ('admin', 1)
+        r = await self.client.post('/api/recycle/active-execute', json={'token': p['token'], 'id': 'a'})
+        self.assertEqual(r.status, 200, await r.text())
+        self.assertIsNone(await self.cols['master'].find_one({'_id': 'a'}))
+        self.assertTrue((await self.cols['primary'].find_one({'_id': 'a'}))['master_hidden'])
+        self.assertTrue((await self.cols['cloud'].find_one({'_id': 'a'}))['master_hidden'])
+        self.assertIsNotNone(await self.bin.find_one({'source_col': 'master'}))
+
+    async def test_non_admin_cannot_select_preview_or_execute(self):
+        self.auth.return_value = ('user', 2)
+        self.assertEqual((await self.client.get('/api/recycle/active-list')).status, 403)
+        self.assertEqual((await self.client.get('/api/recycle/active-select-all')).status, 403)
+        self.assertEqual((await self._preview([])).status, 403)
+        self.assertEqual((await self.client.post('/api/recycle/active-execute', json={})).status, 403)
+
+
 class RecyclePageTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         app = web.Application()

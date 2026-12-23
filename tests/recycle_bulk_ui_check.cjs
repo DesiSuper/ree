@@ -8,7 +8,7 @@ const assert=require('node:assert/strict');
  const browser=await chromium.launch(opts),page=await browser.newPage({viewport:{width:360,height:800}}),errors=[];
  page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/*',r=>r.request().url().startsWith(base+'/')?r.continue():r.abort());
- await page.goto(base+'/admin/recycle');await page.locator('.rb-card').first().waitFor();
+ await page.goto(base+'/admin/recycle');await page.locator('#rbViewFilter').selectOption('bin');await page.locator('.rb-card').first().waitFor();
  assert.equal(await page.locator('.rb-card').count(),24);
  await page.locator('#rbSelectAll').click();await page.locator('#rbSelected').filter({hasText:'30 selected'}).waitFor();
  await page.locator('#rbNext').click();await page.locator('.rb-card').first().waitFor();

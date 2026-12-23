@@ -539,3 +539,21 @@ For the isolated browser check, start `RECYCLE_BULK_FIXTURE=1 ALL2_UI_PORT=8779
 .venv/bin/python tests/recycle_ui_fixture.py` and run
 `ALL2_UI_URL=http://127.0.0.1:8779 NODE_PATH=/path/to/node_modules
 CHROMIUM_PATH=/path/to/chromium node tests/recycle_bulk_ui_check.cjs`.
+
+The same page defaults to **Delete** (active records); the adjacent filter
+switches to **Recycle Bin**. Active-file search uses case-insensitive literal
+matches on filename or caption in the selected source; All searches the master
+catalogue. Selection includes matching files across pages, up to 5,000 and 8 MiB
+of captured document data. A preview captures exact source copies and requires
+an explicit choice of All-catalogue hide or all source copies when the source is
+All. A specific source moves only that source copy. Changes between selection,
+preview and delete are rejected; existing bin entries are not overwritten.
+Previews are owner-bound, expire after 30 minutes, and are lost on restart.
+Operations are not transactional: partial copies or group cleanup can fail and
+are reported; review both library and bin before retrying. Concurrent changes
+and real MongoDB/Telegram behavior still require live testing.
+
+For active-file browser coverage start `ACTIVE_BULK_FIXTURE=1 ALL2_UI_PORT=8779
+.venv/bin/python tests/recycle_ui_fixture.py` and run
+`ALL2_UI_URL=http://127.0.0.1:8779 NODE_PATH=/path/to/node_modules
+CHROMIUM_PATH=/path/to/chromium node tests/recycle_active_bulk_ui_check.cjs`.

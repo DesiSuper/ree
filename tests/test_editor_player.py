@@ -511,6 +511,79 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
         group = await self.groups.find_one({'_id': '5'})
         self.assertEqual(group['thumb_revision'], revision)
 
+    async def test_direct_permanent_delete_only_selected_copy_preserves_bin(self):
+        store_cols = dict(self.cols)
+        master = self.mongo['editor_test']['Master']
+        store_cols['master'] = master
+        recycle = self.mongo['editor_test']['RecycleBin']
+        for key, col in store_cols.items():
+            await col.insert_one({'_id': 'direct', 'file_name': 'Current ' + key,
+                                  **({'sources': ['primary', 'cloud']} if key == 'master' else {})})
+        old = {'_id': 'old-entry', 'source_col': 'primary', 'file_id': 'direct',
+               'original': {'_id': 'direct', 'file_name': 'Old'}}
+        await recycle.insert_one(old)
+        await self.groups.insert_one({'_id': 'g', 'file_ids': ['direct', 'other'],
+                                      'thumb_fid': 'direct', 'thumb_col': 'primary'})
+        with patch.object(api, 'FILE_COLLECTIONS', store_cols), \
+             patch.object(db, 'FILE_COLLECTIONS', store_cols), \
+             patch.object(db, 'recycle_bin', recycle), \
+             patch.object(db, '_backup_before_delete', AsyncMock()) as backup:
+            response = await self.client.post('/api/delete', json={
+                'file_id': 'direct', 'scope': 'primary', 'permanent': True})
+        self.assertEqual(response.status, 200)
+        self.assertTrue((await response.json())['success'])
+        self.assertIsNone(await store_cols['primary'].find_one({'_id': 'direct'}))
+        self.assertIsNotNone(await store_cols['cloud'].find_one({'_id': 'direct'}))
+        self.assertIsNotNone(await store_cols['archive'].find_one({'_id': 'direct'}))
+        self.assertEqual((await master.find_one({'_id': 'direct'}))['sources'], ['cloud'])
+        self.assertEqual(await recycle.find_one({'_id': 'old-entry'}), old)
+        self.assertIn('direct', (await self.groups.find_one({'_id': 'g'}))['file_ids'])
+        backup.assert_not_awaited()
+        self.bot.send_cached_media.assert_not_awaited()
+
+    async def test_direct_permanent_delete_rejects_unsafe_scopes_and_non_admin(self):
+        await self.cols['primary'].insert_one({'_id': 'direct', 'file_name': 'Current'})
+        for scope, permanent in [('all', True), ('master', True), ('actors', True), ('primary', 'true')]:
+            response = await self.client.post('/api/delete', json={
+                'file_id': 'direct', 'scope': scope, 'permanent': permanent})
+            self.assertEqual(response.status, 400)
+        response = await self.client.post('/api/delete', json={'file_id': 'direct', 'permanent': True})
+        self.assertEqual(response.status, 400)
+        with patch.object(api, 'get_user_role', AsyncMock(return_value=('user', 2))):
+            response = await self.client.post('/api/delete', json={
+                'file_id': 'direct', 'scope': 'primary', 'permanent': True})
+            self.assertEqual(response.status, 403)
+        self.assertIsNotNone(await self.cols['primary'].find_one({'_id': 'direct'}))
+
+    async def test_permanent_delete_last_copy_removes_derived_group_reference(self):
+        await self.cols['primary'].insert_one({'_id': 'direct', 'file_name': 'Current'})
+        await self.cols['cloud'].insert_one({'_id': 'other', 'file_name': 'Other'})
+        await self.groups.insert_one({'_id': 'g', 'file_ids': ['direct', 'other', 'third']})
+        response = await self.client.post('/api/delete', json={
+            'file_id': 'direct', 'scope': 'primary', 'permanent': True})
+        self.assertEqual(response.status, 200)
+        self.assertNotIn('direct', (await self.groups.find_one({'_id': 'g'}))['file_ids'])
+
+    async def test_permanent_delete_refuses_concurrently_changed_document(self):
+        col = self.cols['primary']
+        await col.insert_one({'_id': 'direct', 'file_name': 'Original'})
+        actual_delete = col.delete_one
+        async def concurrent_edit(query):
+            await col.update_one({'_id': 'direct'}, {'$set': {'file_name': 'Edited'}})
+            return await actual_delete(query)
+        with patch.object(col, 'delete_one', side_effect=concurrent_edit):
+            self.assertFalse(await db.permanently_delete_source_file('direct', 'primary'))
+        self.assertEqual((await col.find_one({'_id': 'direct'}))['file_name'], 'Edited')
+
+    async def test_permanent_delete_partial_failure_is_reported(self):
+        with patch.object(api, 'permanently_delete_source_file', AsyncMock(return_value=False)), \
+             patch.object(api, '_invalidate_search_caches') as invalidate:
+            response = await self.client.post('/api/delete', json={
+                'file_id': 'direct', 'scope': 'primary', 'permanent': True})
+        self.assertEqual(response.status, 409)
+        self.assertIn('may already be deleted', (await response.json())['error'])
+        invalidate.assert_called()
+
     async def test_api_delete_scope_pickers_master_hide_and_all(self):
         store_cols = dict(self.cols)
         master = self.mongo["editor_test"]["Master"]
@@ -788,6 +861,58 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
         doc = await self.cols['primary'].find_one({'_id': 'f1'})
         self.assertEqual((doc['file_name'], doc['caption']), ('New', 'updated tags'))
         self.assertEqual((len(api._GH_CACHE), len(api._SIB_CACHE), len(api.TRENDING_CACHE)), (0, 0, 0))
+
+    async def test_move_collision_keeps_both_copies_and_metadata_unchanged(self):
+        original = {'_id': 'f1', 'file_name': 'Original', 'file_ref': 'ref-primary', 'caption': 'old'}
+        destination = {'_id': 'f1', 'file_name': 'Cloud', 'file_ref': 'ref-cloud', 'caption': 'cloud tags'}
+        await self.cols['primary'].insert_one(original)
+        await self.cols['cloud'].insert_one(destination)
+        response = await self.client.post('/api/edit_name', json={
+            'file_id': 'f1', 'collection': 'primary', 'target_collection': 'cloud',
+            'new_name': 'Edited', 'add_caption': 'new tags'})
+        self.assertEqual(response.status, 409)
+        self.assertIn('already exists', (await response.json())['error'])
+        self.assertEqual(await self.cols['primary'].find_one({'_id': 'f1'}), original)
+        self.assertEqual(await self.cols['cloud'].find_one({'_id': 'f1'}), destination)
+
+    async def test_move_source_edit_race_keeps_both_copies(self):
+        original = {'_id': 'f1', 'file_name': 'Original', 'file_ref': 'ref-primary'}
+        await self.cols['primary'].insert_one(original)
+        real_insert = self.cols['cloud'].insert_one
+        async def concurrent_edit(doc):
+            await real_insert(doc)
+            await self.cols['primary'].update_one({'_id': 'f1'}, {'$set': {'file_name': 'Concurrent'}})
+        with patch.object(self.cols['cloud'], 'insert_one', side_effect=concurrent_edit):
+            response = await self.client.post('/api/edit_name', json={
+                'file_id': 'f1', 'collection': 'primary', 'target_collection': 'cloud',
+                'new_name': 'Edited', 'add_caption': ''})
+        self.assertEqual(response.status, 409)
+        self.assertIn('check both collections', (await response.json())['error'].lower())
+        self.assertEqual((await self.cols['primary'].find_one({'_id': 'f1'}))['file_name'], 'Concurrent')
+        self.assertEqual((await self.cols['cloud'].find_one({'_id': 'f1'}))['file_name'], 'Edited')
+
+    async def test_move_source_delete_failure_preserves_destination_and_reports_partial(self):
+        await self.cols['primary'].insert_one({'_id': 'f1', 'file_name': 'Original'})
+        with patch.object(self.cols['primary'], 'delete_one', AsyncMock(side_effect=RuntimeError('offline'))):
+            response = await self.client.post('/api/edit_name', json={
+                'file_id': 'f1', 'collection': 'primary', 'target_collection': 'cloud',
+                'new_name': 'Edited', 'add_caption': ''})
+        self.assertEqual(response.status, 500)
+        self.assertIn('both collections', (await response.json())['error'])
+        self.assertIsNotNone(await self.cols['primary'].find_one({'_id': 'f1'}))
+        self.assertIsNotNone(await self.cols['cloud'].find_one({'_id': 'f1'}))
+
+    async def test_move_updates_master_source_tags(self):
+        master = self.mongo['editor_test']['Master']
+        cols = {**self.cols, 'master': master}
+        await self.cols['primary'].insert_one({'_id': 'f1', 'file_name': 'Original'})
+        await master.insert_one({'_id': 'f1', 'file_name': 'Original', 'sources': ['primary']})
+        with patch.object(api, 'FILE_COLLECTIONS', cols), patch.object(db, 'FILE_COLLECTIONS', cols):
+            response = await self.client.post('/api/edit_name', json={
+                'file_id': 'f1', 'collection': 'primary', 'target_collection': 'cloud',
+                'new_name': 'Edited', 'add_caption': ''})
+        self.assertEqual(response.status, 200)
+        self.assertEqual((await master.find_one({'_id': 'f1'}))['sources'], ['cloud'])
 
     async def test_file_editor_quality_and_authoritative_group(self):
         await self.cols['primary'].insert_one({'_id': 'f1', 'file_name': 'Old 480p.mkv', 'caption': 'old',

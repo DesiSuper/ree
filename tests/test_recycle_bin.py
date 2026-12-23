@@ -336,6 +336,72 @@ class RecycleBinTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await db_layer.restore_recycle_file(entry['_id']))['ok'])
         self.assertEqual(set((await self.groups.find_one({'_id': '7'}))['file_ids']), {'a', 'b'})
 
+    async def test_partial_restore_retries_without_mistaking_own_copy_for_conflict(self):
+        original = await self._file('primary', name='Saved file')
+        await db_layer.delete_single_file('a', 'primary')
+        entry = await self.recycle.find_one({'file_id': 'a'})
+        with patch.object(db_layer, '_restore_source_mirror', AsyncMock(side_effect=RuntimeError('offline'))):
+            result = await db_layer.restore_recycle_file(entry['_id'])
+        self.assertFalse(result['ok'])
+        self.assertIsNotNone(await self.recycle.find_one({'_id': entry['_id']}))
+        self.assertIn('_restore_pending', await self.cols['primary'].find_one({'_id': 'a'}))
+        result = await db_layer.restore_recycle_file(entry['_id'])
+        self.assertTrue(result['ok'])
+        self.assertEqual(await self.cols['primary'].find_one({'_id': 'a'}), original)
+        self.assertIsNone(await self.recycle.find_one({'_id': entry['_id']}))
+
+    async def test_partial_restore_never_overwrites_new_edits_or_reindexed_copy(self):
+        await self._file('primary', name='Saved file')
+        await db_layer.delete_single_file('a', 'primary')
+        entry = await self.recycle.find_one({'file_id': 'a'})
+        with patch.object(db_layer, '_restore_source_mirror', AsyncMock(side_effect=RuntimeError('offline'))):
+            self.assertFalse((await db_layer.restore_recycle_file(entry['_id']))['ok'])
+        await self.cols['primary'].update_one({'_id': 'a'}, {'$set': {'file_name': 'Edited after failure'}})
+        conflict = await db_layer.restore_recycle_file(entry['_id'])
+        self.assertTrue(conflict['conflict'])
+        self.assertEqual((await self.cols['primary'].find_one({'_id': 'a'}))['file_name'], 'Edited after failure')
+        self.assertIsNotNone(await self.recycle.find_one({'_id': entry['_id']}))
+        await self.cols['primary'].replace_one({'_id': 'a'}, {'_id': 'a', 'file_name': 'Reindexed'})
+        conflict = await db_layer.restore_recycle_file(entry['_id'])
+        self.assertTrue(conflict['conflict'])
+        self.assertEqual((await self.cols['primary'].find_one({'_id': 'a'}))['file_name'], 'Reindexed')
+
+    async def test_partial_restore_can_be_purged_without_deleting_live_copy(self):
+        await self._file('primary', name='Saved file')
+        await db_layer.delete_single_file('a', 'primary')
+        entry = await self.recycle.find_one({'file_id': 'a'})
+        with patch.object(db_layer, '_restore_source_mirror', AsyncMock(side_effect=RuntimeError('offline'))):
+            await db_layer.restore_recycle_file(entry['_id'])
+        self.assertTrue(await db_layer.purge_recycle_file(entry['_id']))
+        live = await self.cols['primary'].find_one({'_id': 'a'})
+        self.assertEqual(live['file_name'], 'Saved file')
+        self.assertNotIn('_restore_pending', live)
+        self.assertIsNone(await self.recycle.find_one({'_id': entry['_id']}))
+
+    async def test_partial_restore_after_group_write_failure_retries(self):
+        await self._file('primary', name='Saved file')
+        await db_layer.delete_single_file('a', 'primary')
+        entry = await self.recycle.find_one({'file_id': 'a'})
+        with patch.object(db_layer, '_restore_group_membership', AsyncMock(side_effect=RuntimeError('offline'))):
+            self.assertFalse((await db_layer.restore_recycle_file(entry['_id']))['ok'])
+        self.assertTrue((await db_layer.restore_recycle_file(entry['_id']))['ok'])
+        self.assertNotIn('_restore_pending', await self.cols['primary'].find_one({'_id': 'a'}))
+
+    async def test_partial_group_mutation_can_be_retried_without_new_conflict(self):
+        await self._file('primary', 'a', 'Saved file', group_id='7')
+        await self._file('primary', 'b', 'Other', group_id='7')
+        await self.groups.insert_one({'_id': '7', 'instance_id': 'g1', 'file_ids': ['a', 'b']})
+        await db_layer.delete_single_file('a', 'primary')
+        entry = await self.recycle.find_one({'file_id': 'a'})
+        async def partial_group_write(*_args):
+            await self.cols['primary'].update_one({'_id': 'a'}, {'$set': {'group_id': '7'}})
+            raise RuntimeError('Group mark failed')
+        with patch.object(db_layer, '_restore_group_membership', side_effect=partial_group_write):
+            self.assertFalse((await db_layer.restore_recycle_file(entry['_id']))['ok'])
+        self.assertTrue((await db_layer.restore_recycle_file(entry['_id']))['ok'])
+        self.assertEqual((await self.cols['primary'].find_one({'_id': 'a'}))['group_id'], '7')
+        self.assertIsNone(await self.recycle.find_one({'_id': entry['_id']}))
+
     async def test_restore_keeps_recycle_entry_if_original_collection_write_fails(self):
         await self._file("primary")
         await self._file("cloud")
@@ -347,6 +413,130 @@ class RecycleBinTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(await self.recycle.find_one({"_id": entry["_id"]}))
         self.assertIsNone(await self.cols["primary"].find_one({"_id": "a"}))
         self.assertIsNotNone(await self.cols["cloud"].find_one({"_id": "a"}))
+
+    async def test_preview_caption_delete_only_archived_and_only_unchanged_matches(self):
+        await self._file('archive', 'tag', 'opaque.mp4', caption='Downloaded By')
+        await self._file('archive', 'name', 'Downloaded film.mp4', caption='other')
+        await self._file('archive', 'changed', 'opaque2.mp4', caption='Downloaded')
+        await self._file('archive', 'unrelated', 'other.mp4', caption='different')
+        await self._file('primary', 'tag', 'opaque.mp4', caption='Downloaded By')
+        preview = await db_layer.preview_source_delete('Downloaded', 'archive')
+        self.assertEqual({d['_id'] for d in preview['archive']}, {'tag', 'name', 'changed'})
+        self.assertEqual(await self.recycle.count_documents({}), 0)
+        await self.cols['archive'].update_one({'_id': 'changed'}, {'$set': {'caption': 'different'}})
+        await self._file('archive', 'new', 'late.mp4', caption='Downloaded')
+        moved, failed = await db_layer.execute_source_delete_preview(preview, deleted_by=7)
+        self.assertEqual((moved, failed), (2, 1))
+        self.assertEqual({d['file_id'] async for d in self.recycle.find({})}, {'tag', 'name'})
+        for fid in ('changed', 'unrelated', 'new'):
+            self.assertIsNotNone(await self.cols['archive'].find_one({'_id': fid}))
+        self.assertIsNotNone(await self.cols['primary'].find_one({'_id': 'tag'}))
+
+    async def test_bot_archive_caption_command_confirms_end_to_end(self):
+        from plugins import commands
+        commands._DELETE_PREVIEWS.clear()
+        self.addCleanup(commands._DELETE_PREVIEWS.clear)
+        await self._file('archive', 'tag', 'opaque.mp4', caption='Downloaded By')
+        await self._file('primary', 'tag', 'opaque.mp4', caption='Downloaded By')
+        status = SimpleNamespace(edit=AsyncMock())
+        message = SimpleNamespace(command=['delete', 'archive', 'Downloaded'], from_user=SimpleNamespace(id=1),
+                                  reply=AsyncMock(return_value=status))
+        from web import search_api
+        with patch.object(commands, 'ADMINS', [1]), patch.object(commands, '_clear_web_search_cache'), \
+             patch.object(search_api, 'groups', self.groups), patch.object(search_api, 'FILE_COLLECTIONS', self.cols):
+            await commands.delete_file_cmd(None, message)
+            self.assertIsNotNone(await self.cols['archive'].find_one({'_id': 'tag'}))
+            self.assertEqual(await self.recycle.count_documents({}), 0)
+            token = next(iter(commands._DELETE_PREVIEWS))
+            query = SimpleNamespace(from_user=SimpleNamespace(id=1), data=f'delpreview#yes#{token}',
+                                    answer=AsyncMock(), message=status)
+            await commands.delete_preview_callback(None, query)
+        self.assertIsNone(await self.cols['archive'].find_one({'_id': 'tag'}))
+        self.assertIsNotNone(await self.cols['primary'].find_one({'_id': 'tag'}))
+        self.assertIsNotNone(await self.recycle.find_one({'source_col': 'archive', 'file_id': 'tag'}))
+        self.assertIn('Moved `1`', status.edit.await_args.args[0])
+
+    async def test_confirmed_bot_delete_cleans_group_and_preserves_snapshot_for_restore(self):
+        from plugins import commands
+        from web import search_api
+        commands._DELETE_PREVIEWS.clear()
+        self.addCleanup(commands._DELETE_PREVIEWS.clear)
+        await self._file('primary', 'a', 'Target', caption='Downloaded', group_id='7')
+        await self._file('primary', 'b', 'Other', group_id='7')
+        await self.groups.insert_one({'_id': '7', 'instance_id': 'g1', 'file_ids': ['a', 'b'],
+                                      'files': [{'id': 'a', 'name': 'Target'}, {'id': 'b', 'name': 'Other'}]})
+        status = SimpleNamespace(edit=AsyncMock())
+        message = SimpleNamespace(command=['delete', 'primary', 'Downloaded'], from_user=SimpleNamespace(id=1),
+                                  reply=AsyncMock(return_value=status))
+        with patch.object(commands, 'ADMINS', [1]), patch.object(commands, '_clear_web_search_cache'), \
+             patch.object(search_api, 'groups', self.groups), patch.object(search_api, 'FILE_COLLECTIONS', self.cols):
+            await commands.delete_file_cmd(None, message)
+            token = next(iter(commands._DELETE_PREVIEWS))
+            query = SimpleNamespace(from_user=SimpleNamespace(id=1), data=f'delpreview#yes#{token}',
+                                    answer=AsyncMock(), message=status)
+            await commands.delete_preview_callback(None, query)
+        self.assertIsNone(await self.groups.find_one({'_id': '7'}))
+        self.assertNotIn('group_id', await self.cols['primary'].find_one({'_id': 'b'}))
+        entry = await self.recycle.find_one({'file_id': 'a'})
+        self.assertEqual(entry['group_snapshot']['instance_id'], 'g1')
+        self.assertTrue((await db_layer.restore_recycle_file(entry['_id']))['ok'])
+        self.assertEqual(set((await self.groups.find_one({'_id': '7'}))['file_ids']), {'a', 'b'})
+
+    async def test_bot_delete_all_cleans_group_metadata(self):
+        from plugins import commands
+        from web import search_api
+        await self._file('primary', 'a', 'Target', group_id='7')
+        await self._file('cloud', 'b', 'Other', group_id='7')
+        await self.groups.insert_one({'_id': '7', 'instance_id': 'g1', 'file_ids': ['a', 'b']})
+        status = SimpleNamespace(edit=AsyncMock())
+        query = SimpleNamespace(from_user=SimpleNamespace(id=1), data='confirm_del#primary',
+                                answer=AsyncMock(), message=status)
+        with patch.object(commands, 'ADMINS', [1]), patch.object(commands, '_clear_web_search_cache'), \
+             patch.object(search_api, 'groups', self.groups), patch.object(search_api, 'FILE_COLLECTIONS', self.cols):
+            await commands.confirm_del(None, query)
+        self.assertIsNone(await self.groups.find_one({'_id': '7'}))
+        self.assertNotIn('group_id', await self.cols['cloud'].find_one({'_id': 'b'}))
+        self.assertIsNotNone(await self.recycle.find_one({'file_id': 'a'}))
+        self.assertIn('Moved `1`', status.edit.await_args.args[0])
+
+    async def test_bot_cleanup_keeps_group_if_another_source_copy_is_live(self):
+        from web import search_api
+        await self._file('primary', 'a', 'Primary', group_id='7')
+        await self._file('cloud', 'a', 'Cloud', group_id='7')
+        await self._file('primary', 'b', 'Other', group_id='7')
+        await self.groups.insert_one({'_id': '7', 'instance_id': 'g1', 'file_ids': ['a', 'b'],
+                                      'files': [{'id': 'a', 'name': 'Primary'}, {'id': 'b', 'name': 'Other'}],
+                                      'thumb_fid': 'a', 'thumb_col': 'primary'})
+        affected = []
+        snapshot = await db_layer.preview_source_delete('Primary', 'primary')
+        self.assertEqual(await db_layer.execute_source_delete_preview(snapshot, cleanup_results=affected), (1, 0))
+        with patch.object(search_api, 'groups', self.groups), patch.object(search_api, 'FILE_COLLECTIONS', self.cols):
+            await search_api.cleanup_bot_delete_results(affected)
+        group = await self.groups.find_one({'_id': '7'})
+        self.assertEqual(set(group['file_ids']), {'a', 'b'})
+        self.assertEqual(group['thumb_col'], 'cloud')
+        self.assertIsNotNone(await self.cols['cloud'].find_one({'_id': 'a'}))
+
+    async def test_preview_delete_all_counts_each_copy_and_respects_boundaries(self):
+        await self._file('primary', 'same', 'one', caption='Downloaded By')
+        await self._file('archive', 'same', 'two', caption='Downloaded')
+        await self._file('archive', 'other', 'three', caption='Undownloaded')
+        preview = await db_layer.preview_source_delete('downloaded', 'all')
+        self.assertEqual({k: len(v) for k, v in preview.items()}, {'primary': 1, 'archive': 1})
+        self.assertEqual(await db_layer.execute_source_delete_preview(preview, deleted_by=7), (2, 0))
+        self.assertIsNotNone(await self.cols['archive'].find_one({'_id': 'other'}))
+        self.assertEqual(await self.recycle.count_documents({'file_id': 'same'}), 2)
+
+    async def test_preview_delete_rejects_overflow_and_invalid_scope_without_writes(self):
+        await self._file('archive', 'a', 'first', caption='Downloaded')
+        await self._file('archive', 'b', 'second', caption='Downloaded')
+        for query, col, opts in [('Downloaded', 'archive', {'max_records': 1}),
+                                 ('Downloaded', 'archive', {'max_bytes': 1}),
+                                 ('*', 'archive', {}), ('Downloaded', 'master', {})]:
+            with self.assertRaises(ValueError):
+                await db_layer.preview_source_delete(query, col, **opts)
+        self.assertEqual(await self.cols['archive'].count_documents({}), 2)
+        self.assertEqual(await self.recycle.count_documents({}), 0)
 
     async def test_bulk_delete_and_permanent_purge(self):
         await self._file(name="Alpha One")
@@ -392,16 +582,86 @@ class RecycleBinTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RecycleCommandTests(unittest.IsolatedAsyncioTestCase):
-    async def test_bot_reports_partial_delete_instead_of_success(self):
+    async def test_delete_command_preview_confirm_cancel_and_owner(self):
         from plugins import commands
+        commands._DELETE_PREVIEWS.clear()
+        self.addCleanup(commands._DELETE_PREVIEWS.clear)
         status = SimpleNamespace(edit=AsyncMock())
-        message = SimpleNamespace(command=['delete', 'all', 'Film'], from_user=SimpleNamespace(id=1),
+        message = SimpleNamespace(command=['delete', 'archive', 'Downloaded'], from_user=SimpleNamespace(id=1),
                                   reply=AsyncMock(return_value=status))
-        with patch.object(commands, 'delete_files', AsyncMock(return_value=(1, 1))) as delete, \
+        snapshot = {'archive': [{'_id': 'a', 'file_name': '<file>', 'caption': 'Downloaded By'}]}
+        with patch.object(commands, 'ADMINS', [1, 2]), \
+             patch.object(commands, 'preview_source_delete', AsyncMock(return_value=snapshot)) as preview, \
+             patch.object(commands, 'execute_source_delete_preview', AsyncMock(return_value=(1, 1))) as execute, \
              patch.object(commands, '_clear_web_search_cache'):
             await commands.delete_file_cmd(None, message)
-        delete.assert_awaited_once_with('Film', 'all', deleted_by=1, detailed=True)
-        self.assertIn('operations failed', status.edit.await_args.args[0])
+            preview.assert_awaited_once_with('Downloaded', 'archive')
+            execute.assert_not_awaited()
+            self.assertIn('&lt;file&gt;', status.edit.await_args.args[0])
+            token = next(iter(commands._DELETE_PREVIEWS))
+            foreign = SimpleNamespace(from_user=SimpleNamespace(id=2), data=f'delpreview#yes#{token}',
+                                      answer=AsyncMock(), message=status)
+            await commands.delete_preview_callback(None, foreign)
+            execute.assert_not_awaited()
+            self.assertIn(token, commands._DELETE_PREVIEWS)
+            query = SimpleNamespace(from_user=SimpleNamespace(id=1), data=f'delpreview#yes#{token}',
+                                    answer=AsyncMock(), message=status)
+            await commands.delete_preview_callback(None, query)
+            execute.assert_awaited_once_with(snapshot, deleted_by=1, cleanup_results=[])
+            self.assertIn('could not be processed', status.edit.await_args.args[0])
+            await commands.delete_preview_callback(None, query)
+            execute.assert_awaited_once()
+            await commands.delete_file_cmd(None, message)
+            token = next(iter(commands._DELETE_PREVIEWS))
+            query.data = f'delpreview#no#{token}'
+            await commands.delete_preview_callback(None, query)
+            self.assertIn('Nothing was deleted', status.edit.await_args.args[0])
+            execute.assert_awaited_once()
+
+    async def test_no_matches_or_lookup_failure_never_create_confirmation(self):
+        from plugins import commands
+        commands._DELETE_PREVIEWS.clear()
+        self.addCleanup(commands._DELETE_PREVIEWS.clear)
+        status = SimpleNamespace(edit=AsyncMock())
+        message = SimpleNamespace(command=['delete', 'archive', 'Downloaded'], from_user=SimpleNamespace(id=1),
+                                  reply=AsyncMock(return_value=status))
+        with patch.object(commands, 'preview_source_delete', AsyncMock(return_value={})):
+            await commands.delete_file_cmd(None, message)
+        self.assertIn('Nothing was deleted', status.edit.await_args.args[0])
+        self.assertFalse(commands._DELETE_PREVIEWS)
+        with patch.object(commands, 'preview_source_delete', AsyncMock(side_effect=RuntimeError('offline'))):
+            await commands.delete_file_cmd(None, message)
+        self.assertIn('Nothing was deleted', status.edit.await_args.args[0])
+        self.assertFalse(commands._DELETE_PREVIEWS)
+
+    async def test_bot_reports_group_cleanup_failure(self):
+        from plugins import commands
+        commands._DELETE_PREVIEWS.clear()
+        self.addCleanup(commands._DELETE_PREVIEWS.clear)
+        commands._DELETE_PREVIEWS['token'] = {'owner': 1, 'expires': time.time() + 60,
+                                              'snapshot': {}, 'storage': 'archive'}
+        query = SimpleNamespace(from_user=SimpleNamespace(id=1), data='delpreview#yes#token',
+                                answer=AsyncMock(), message=SimpleNamespace(edit=AsyncMock()))
+        with patch.object(commands, 'ADMINS', [1]), \
+             patch.object(commands, 'execute_source_delete_preview', AsyncMock(return_value=(1, 0))), \
+             patch.object(commands, '_cleanup_bot_deleted_files', AsyncMock(return_value=False)), \
+             patch.object(commands, '_clear_web_search_cache'):
+            await commands.delete_preview_callback(None, query)
+        self.assertIn('groups', query.message.edit.await_args.args[0])
+        self.assertIn('could not be processed', query.message.edit.await_args.args[0])
+
+    async def test_expired_delete_preview_never_executes(self):
+        from plugins import commands
+        commands._DELETE_PREVIEWS.clear()
+        self.addCleanup(commands._DELETE_PREVIEWS.clear)
+        commands._DELETE_PREVIEWS['old'] = {'owner': 1, 'expires': 0, 'snapshot': {}, 'storage': 'archive'}
+        query = SimpleNamespace(from_user=SimpleNamespace(id=1), data='delpreview#yes#old',
+                                answer=AsyncMock(), message=SimpleNamespace(edit=AsyncMock()))
+        with patch.object(commands, 'ADMINS', [1]), \
+             patch.object(commands, 'execute_source_delete_preview', AsyncMock()) as execute:
+            await commands.delete_preview_callback(None, query)
+            execute.assert_not_awaited()
+            self.assertIn('expired', query.answer.await_args.args[0])
 
     async def test_delete_all_reports_partial_failure(self):
         from plugins import commands
@@ -530,6 +790,35 @@ class RecyclePageTests(unittest.IsolatedAsyncioTestCase):
                                               json={"id": "64b000000000000000000001"})
         self.assertEqual(response.status, 400)
         self.assertIn("media reference", (await response.json())["error"])
+
+    async def test_select_all_requires_admin_and_respects_search_and_collection(self):
+        store = AsyncMongoMockClient().test.bin
+        await store.insert_many([
+            {'file_name': 'Movie One', 'source_col': 'primary'},
+            {'file_name': 'movie Two', 'source_col': 'primary'},
+            {'file_name': 'Movie Cloud', 'source_col': 'cloud'},
+            {'file_name': 'Other', 'source_col': 'primary'},
+        ])
+        with patch.object(recycle_web, 'get_auth', AsyncMock(return_value=('user', 1))):
+            self.assertEqual((await self.client.get('/api/recycle/select-all')).status, 403)
+        with patch.object(recycle_web, 'get_auth', AsyncMock(return_value=('admin', 1))), \
+             patch.object(db_layer, 'recycle_bin', store):
+            response = await self.client.get('/api/recycle/select-all?q=movie&col=primary')
+            self.assertEqual(response.status, 200)
+            ids = (await response.json())['ids']
+            self.assertEqual(len(ids), 2)
+            self.assertEqual((await self.client.get('/api/recycle/select-all?col=bad')).status, 400)
+            self.assertEqual(await store.count_documents({}), 4)
+
+    async def test_select_all_refuses_to_silently_truncate(self):
+        store = AsyncMongoMockClient().test.bin
+        await store.insert_many([{'file_name': 'match', 'source_col': 'primary'} for _ in range(5001)])
+        with patch.object(recycle_web, 'get_auth', AsyncMock(return_value=('admin', 1))), \
+             patch.object(db_layer, 'recycle_bin', store):
+            response = await self.client.get('/api/recycle/select-all?q=match')
+            self.assertEqual(response.status, 400)
+            self.assertIn('5,000', (await response.json())['error'])
+            self.assertEqual(await store.count_documents({}), 5001)
 
     async def test_admin_list_returns_only_safe_metadata(self):
         doc = {

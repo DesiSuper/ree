@@ -30,10 +30,33 @@ async def admin(_req):
 
 recycle.get_auth = admin
 
+# One transient failure exercises the browser's retry of a partially restored file.
+_original_mirror = db._restore_source_mirror
+_fail_partial_once = True
+
+
+async def _fixture_mirror(restored, source_col, **kwargs):
+    global _fail_partial_once
+    if restored.get('_id') == 'partial' and _fail_partial_once:
+        _fail_partial_once = False
+        raise RuntimeError('Fixture transient mirror failure')
+    return await _original_mirror(restored, source_col, **kwargs)
+
+
+db._restore_source_mirror = _fixture_mirror
+
 
 async def seed(_app):
     await db.recycle_bin.create_index([('source_col', 1), ('file_id', 1)], unique=True)
-    for fid, live in (('replace', True), ('purge', True), ('restore', False)):
+    if os.environ.get('RECYCLE_BULK_FIXTURE') == '1':
+        for index in range(30):
+            fid = 'bulk%02d' % index
+            original = {'_id': fid, 'file_name': 'Bulk test %02d' % index, 'file_ref': 'ref'}
+            await db.recycle_bin.insert_one({'source_col': 'primary', 'file_id': fid, 'file_name': original['file_name'],
+                                             'original': original, 'deleted_at': index})
+        await cols['primary'].insert_one({'_id': 'bulk00', 'file_name': 'Existing copy', 'file_ref': 'new'})
+        return
+    for fid, live in (('replace', True), ('purge', True), ('restore', False), ('discard', True), ('partial', False)):
         old = {'_id': fid, 'file_name': 'Old ' + fid, 'file_ref': 'old-ref', 'file_size': 1000}
         await db.recycle_bin.insert_one({'source_col': 'primary', 'file_id': fid, 'file_name': old['file_name'],
                                          'original': old, 'deleted_at': 1})
@@ -54,6 +77,7 @@ async def state(_req):
         'cloud_replace': await get(cols['cloud'], 'replace'),
         'primary_purge': await get(cols['primary'], 'purge'),
         'primary_restore': await get(cols['primary'], 'restore'),
+        'primary_partial': await get(cols['primary'], 'partial'),
         'bin_ids': sorted([d['file_id'] async for d in db.recycle_bin.find({})]),
     })
 

@@ -93,6 +93,7 @@ DIRECTORY_FILTER_CSS = """<style>
 </style>"""
 
 DIRECTORY_CSS = """
+
     <style>
         .dir-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
         @media(min-width: 768px) { .dir-grid { grid-template-columns: repeat(5, 1fr); gap: 20px; } }
@@ -129,6 +130,19 @@ DIRECTORY_CSS = """
 """
 
 CSS = """
+/* Theme-aware delete dialogs shared by the catalogue and Recycle Bin. */
+.delete-dialog{position:fixed;inset:0;z-index:12010;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.42)}
+.delete-dialog[hidden]{display:none}
+.delete-dialog-card{width:min(460px,100%);max-height:90dvh;overflow:auto;background:var(--bg2);color:var(--text);border:1px solid var(--border);border-radius:16px;padding:20px;box-shadow:0 18px 50px #0005}
+.delete-dialog-card h2{font-size:19px;line-height:1.3;margin:0 0 8px}
+.delete-dialog-card p{font-size:13px;line-height:1.5;color:var(--muted);margin:0 0 12px;overflow-wrap:anywhere}
+.delete-choice{display:flex;gap:10px;align-items:flex-start;padding:11px 12px;border:1px solid var(--border);border-radius:10px;cursor:pointer;margin:7px 0;background:var(--card)}
+.delete-choice:has(input:checked){border-color:var(--accent);background:var(--bg3)}
+.delete-choice input{margin-top:3px;accent-color:var(--accent)}
+.delete-choice b{display:block;font-size:14px}.delete-choice small{display:block;color:var(--muted);font-size:12px;line-height:1.45;margin-top:3px}
+.delete-select{width:100%;padding:10px;margin:4px 0 6px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;font:inherit}
+.delete-dialog-actions{display:flex;gap:8px;margin-top:16px}.delete-dialog-actions button{flex:1;min-height:42px;padding:9px;border:1px solid var(--border);border-radius:9px;background:var(--bg3);color:var(--text);font:inherit;font-size:13px;font-weight:800;cursor:pointer}.delete-dialog-actions .danger{background:var(--accent);border-color:var(--accent);color:#fff}.delete-dialog-actions button:disabled{opacity:.55;cursor:wait}
+.delete-dialog :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .search-box{background:var(--card);border:1px solid var(--border);padding:16px;border-radius:12px;margin-bottom:25px;box-shadow:0 4px 15px rgba(0,0,0,.1)}
 *{box-sizing:border-box;margin:0;padding:0}:root{--bg:#0a0a0c;--bg2:#111116;--bg3:#1d1d26;--bg4:#2a2a38;--accent:#e50914;--accent-hover:#b30710;--text:#ffffff;--muted:#a0a0b0;--border:#262636;--card:#14141f;--primary-p:0%;--cloud-p:0%;--archive-p:0%}.light{--bg:#f4f5f7;--bg2:#ffffff;--bg3:#eef0f4;--bg4:#dbdee6;--text:#0a0a0c;--muted:#62627a;--border:#d2d5df;--card:#ffffff}body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min-height:100vh;overflow-x:hidden;transition:.2s}.topbar{background:var(--bg2);padding:0 4%;display:flex;align-items:center;height:68px;position:sticky;top:0;z-index:100;gap:15px;box-shadow:0 4px 20px rgba(0,0,0,0.4);border-bottom:1px solid var(--border)}.logo{font-size:18px;font-weight:900;letter-spacing:1px;color:var(--accent);display:flex;align-items:center;gap:8px;text-decoration:none;flex:1}.theme-btn{margin-left:auto;background:0 0;border:1px solid var(--border);border-radius:4px;padding:6px 12px;font-size:12px;font-weight:700;color:var(--text);cursor:pointer}.theme-btn:hover{background:var(--bg3)}.search-zone{padding:20px 4%;background:var(--bg)}.search-row{display:flex;gap:10px;flex-wrap:wrap}.search-wrap{flex:1;position:relative;min-width:200px}.s-icon{position:absolute;left:15px;top:50%;transform:translateY(-50%);color:var(--muted)}.search-input{width:100%;background:var(--bg2);border:1px solid var(--border);border-radius:4px;padding:12px 15px 12px 42px;color:var(--text);font-size:15px;outline:0}.search-btn{background:var(--accent);color:#fff;border:0;border-radius:4px;padding:12px 24px;font-weight:700;cursor:pointer}.main{padding:0 4% 40px;max-width:1400px;margin:0 auto}.stats-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:20px;margin-bottom:30px}.scard{background:var(--card);padding:24px;border-radius:8px;position:relative;box-shadow:0 8px 32px rgba(0,0,0,0.2);border:1px solid var(--border);transition:0.3s}.scard:hover{transform:translateY(-2px);box-shadow:0 12px 40px rgba(0,0,0,0.4)}.scard-label{font-size:12px;font-weight:700;color:var(--muted);margin-bottom:10px;text-transform:uppercase;letter-spacing:1px}.scard-val{font-size:36px;font-weight:900;color:var(--text);margin-bottom:8px;font-family:'Courier New',monospace}.scard-sub{font-size:13px;color:var(--muted);display:flex;justify-content:between;align-items:center}.big-stat{background:linear-gradient(135deg, var(--card) 0%, var(--bg2) 100%);padding:40px 20px;border-radius:8px;text-align:center;margin-bottom:30px;border:1px solid var(--border);box-shadow:0 10px 40px rgba(0,0,0,0.3)}.big-stat-val{font-size:72px;font-weight:900;color:var(--accent);margin-bottom:10px;letter-spacing:-1px;font-family:'Courier New',monospace}.big-stat-label{font-size:14px;color:var(--muted);font-weight:700;letter-spacing:3px;text-transform:uppercase}.custom-progress-container{width:100%;height:6px;background:var(--bg4);border-radius:3px;margin:12px 0 6px;overflow:hidden}.custom-progress-bar{height:100%;border-radius:3px;transition:width 1s cubic-bezier(0.4, 0, 0.2, 1)}.custom-progress-bar.primary-fill{background:#3399ff;width:var(--primary-p)}.custom-progress-bar.cloud_fill{background:#ff9933;width:var(--cloud-p)}.custom-progress-bar.archive-fill{background:#9933ff;width:var(--archive-p)}.mode-none .poster-box{display:none}
 .empty{text-align:center;padding:80px 20px;color:var(--muted);grid-column:1/-1}.empty-icon{font-size:40px;margin-bottom:15px}.toast{position:fixed;bottom:20px;right:20px;background:var(--accent);color:#fff;padding:12px 20px;border-radius:4px;font-weight:700;z-index:300;transform:translateX(150%);transition:.3s}.toast.show{transform:translateX(0)}.toast.error{background:#000;border:1px solid var(--accent)}.login-bg{background:linear-gradient(rgba(0,0,0,.8) 0,rgba(0,0,0,.4) 50%,rgba(0,0,0,.8) 100%),url('https://assets.nflxext.com/ffe/siteui/vlv3/f841d4c7-10e1-40af-bcae-07a3f8dc141a/f6d7434e-d6de-4185-a6d4-c77a2d08737b/IN-en-20220502-popsignuptwoweeks-perspective_alpha_website_medium.jpg') center/cover;background-attachment:fixed;min-height:100vh;display:flex;flex-direction:column}.light .login-bg{background:linear-gradient(rgba(255,255,255,.85) 0,rgba(255,255,255,.6) 50%,rgba(255,255,255,.9) 100%),url('https://assets.nflxext.com/ffe/siteui/vlv3/f841d4c7-10e1-40af-bcae-07a3f8dc141a/f6d7434e-d6de-4185-a6d4-c77a2d08737b/IN-en-20220502-popsignuptwoweeks-perspective_alpha_website_medium.jpg') center/cover;background-attachment:fixed}.login-wrap{flex:1;display:flex;align-items:center;justify-content:center;padding:20px;min-height:calc(100vh - 68px)}.login-card{background:var(--card);padding:50px;border-radius:12px;width:100%;max-width:450px;box-shadow:0 15px 40px rgba(0,0,0,.3);border:1px solid var(--border)}.login-card h2{font-size:32px;margin-bottom:28px;color:var(--text)}.login-card input{width:100%;background:var(--bg);border:1px solid var(--border);padding:16px;color:var(--text);margin-bottom:16px;border-radius:6px;outline:none}.login-card input:focus{border-color:var(--accent)}.login-card .submit-btn{width:100%;background:var(--accent);color:#fff;border:0;padding:16px;font-weight:700;margin-top:24px;border-radius:6px;cursor:pointer}.err-box{background:#e87c03;color:#fff;padding:10px 20px;border-radius:4px;margin-bottom:16px}.success-box{background:#28a745;color:#fff;padding:10px 20px;border-radius:4px;margin-bottom:16px}.big-stat{background:var(--card);padding:40px 20px;border-radius:4px;text-align:center;margin-bottom:30px}.big-stat-val{font-size:64px;font-weight:900;color:var(--accent);margin-bottom:10px}.big-stat-label{font-size:16px;color:var(--muted);font-weight:700;letter-spacing:2px}.edit-modal{position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:200;display:flex;align-items:center;justify-content:center;opacity:0;pointer-events:none;transition:.2s;overflow-y:auto;padding:20px 10px}.edit-modal.open{opacity:1;pointer-events:all}.em-card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:25px;width:100%;max-width:480px;box-shadow:0 10px 30px rgba(0,0,0,.5);position:relative;margin:auto}.em-close{position:absolute;top:15px;right:20px;background:0 0;border:0;color:var(--muted);font-size:24px;cursor:pointer;z-index:10}.em-title{font-size:18px;font-weight:700;margin-bottom:20px;display:flex;align-items:center;gap:8px}.em-input{width:100%;background:var(--bg);border:1px solid var(--border);padding:12px;color:var(--text);margin-bottom:15px;border-radius:6px;outline:none;font-size:14px}.em-input:focus{border-color:var(--accent)}.thumb-preview-box{width:100%;aspect-ratio:16/9;background:var(--bg3);border:1px solid var(--border);border-radius:6px;margin-bottom:15px;overflow:hidden;position:relative;display:flex;align-items:center;justify-content:center}.t-prev-img{max-width:100%;max-height:100%;object-fit:contain}.em-upload-btn{display:block;text-align:center;background:var(--bg4);border:1px dashed var(--border);padding:12px;border-radius:6px;cursor:pointer;font-weight:700;font-size:13px;margin-bottom:20px;transition:0.2s}.em-upload-btn:hover{background:var(--bg3);border-color:var(--text)}.em-save-btn{width:100%;background:var(--accent);color:#fff;border:0;padding:14px;font-weight:700;border-radius:6px;cursor:pointer;font-size:15px;transition:0.2s}.em-save-btn:hover{background:var(--accent-hover)}.em-save-btn:disabled{opacity:.5;cursor:not-allowed}.cropper-container-box{width:100%;aspect-ratio:16/9;margin-bottom:15px;border-radius:6px;overflow:hidden;display:none;background:#000;position:relative}.cropper-container-box cropper-canvas{position:absolute;inset:0;width:100%;height:100%}
@@ -619,45 +633,55 @@ async function deleteFile(fid,col){
 function deleteScopeModal(fid,col,copies){
     var old=document.getElementById('deleteScopeModal');if(old)old.remove();
     var labels={primary:'Primary',cloud:'Cloud',archive:'Archive',master:'All'};
-    var opts=[{k:'all',t:'Delete from everywhere',d:'Every collection copy + the All catalog — all can be restored from the Recycle Bin'}];
-    if(copies.indexOf('master')>=0)opts.push({k:'master',t:'Hide from All only',d:'Disappears from Search and groups; its Primary/Cloud/Archive copies stay safe'});
-    ['primary','cloud','archive'].forEach(function(c){
-        if(copies.indexOf(c)>=0)opts.push({k:c,t:'From '+labels[c]+' only',d:'Only this copy goes to the Recycle Bin; the rest stay where they are'});
-    });
-    var def='all';
-    for(var i=0;i<opts.length;i++){if(opts[i].k===col){def=col;break;}}
-    var rows=opts.map(function(o){
-        return '<label style="display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid rgba(255,255,255,.13);border-radius:12px;cursor:pointer;margin:8px 0">'+
-            '<input type="radio" name="delScope" value="'+o.k+'"'+(o.k===def?' checked':'')+' style="margin-top:4px">'+
-            '<span><b>'+o.t+'</b><br><span style="opacity:.72;font-size:12px;line-height:1.5">'+o.d+'</span></span></label>';
-    }).join('');
-    var wrap=document.createElement('div');wrap.id='deleteScopeModal';
-    wrap.style.cssText='position:fixed;inset:0;z-index:230;display:flex;align-items:center;justify-content:center;background:rgba(5,8,18,.66);backdrop-filter:blur(3px)';
-    wrap.innerHTML='<div style="width:min(92vw,430px);max-height:86vh;overflow:auto;background:#111827;border:1px solid rgba(255,255,255,.15);border-radius:16px;padding:18px;color:#e5e7eb">'+
-        '<div style=\"font-size:16px;font-weight:700\">Delete — from where?</div>'+
-        '<div style=\"font-size:12px;opacity:.72;margin:4px 0 6px\">The copies of the file are shown below. Choose where to remove it from — you can restore it from the Recycle Bin.</div>'+
-        rows+
-        '<div style="display:flex;gap:8px;margin-top:12px">'+
-        '<button id="dsCancel" style="flex:1;padding:10px;border-radius:10px;border:1px solid rgba(255,255,255,.2);background:transparent;color:#e5e7eb;cursor:pointer">Cancel</button>'+
-        '<button id="dsGo" style="flex:1;padding:10px;border-radius:10px;border:0;background:#dc2626;color:#fff;font-weight:700;cursor:pointer">Delete</button>'+
-        '</div></div>';
+    var sources=['primary','cloud','archive'].filter(function(c){return copies.indexOf(c)>=0;});
+    var opts=[{k:'all',t:'Delete from everywhere',d:'Every collection copy goes to the Recycle Bin.'}];
+    if(copies.indexOf('master')>=0)opts.push({k:'master',t:'Hide from All only',d:'Hide from Search and groups; other collection copies stay safe.'});
+    sources.forEach(function(c){opts.push({k:c,t:'From '+labels[c]+' only',d:'Move only this copy to the Recycle Bin.'});});
+    if(sources.length)opts.push({k:'permanent',t:'Direct permanent delete',d:'Delete one selected collection copy without sending it to the Recycle Bin.'});
+    var def=opts.some(function(o){return o.k===col;})?col:'all';
+    var rows=opts.map(function(o){return '<label class="delete-choice"><input type="radio" name="delScope" value="'+o.k+'"'+(o.k===def?' checked':'')+'><span><b>'+o.t+'</b><small>'+o.d+'</small></span></label>';}).join('');
+    var options=sources.map(function(c){return '<option value="'+c+'"'+(c===col?' selected':'')+'>'+labels[c]+'</option>';}).join('');
+    var wrap=document.createElement('div');wrap.id='deleteScopeModal';wrap.className='delete-dialog';
+    wrap.setAttribute('role','dialog');wrap.setAttribute('aria-modal','true');wrap.setAttribute('aria-labelledby','dsTitle');
+    wrap.innerHTML='<div class="delete-dialog-card"><div id="dsChoose"><h2 id="dsTitle">Delete — from where?</h2><p>Choose what to delete. Permanent delete cannot be undone.</p>'+rows+
+        '<div id="dsSourceWrap" hidden><label for="dsSource">Collection to permanently delete</label><select class="delete-select" id="dsSource">'+options+'</select></div></div>'+
+        '<div id="dsConfirm" hidden><h2 id="dsConfirmTitle">Delete permanently?</h2><p id="dsWarning"></p><p>This removes the library record, not the original Telegram media.</p></div>'+
+        '<div class="delete-dialog-actions"><button type="button" id="dsCancel">Cancel</button><button type="button" class="danger" id="dsGo">Continue</button></div></div>';
+    var previous=document.activeElement,stage='choose',pending=false;
     document.body.appendChild(wrap);
-    wrap.addEventListener('click',function(e){if(e.target===wrap)wrap.remove();});
-    document.getElementById('dsCancel').onclick=function(){wrap.remove();};
-    document.getElementById('dsGo').onclick=async function(){
-        var picked=wrap.querySelector('input[name=delScope]:checked');
-        var scope=picked?picked.value:'all';
-        wrap.remove();
+    var go=wrap.querySelector('#dsGo'),cancel=wrap.querySelector('#dsCancel'),select=wrap.querySelector('#dsSource');
+    function close(){if(pending)return;wrap.remove();document.removeEventListener('keydown',keyHandler);if(previous&&previous.isConnected)previous.focus();}
+    function selected(){var p=wrap.querySelector('input[name=delScope]:checked');return p?p.value:'all';}
+    function keyHandler(e){
+        if(pending)return;
+        if(e.key==='Escape'){e.preventDefault();if(stage==='confirm'){stage='choose';wrap.setAttribute('aria-labelledby','dsTitle');wrap.querySelector('#dsConfirm').hidden=true;wrap.querySelector('#dsChoose').hidden=false;go.textContent='Continue';cancel.textContent='Cancel';go.focus();}else close();}
+        if(e.key==='Tab'){
+            var focus=Array.from(wrap.querySelectorAll('input:not([disabled]),select:not([disabled]),button:not([disabled])')).filter(function(x){return x.offsetParent!==null;});
+            var i=focus.indexOf(document.activeElement);if(focus.length&&((e.shiftKey&&i<=0)||(!e.shiftKey&&(i===focus.length-1||i<0)))){e.preventDefault();focus[e.shiftKey?focus.length-1:0].focus();}
+        }
+    }
+    document.addEventListener('keydown',keyHandler);
+    wrap.addEventListener('change',function(){wrap.querySelector('#dsSourceWrap').hidden=selected()!=='permanent';});
+    wrap.addEventListener('click',function(e){if(e.target===wrap)close();});
+    cancel.onclick=function(){if(stage==='confirm'){stage='choose';wrap.setAttribute('aria-labelledby','dsTitle');wrap.querySelector('#dsConfirm').hidden=true;wrap.querySelector('#dsChoose').hidden=false;go.textContent='Continue';cancel.textContent='Cancel';go.focus();}else close();};
+    go.onclick=async function(){
+        if(pending)return;
+        var scope=selected(),permanent=scope==='permanent';
+        if(permanent&&stage==='choose'){
+            stage='confirm';wrap.setAttribute('aria-labelledby','dsConfirmTitle');wrap.querySelector('#dsChoose').hidden=true;wrap.querySelector('#dsConfirm').hidden=false;
+            wrap.querySelector('#dsWarning').textContent='The active '+labels[select.value]+' copy will be permanently deleted without entering the Recycle Bin. Other collections and existing Recycle Bin entries stay safe.';
+            go.textContent='Delete permanently';cancel.textContent='Back';cancel.focus();return;
+        }
+        if(permanent)scope=select.value;
+        pending=true;go.disabled=true;cancel.disabled=true;
         try{
-            var r=await fetch('/api/delete',{method:'POST',body:JSON.stringify({file_id:fid,scope:scope}),headers:{'Content-Type':'application/json'}});
-            var res=await r.json();
-            if(res.success){
-                showToast(scope==='master'?'📚 Removed from All (other copies safe)':'♻️ File moved to Recycle Bin');
-                refreshGridAfterEdit();
-            }
-            else showToast(res.error||'Delete failed!','error');
-        }catch(e){showToast('Delete failed','error');}
+            var r=await fetch('/api/delete',{method:'POST',body:JSON.stringify({file_id:fid,scope:scope,permanent:permanent}),headers:{'Content-Type':'application/json'}});
+            var res=await r.json();pending=false;close();
+            if(res.success){showToast(permanent?'🗑️ '+labels[scope]+' copy permanently deleted':scope==='master'?'📚 Removed from All (other copies safe)':'♻️ File moved to Recycle Bin');refreshGridAfterEdit();}
+            else{showToast(res.error||'Delete failed!','error');refreshGridAfterEdit();}
+        }catch(e){pending=false;close();showToast('Delete failed. Check the library before retrying.','error');refreshGridAfterEdit();}
     };
+    cancel.focus();
 }
 
 function setFileEditPreview(fid,col){
@@ -675,7 +699,16 @@ function editFile(fid, col, encName, encCaption){
     document.getElementById('emFile').value='';fileImageReading=false;
     document.getElementById('emImageHelp').textContent='Optional · Choose a new image and adjust its crop.';
     document.getElementById('cropContainer').style.display='none';
-    if(document.getElementById('emMoveCol'))document.getElementById('emMoveCol').value=col;
+    var moveSelect=document.getElementById('emMoveCol');
+    if(moveSelect){
+        var isMaster=col==='master';
+        Array.from(moveSelect.options).forEach(function(option){
+            if(option.value==='master'){option.hidden=!isMaster;option.disabled=!isMaster;}
+            else option.disabled=isMaster;
+        });
+        moveSelect.value=col;
+        document.getElementById('emMoveColHelp').textContent=isMaster?'All is a catalog mirror, not a storage collection. Select Primary, Cloud or Archive in search to edit a specific copy.':'Choose where this file belongs.';
+    }
     if(document.getElementById('emAddCaption'))document.getElementById('emAddCaption').value=currentCaption;
     setFileEditPreview(fid,col);
     document.getElementById('editCombinedModal').classList.add('open');
@@ -829,9 +862,19 @@ async function saveAllChanges(){
     var caption=document.getElementById('emAddCaption').value.trim(),moveCol=document.getElementById('emMoveCol').value;
     if(!newName){showToast('File name cannot be empty!','error');return;}
     var btn=document.getElementById('emSaveBtn'),fileInput=document.getElementById('emFile');
-    var thumbUpdated=false,writeAttempted=false,finished=false;
+    var thumbUpdated=false,writeAttempted=false,finished=false,moved=false;
+    async function saveMetadata(){
+        var payload={file_id:fid,collection:col,new_name:newName,add_caption:caption,target_collection:moveCol,quality_override:document.getElementById('emQuality').value.trim()};
+        writeAttempted=true;
+        var r=await fetch('/api/edit_name',{method:'POST',body:JSON.stringify(payload),headers:{'Content-Type':'application/json'}});
+        var res=await r.json().catch(function(){return {};});
+        if(!r.ok||!res.success)throw new Error(res.error||'Metadata update failed.');
+    }
     fileSaveInProgress=true;btn.disabled=true;btn.textContent='Saving…';
     try{
+        // A move collision must be rejected before an optional thumbnail upload
+        // can update other copies. After a successful move, retries use its new source.
+        if(moveCol!==col){await saveMetadata();moved=true;col=moveCol;activeCol=moveCol;}
         if(fileInput.files&&fileInput.files[0]){
             var blob=fileInput.files[0];
             if(cropperInstance){
@@ -848,15 +891,11 @@ async function saveAllChanges(){
             }
             if(!upRes.ok||!upData.success)throw new Error(upData.error||'Thumbnail upload failed.');
         }
-        var payload={file_id:fid,collection:col,new_name:newName,add_caption:caption,target_collection:moveCol,quality_override:document.getElementById('emQuality').value.trim()};
-        writeAttempted=true;
-        var r=await fetch('/api/edit_name',{method:'POST',body:JSON.stringify(payload),headers:{'Content-Type':'application/json'}});
-        var res=await r.json().catch(function(){return {};});
-        if(!r.ok||!res.success)throw new Error(res.error||'Metadata update failed.');
+        if(!moved)await saveMetadata();
         finished=true;fileSaveInProgress=false;closeCombinedModal();
         showToast('✨ File updated successfully!');
     }catch(e){
-        showToast((thumbUpdated?'Thumbnail saved, but other changes failed: ':'')+(e.message||'Network error. Please retry.'),'error');
+        showToast((moved?'File moved, but thumbnail update failed: ':thumbUpdated?'Thumbnail saved, but other changes failed: ':'')+(e.message||'Network error. Please retry.'),'error');
     }finally{
         fileSaveInProgress=false;btn.disabled=false;btn.textContent='Save Changes';
         
@@ -1082,7 +1121,7 @@ _ADMIN_MODALS = """
                     <label class="file-editor-field" for="emName">File name<input type="text" id="emName" class="em-input" autocomplete="off"></label>
                     <label class="file-editor-field" for="emAddCaption">Search tags <span style="color:var(--muted);font-weight:400">(optional)</span><input type="text" id="emAddCaption" class="em-input" placeholder="e.g. actor, 1080p, comedy"><small>Saved as the file caption and used for search.</small></label>
                     <label class="file-editor-field" for="emQuality">Quality <span style="color:var(--muted);font-weight:400">(optional override)</span><input type="text" id="emQuality" class="em-input" maxlength="40" placeholder="e.g. 720p, 1080p, 4K"><small id="emQualityHelp">Leave blank to use detected quality.</small></label>
-                    <label class="file-editor-field" for="emMoveCol">Collection<select id="emMoveCol" class="em-input"><option value="primary">🟢 Primary</option><option value="cloud">🔵 Cloud</option><option value="archive">🟠 Archive</option></select><small>Choose where this file belongs.</small></label>
+                    <label class="file-editor-field" for="emMoveCol">Collection<select id="emMoveCol" class="em-input"><option value="master" hidden disabled>📚 All catalog (not storage)</option><option value="primary">🟢 Primary</option><option value="cloud">🔵 Cloud</option><option value="archive">🟠 Archive</option></select><small id="emMoveColHelp">Choose where this file belongs.</small></label>
                 </section>
                 <section class="file-editor-section" aria-labelledby="fileArtworkTitle">
                     <div class="file-editor-section-head"><span class="file-editor-number">02</span><div><h3 id="fileArtworkTitle">Thumbnail</h3><p>Use an image that represents this file.</p></div></div>

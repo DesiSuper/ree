@@ -1,0 +1,32 @@
+// Against recycle_ui_fixture.py with RECYCLE_BULK_FIXTURE=1.
+const {chromium}=require('playwright-core');
+const assert=require('node:assert/strict');
+(async()=>{
+ const base=process.env.ALL2_UI_URL||'http://127.0.0.1:8779';
+ const opts={headless:true,args:['--no-sandbox','--disable-dev-shm-usage']};
+ if(process.env.CHROMIUM_PATH)opts.executablePath=process.env.CHROMIUM_PATH;
+ const browser=await chromium.launch(opts),page=await browser.newPage({viewport:{width:360,height:800}}),errors=[];
+ page.on('pageerror',e=>errors.push(e.message));
+ await page.route('**/*',r=>r.request().url().startsWith(base+'/')?r.continue():r.abort());
+ await page.goto(base+'/admin/recycle');await page.locator('.rb-card').first().waitFor();
+ assert.equal(await page.locator('.rb-card').count(),24);
+ await page.locator('#rbSelectAll').click();await page.locator('#rbSelected').filter({hasText:'30 selected'}).waitFor();
+ await page.locator('#rbNext').click();await page.locator('.rb-card').first().waitFor();
+ assert.equal(await page.locator('[data-select-id]:checked').count(),6);
+ await page.locator('.rb-card').filter({hasText:'Bulk test 01'}).locator('[data-select-id]').uncheck();
+ await page.locator('#rbSelected').filter({hasText:'29 selected'}).waitFor();
+ await page.locator('#rbBulkRestore').click();await page.locator('#rbConfirm').waitFor({state:'visible'});
+ assert.match(await page.locator('#rbConfirmMessage').innerText(),/29 selected/);
+ await page.locator('#rbConfirmGo').click();await page.locator('#rbStatus').filter({hasText:'1 conflicts skipped'}).waitFor();
+ await page.locator('#rbSelected').filter({hasText:'1 selected'}).waitFor();
+ let state=await (await page.request.get(base+'/fixture/state')).json();
+ assert.deepEqual(state.bin_ids,['bulk00','bulk01']);
+ await page.locator('#rbBulkPurge').click();await page.locator('#rbConfirm').waitFor({state:'visible'});
+ await page.locator('#rbConfirmCancel').click();
+ state=await (await page.request.get(base+'/fixture/state')).json();assert.deepEqual(state.bin_ids,['bulk00','bulk01']);
+ await page.locator('#rbBulkPurge').click();await page.locator('#rbConfirmGo').click();
+ await page.locator('#rbStatus').filter({hasText:'1 completed'}).waitFor();
+ state=await (await page.request.get(base+'/fixture/state')).json();assert.deepEqual(state.bin_ids,['bulk01']);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+ assert.deepEqual(errors,[]);await browser.close();console.log('Recycle bulk selection, cross-page restore conflicts and permanent deletion passed');
+})().catch(e=>{console.error(e);process.exit(1)});

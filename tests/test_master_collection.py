@@ -204,6 +204,35 @@ class MasterCollectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(await self.cols['primary'].find_one({'_id': 'a'}))
         self.assertIsNone(await self.cols['master'].find_one({'_id': 'a'}))
 
+    async def test_partial_restore_retry_completes_mirror_and_clears_marker(self):
+        await self._seed('primary', 'a')
+        await db_layer.sync_master_collection()
+        self.assertTrue(await db_layer.delete_single_file('a', 'primary'))
+        entry = await self.recycle.find_one({'file_id': 'a'})
+        with patch.object(self.cols['master'], 'insert_one', AsyncMock(side_effect=RuntimeError('offline'))):
+            self.assertFalse((await db_layer.restore_recycle_file(entry['_id']))['ok'])
+        self.assertTrue((await db_layer.restore_recycle_file(entry['_id']))['ok'])
+        self.assertIsNotNone(await self.cols['master'].find_one({'_id': 'a'}))
+        self.assertNotIn('_restore_pending', await self.cols['primary'].find_one({'_id': 'a'}))
+        self.assertIsNone(await self.recycle.find_one({'_id': entry['_id']}))
+
+    async def test_retry_of_confirmed_replace_does_not_overwrite_new_master_edit(self):
+        await self._seed('primary', 'a', 'Old file')
+        await db_layer.sync_master_collection()
+        await db_layer.delete_single_file('a', 'primary')
+        entry = await self.recycle.find_one({'file_id': 'a'})
+        await self._seed('primary', 'a', 'Reindexed')
+        await db_layer.sync_master_collection()
+        conflict = await db_layer.restore_recycle_file(entry['_id'])
+        with patch.object(db_layer, '_restore_journal_mirror', AsyncMock(side_effect=RuntimeError('offline'))):
+            result = await db_layer.restore_recycle_file(entry['_id'], replace=True, revision=conflict['revision'])
+        self.assertFalse(result['ok'])
+        await self.cols['master'].update_one({'_id': 'a'}, {'$set': {'file_name': 'Edited master'}})
+        retry = await db_layer.restore_recycle_file(entry['_id'])
+        self.assertFalse(retry['ok'])
+        self.assertEqual((await self.cols['master'].find_one({'_id': 'a'}))['file_name'], 'Edited master')
+        self.assertIsNotNone(await self.recycle.find_one({'_id': entry['_id']}))
+
     async def test_delete_reports_master_cleanup_failure_with_safe_bin_copy(self):
         await self._seed('primary', 'a')
         await db_layer.sync_master_collection()

@@ -20,11 +20,12 @@ from functools import wraps
 from lru import LRU
 from aiohttp import web
 from pymongo import ReturnDocument, UpdateMany
+from pymongo.errors import DuplicateKeyError
 
 from utils import temp, get_size, get_duration_str
 from stream_security import sign_params, STREAM_TTL, verify
 from info import BIN_CHANNEL, ADMINS, BOT_TOKEN, MAX_WEB_RESULTS, MAX_THUMB_CACHE, MEDIA_STORAGE_CHANNEL
-from database.ia_filterdb import COLLECTIONS, FILE_COLLECTIONS, groups, group_seq, group_search_cursors, get_files_by_ids, find_phrase_files, search_groups, get_groups_by_ids, get_search_results, get_recent_files, db as filter_db, delete_single_file, build_media_meta, doc_resolution_text, msg_media, FILE_PROJECTION, FILE_PROJECTION_SCORED, GROUP_PROJECTION, _build_regex, _strict_text_query, build_query_filter, build_actor_search_filter, actors, group_tag_gids, group_tag_or_clause, is_group_id_query, invalidate_group_tag_cache, unpack_new_file_id, propagate_file_edit, propagate_file_fields, hide_from_master
+from database.ia_filterdb import COLLECTIONS, FILE_COLLECTIONS, groups, group_seq, group_search_cursors, get_files_by_ids, find_phrase_files, search_groups, get_groups_by_ids, get_search_results, get_recent_files, db as filter_db, delete_single_file, permanently_delete_source_file, build_media_meta, doc_resolution_text, msg_media, FILE_PROJECTION, FILE_PROJECTION_SCORED, GROUP_PROJECTION, _build_regex, _strict_text_query, build_query_filter, build_actor_search_filter, actors, group_tag_gids, group_tag_or_clause, is_group_id_query, invalidate_group_tag_cache, unpack_new_file_id, propagate_file_edit, propagate_file_fields, hide_from_master
 from web.utils.custom_dl import TGCustomYield
 from web.utils.media_info import get_media_info, prime_media_info
 from media_probe import probe_telegram_file, should_probe_media
@@ -2134,8 +2135,18 @@ async def api_delete(req):
         data = await req.json()
         fid = data.get("file_id")
         scope = str(data.get("scope") or data.get("collection") or "primary").lower()
+        if not isinstance(fid, str) or not fid:
+            return web.json_response({"error": "Missing file_id!"}, status=400, dumps=fast_json)
         cleanup_col = None
-        if scope == "all":
+        permanent = data.get("permanent", False)
+        if not isinstance(permanent, bool):
+            return web.json_response({"error": "Invalid delete mode."}, status=400, dumps=fast_json)
+        if permanent and (not data.get("scope") or scope not in ("primary", "cloud", "archive")):
+            return web.json_response({"error": "Choose one source collection for permanent delete."}, status=400, dumps=fast_json)
+        if permanent:
+            success = await permanently_delete_source_file(fid, scope)
+            cleanup_col = scope
+        elif scope == "all":
             success = await delete_single_file(fid, "master", deleted_by=tg_id)
             cleanup_col = "master"
         elif scope == "master":
@@ -2158,7 +2169,8 @@ async def api_delete(req):
             for _copy_col in FILE_COLLECTIONS:
                 thumb_cache.pop(f"{_copy_col}:{fid}", None)
             _invalidate_search_caches()
-            msg = ("Could not delete every copy. Some copies may already be in the Recycle Bin; check the library and Recycle Bin before retrying."
+            msg = ("Permanent delete could not be completed. The selected copy may already be deleted; check the library before retrying. Existing Recycle Bin entries were not deleted."
+                   if permanent else "Could not delete every copy. Some copies may already be in the Recycle Bin; check the library and Recycle Bin before retrying."
                    if scope == "all" else "Could not move this file to the Recycle Bin. Check the library and Recycle Bin before retrying.")
             return web.json_response({"error": msg}, status=409, dumps=fast_json)
         if success and cleanup_col:
@@ -2166,12 +2178,14 @@ async def api_delete(req):
                 await _cleanup_deleted_copy(fid, cleanup_col)
             except Exception as e:
                 logger.error(f"file deleted but group cleanup failed: {e}")
+                _invalidate_search_caches()
                 return web.json_response({"error": "File was deleted, but group metadata could not be updated. Please check the group."}, status=500, dumps=fast_json)
         elif success and scope not in FILE_COLLECTIONS:
             try:
                 await _group_cleanup()
             except Exception as e:
                 logger.error(f"file deleted but group cleanup failed: {e}")
+                _invalidate_search_caches()
                 return web.json_response({"error": "File was deleted, but group metadata could not be updated. Please check the group."}, status=500, dumps=fast_json)
         if success:
             for _copy_col in FILE_COLLECTIONS:
@@ -2242,7 +2256,7 @@ async def api_edit_name(req):
         if quality is not None and (not isinstance(quality, str) or len(quality.strip()) > 40 or any(ord(c) < 32 for c in quality)):
             return web.json_response({"error": "Quality must be a single line of at most 40 characters."}, status=400, dumps=fast_json)
 
-        if not fid or col not in COLLECTIONS or target_col not in COLLECTIONS:
+        if not fid or col not in FILE_COLLECTIONS or target_col not in FILE_COLLECTIONS:
             return web.json_response({"error": "Missing structural inputs!"}, status=400, dumps=fast_json)
 
         if "master" in (col, target_col) and col != target_col:
@@ -2264,11 +2278,34 @@ async def api_edit_name(req):
         clear_quality = quality is not None and not quality.strip()
 
         if col != target_col:
-            doc.update(update_fields)
+            # Insert-only: a destination copy is never overwritten, including a
+            # concurrent index operation that wins after the initial read.
+            moved_doc = {**doc, **update_fields}
             if clear_quality:
-                doc.pop("quality_override", None)
-            await COLLECTIONS[target_col].replace_one({"_id": fid}, doc, upsert=True)
-            await COLLECTIONS[col].delete_one({"_id": fid})
+                moved_doc.pop("quality_override", None)
+            try:
+                await COLLECTIONS[target_col].insert_one(moved_doc)
+            except DuplicateKeyError:
+                return web.json_response({"error": "A copy already exists in the destination collection. No files were changed; choose another collection."}, status=409, dumps=fast_json)
+            except Exception:
+                logger.exception("Destination insert failed or timed out during collection move")
+                return web.json_response({"error": "Move could not be confirmed. Check both collections before retrying; the original was not deleted."}, status=500, dumps=fast_json)
+            try:
+                removed = await COLLECTIONS[col].delete_one(
+                    {"_id": fid, "$expr": {"$eq": ["$$ROOT", {"$literal": doc}]}})
+            except Exception:
+                logger.exception("Source removal failed or timed out during collection move")
+                return web.json_response({"error": "The destination copy was created, but source removal could not be confirmed. Check both collections before retrying."}, status=500, dumps=fast_json)
+            if not removed.deleted_count:
+                return web.json_response({"error": "The source changed during the move. The destination copy was kept; check both collections before retrying."}, status=409, dumps=fast_json)
+            master = FILE_COLLECTIONS.get('master')
+            if master is not None:
+                try:
+                    await master.update_one({'_id': fid}, {'$addToSet': {'sources': target_col}})
+                    await master.update_one({'_id': fid}, {'$pull': {'sources': col}})
+                except Exception:
+                    logger.exception('Master source metadata update failed after collection move')
+                    return web.json_response({"error": "The file moved, but the All catalog could not be updated. Check the library before retrying."}, status=500, dumps=fast_json)
         else:
             update = {"$set": update_fields}
             if clear_quality:
@@ -2354,6 +2391,38 @@ async def _group_cleanup(pull_ids=None, strict=False, dissolve_ids=()):
         if strict:
             raise
     finally:
+        _invalidate_search_caches()
+
+
+async def cleanup_bot_delete_results(affected):
+    """Reconcile groups for confirmed and partially completed bot deletes."""
+    by_id = defaultdict(set)
+    for name, fid in affected:
+        if name in ('primary', 'cloud', 'archive', 'master') and fid:
+            by_id[fid].add(name)
+    async with _AUTO_GROUP_LOCK:
+        ids = list(by_id)
+        for start in range(0, len(ids), 200):
+            batch = ids[start:start + 200]
+            remaining = {}
+            for name, col in FILE_COLLECTIONS.items():
+                if name == 'master':
+                    continue
+                async for doc in col.find({'_id': {'$in': batch}}, {'file_name': 1}):
+                    remaining.setdefault(doc['_id'], (name, doc))
+            pull = [fid for fid in batch if 'master' in by_id[fid] or fid not in remaining]
+            for fid in batch:
+                if fid not in remaining or 'master' in by_id[fid]:
+                    continue
+                source, doc = remaining[fid]
+                await groups.update_many({'files.id': fid}, {'$set': {
+                    'files.$.name': str(doc.get('file_name') or ''), 'updated_at': int(time.time())}})
+                await groups.update_many({'thumb_fid': fid, 'thumb_col': {'$in': list(by_id[fid])}},
+                                         {'$set': {'thumb_col': source, 'updated_at': int(time.time())}})
+            await _group_cleanup(pull_ids=pull, strict=True)
+            for fid in batch:
+                for col in FILE_COLLECTIONS:
+                    thumb_cache.pop(f'{col}:{fid}', None)
         _invalidate_search_caches()
 
 

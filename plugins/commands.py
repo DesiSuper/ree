@@ -1,6 +1,7 @@
 import asyncio
 import html
 import logging
+import secrets
 from time import time as time_now
 from pyrogram import Client, filters, enums
 from pyrogram.errors import FloodWait
@@ -9,7 +10,7 @@ from keyboards import ui_button, ui_keyboard
 
 from Script import script
 from database.ia_filterdb import (
-    db_count_documents, get_file_details, delete_files,
+    db_count_documents, get_file_details, delete_files, preview_source_delete, execute_source_delete_preview,
     get_directory_counts, get_post_category_counts,
     get_group_for_file, get_files_by_ids, get_groups_by_ids,
     sync_master_collection, is_master_sync_running,
@@ -76,6 +77,18 @@ def _clear_web_search_cache():
         _invalidate_search_caches()
     except Exception:
         pass
+
+
+async def _cleanup_bot_deleted_files(affected):
+    if not affected:
+        return True
+    try:
+        from web.search_api import cleanup_bot_delete_results
+        await cleanup_bot_delete_results(affected)
+        return True
+    except Exception:
+        logger.exception('Could not reconcile groups after bot delete')
+        return False
 
 
 async def load_send_all_setting():
@@ -491,38 +504,122 @@ async def stats(_, message):
         await msg.edit(f"❌ **System Error during Stats generation:**\n\n<code>{ex}</code>\n\n_Please check your script.py placeholders._")
 
 
+# Confirmations are intentionally process-local: a restart invalidates them safely.
+_DELETE_PREVIEWS = {}
+_DELETE_PREVIEW_TTL = 300
+_DELETE_PREVIEW_MAX = 10
+
+
+def _expire_delete_previews():
+    now = time_now()
+    for token, entry in list(_DELETE_PREVIEWS.items()):
+        if entry['expires'] <= now:
+            _DELETE_PREVIEWS.pop(token, None)
+
+
 @Client.on_message(filters.command("delete") & filters.user(ADMINS))
 async def delete_file_cmd(client, message):
     if len(message.command) < 3:
         return await message.reply(
-            "Usage: `/delete primary Avengers.mkv`\n"
-            "Storage: `primary`/`cloud`/`archive` (sirf us copy se), "
-            "`master` (sirf catalog se hide — copies safe), ya `all` (sab jagah se).")
+            "Usage: `/delete archive Downloaded`\n"
+            "Source: `primary`/`cloud`/`archive` or `all`. Matches file names and search tags; "
+            "review the preview before moving files to Recycle Bin. "
+            "`master` uses the existing filename-only hide behavior.")
     storage = message.command[1].lower()
     if storage not in ["primary", "cloud", "archive", "master", "all"]:
         return await message.reply("❌ Invalid Storage! Use: primary, cloud, archive, master, all")
+    term = " ".join(message.command[2:]).strip()
+    if not term or term == '*' or len(term) > 200:
+        return await message.reply("❌ Enter a specific search term (maximum 200 characters). To delete all files use /delete_all.")
+    if storage == 'master':
+        msg = await message.reply("🙈 All catalog se hata rahe hain (copies safe rahengi)...")
+        affected = []
+        count, failed = await delete_files(term, storage, deleted_by=message.from_user.id, detailed=True,
+                                           cleanup_results=affected)
+        if not await _cleanup_bot_deleted_files(affected):
+            failed += 1
+        _clear_web_search_cache()
+        if failed:
+            return await msg.edit(f"⚠️ `{count}` files hidden, but one or more operations failed. Check the library and Recycle Bin.")
+        return await msg.edit(f"📚 `{count}` files All catalog se hata di gayi (copies safe). Undo: Web → Recycle Bin → Restore."
+                              if count else "❌ No file names found matching this term in the source collections.")
+    _expire_delete_previews()
+    if len(_DELETE_PREVIEWS) >= _DELETE_PREVIEW_MAX:
+        return await message.reply("⚠️ Too many pending delete previews. Wait a few minutes and try again.")
+    msg = await message.reply("🔎 Checking file names and search tags; nothing has been deleted...")
+    try:
+        snapshot = await preview_source_delete(term, storage)
+    except ValueError as exc:
+        return await msg.edit('❌ ' + html.escape(str(exc)))
+    except Exception:
+        logger.exception('Delete preview lookup failed')
+        return await msg.edit('❌ Could not check the collection. Nothing was deleted; please try again.')
+    count = sum(len(docs) for docs in snapshot.values())
+    if not count:
+        return await msg.edit("❌ No file names or search tags matched in this collection. Nothing was deleted.")
+    _expire_delete_previews()
+    if len(_DELETE_PREVIEWS) >= _DELETE_PREVIEW_MAX:
+        return await msg.edit("⚠️ Too many pending delete previews. Nothing was deleted; try again later.")
+    token = secrets.token_urlsafe(9)
+    _DELETE_PREVIEWS[token] = {'owner': message.from_user.id, 'expires': time_now() + _DELETE_PREVIEW_TTL,
+                               'storage': storage, 'snapshot': snapshot}
+    counts = ', '.join(f"{html.escape(name.title())}: {len(docs)}" for name, docs in snapshot.items())
+    samples = []
+    for name, docs in snapshot.items():
+        for doc in docs:
+            if len(samples) >= 5:
+                break
+            title = str(doc.get('file_name') or 'Untitled').replace('\n', ' ')[:110]
+            samples.append(f"• {html.escape(name.title())}: {html.escape(title)}")
+    text = (f"🔎 <b>Review delete matches</b>\nSearch: <code>{html.escape(term)}</code>\n"
+            f"Collection: <b>{html.escape(storage.upper())}</b>\nMatched file records: <b>{count}</b> ({counts})\n\n"
+            + '\n'.join(samples) + ('\n…' if count > len(samples) else '') +
+            "\n\nMatches include file names or search tags, not necessarily the same as Telegram search results. "
+            "Only the shown collection(s) will be moved to Recycle Bin. Changed/new files will not be deleted. "
+            "Preview expires in 5 minutes.")
+    try:
+        await msg.edit(text, reply_markup=ui_keyboard([[
+            ui_button('♻️ Confirm delete', callback_data=f'delpreview#yes#{token}', style=enums.ButtonStyle.DANGER),
+            ui_button('Cancel', callback_data=f'delpreview#no#{token}')
+        ]]))
+    except Exception:
+        _DELETE_PREVIEWS.pop(token, None)
+        raise
 
-    msg = await message.reply("🙈 All catalog se hata rahe hain (copies safe rahengi)..."
-                              if storage == "master" else "♻️ Moving matching files to Recycle Bin...")
-    count, failed = await delete_files(" ".join(message.command[2:]), storage,
-                                       deleted_by=message.from_user.id, detailed=True)
+
+@Client.on_callback_query(filters.regex(r"^delpreview#(?:yes|no)#[A-Za-z0-9_-]+$"))
+async def delete_preview_callback(client, query):
+    if query.from_user.id not in ADMINS:
+        return await query.answer("❌ Admin access required.", show_alert=True)
+    _expire_delete_previews()
+    _, action, token = query.data.split('#', 2)
+    entry = _DELETE_PREVIEWS.get(token)
+    if not entry:
+        return await query.answer("Preview expired or already used. Run /delete again.", show_alert=True)
+    if entry['owner'] != query.from_user.id:
+        return await query.answer("Only the admin who requested this preview can confirm it.", show_alert=True)
+    _DELETE_PREVIEWS.pop(token, None)
+    await query.answer()
+    if action == 'no':
+        return await query.message.edit("Cancelled. Nothing was deleted.")
+    await query.message.edit("♻️ Moving the confirmed, unchanged records to Recycle Bin...")
+    affected = []
+    try:
+        count, failed = await execute_source_delete_preview(entry['snapshot'], deleted_by=query.from_user.id,
+                                                             cleanup_results=affected)
+    except Exception:
+        logger.exception('Confirmed delete failed')
+        await _cleanup_bot_deleted_files(affected)
+        _clear_web_search_cache()
+        return await query.message.edit("⚠️ Delete did not finish. Some files may already be in Recycle Bin; check before retrying.")
+    if not await _cleanup_bot_deleted_files(affected):
+        failed += 1
     _clear_web_search_cache()
     if failed:
-        return await msg.edit(
-            f"⚠️ `{count}` file records moved/hidden, but one or more delete or cleanup operations failed. "
-            "Check the library and Recycle Bin before retrying; an older bin entry may already exist."
-        )
-    if storage == "master":
-        await msg.edit(
-            f"📚 `{count}` files All catalog se hata di gayi (Primary/Cloud/Archive me safe). "
-            "Undo: Web → Recycle Bin → Restore."
-            if count else "❌ No files found match."
-        )
-    else:
-        await msg.edit(
-            f"♻️ Moved `{count}` files to Recycle Bin from `{storage}`."
-            if count else "❌ No files found match."
-        )
+        return await query.message.edit(
+            f"⚠️ `{count}` records moved, but some records changed, disappeared, or could not be processed. "
+            "Check the collection, groups and Recycle Bin before retrying.")
+    return await query.message.edit(f"♻️ Moved `{count}` records from `{entry['storage']}` to Recycle Bin. Restore: Web → Recycle Bin.")
 
 
 @Client.on_message(filters.command("delete_all") & filters.user(ADMINS))
@@ -672,12 +769,16 @@ async def confirm_del(client, query):
     await query.message.edit("🙈 All catalog se hata rahe hain... Please stand by."
                              if storage == "master"
                              else "♻️ Moving collection blocks to Recycle Bin... Please stand by.")
-    count, failed = await delete_files("*", storage, deleted_by=query.from_user.id, detailed=True)
+    affected = []
+    count, failed = await delete_files("*", storage, deleted_by=query.from_user.id, detailed=True,
+                                       cleanup_results=affected)
+    if not await _cleanup_bot_deleted_files(affected):
+        failed += 1
     _clear_web_search_cache()
     if failed:
         return await query.message.edit(
             f"⚠️ `{count}` file records moved/hidden, but one or more delete or cleanup operations failed. "
-            "Check the library and Recycle Bin before retrying; an older bin entry may already exist."
+            "Check the library, groups and Recycle Bin before retrying; an older bin entry may already exist."
         )
     if storage == "master":
         await query.message.edit(

@@ -46,16 +46,40 @@ including preserved legacy singletons, not the number of visible search cards.
 Group records use `file_ids` for the authoritative ordered file IDs and `files` for searchable ID/name snapshots. A unique `instance_id` distinguishes groups when numeric IDs are reused. This schema is for fresh databases; old `members` records are not migrated.
 
 The admin Recycle Bin is a separate MongoDB collection (`RecycleBin`), not a flag on
-searchable files. Targeted bot deletes, whole-collection bot deletes and web deletes
+searchable files. `/delete archive Downloaded` previews records in Archive whose file
+name **or caption/search tags** contain the literal term at a word boundary. The admin
+who requested the preview must confirm it within five minutes; it shows counts and a
+sample. Only captured, unchanged records are moved to the bin; changed and newly
+indexed records are skipped. `primary`, `cloud` and `all` work similarly (`all` counts
+separate collection copies). Matching is case-insensitive and deterministic, and may
+differ from Telegram's text/group search. The existing `/delete master` remains a
+filename-only catalog hide, not a source-copy deletion. When the file editor is opened
+from All, it identifies the catalog mirror rather than showing a blank collection;
+select a source collection in search to edit or move a particular copy. Previews are process-local,
+limited to 5,000 records and 8 MiB, and expire on restart. Whole-collection
+`/delete_all` has its own confirmation.
+
+Targeted bot deletes, whole-collection bot deletes and ordinary web deletes
 move the full file document (including its group snapshot) out of Primary/Cloud/Archive
 before removing it, so bot PM/group search, web search and the mini app cannot return
-it. `/admin/recycle` is admin-only and supports searching, restoring one record and
+it. The admin's explicitly confirmed direct permanent delete instead removes one chosen
+active source record without creating a Recycle Bin entry; other source copies and any
+existing bin entry are kept. It does not delete Telegram media or independently stored
+backups. Moving a file from one collection to another is insert-only: an existing
+destination is never overwritten, and a concurrent source change leaves both copies
+for inspection. An interrupted move may leave a partial result and is reported rather
+than automatically deleting either copy. `/admin/recycle` is admin-only and supports searching, restoring one record and
 permanently purging it. Restore returns a file to its original collection even if
 other collections contain a copy. If that original collection already contains the
 same file ID, the bin entry is retained and the admin chooses whether to replace the
 live record with the saved version, permanently delete only the bin entry, or cancel.
 A replacement is conditional on the live record remaining unchanged since the
-choice was presented. Other collection copies are not replaced. Bulk deletes retain
+choice was presented. Other collection copies are not replaced. A durable restore
+journal and a temporary ownership marker let a retry resume its own unchanged partial
+write instead of treating it as a new file; an independently changed/re-indexed copy
+still requires an explicit conflict choice. A failed mirror/group write keeps the bin
+entry. The journal does not retroactively identify partial writes made by older versions.
+Bulk bot deletes reconcile affected group metadata, report cleanup failures, and retain
 per-file group snapshots; a dissolved two-file group is rebuilt only when a survivor
 is still live, ungrouped and not explicitly excluded. Restore never rejoins a reused
 group number without a matching group instance. Recycle entries are not silently
@@ -498,3 +522,20 @@ configured on Telegram may take precedence over this default menu.
 Run `python -m unittest discover -s tests -p test_bot_commands.py` for mock-based
 coverage, including an inventory check against plugin command decorators. Actual
 Telegram menu updates and client caching require a live bot test.
+
+### Recycle Bin bulk selection
+
+Admin users can individually select entries or select all matching the current
+search and source filter across pages, then restore or purge with confirmation.
+The selection is a captured list of bin entry IDs, not a live filter; changing
+search or source clears it. Select All refuses matches above 5,000 rather than
+silently selecting only part of the results. Restores never automatically replace
+existing files: conflicts remain selected and in the bin. Operations are sent
+one at a time; after a connection interruption, check the library and bin before
+retrying. Purging bin entries does not delete active library records or Telegram
+media. Live MongoDB and Telegram behavior are not covered by the mock fixture.
+
+For the isolated browser check, start `RECYCLE_BULK_FIXTURE=1 ALL2_UI_PORT=8779
+.venv/bin/python tests/recycle_ui_fixture.py` and run
+`ALL2_UI_URL=http://127.0.0.1:8779 NODE_PATH=/path/to/node_modules
+CHROMIUM_PATH=/path/to/chromium node tests/recycle_bulk_ui_check.cjs`.

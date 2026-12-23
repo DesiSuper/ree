@@ -7,7 +7,7 @@ const assert=require('node:assert/strict');
  if(process.env.CHROMIUM_PATH)opts.executablePath=process.env.CHROMIUM_PATH;
  const browser=await chromium.launch(opts),page=await browser.newPage();let calls=0;
  await page.route('**/api/recycle/active-execute',r=>{calls++;return calls===2?r.abort('failed'):r.continue();});
- await page.goto(base+'/admin/recycle');await page.locator('.rb-card').first().waitFor();
+ await page.goto(base+'/admin/recycle');await page.locator('#rbViewFilter').selectOption('delete');await page.locator('.rb-card').first().waitFor();
  await page.locator('#rbSelectAll').click();await page.locator('#rbSelected').filter({hasText:'30 selected'}).waitFor();
  await page.locator('#rbCopyScope').selectOption('all');await page.locator('#rbBulkMove').click();await page.locator('#rbConfirmGo').click();
  await page.locator('#rbStatus').filter({hasText:'Check the library and Recycle Bin before retrying'}).waitFor();

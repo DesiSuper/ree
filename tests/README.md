@@ -540,8 +540,8 @@ For the isolated browser check, start `RECYCLE_BULK_FIXTURE=1 ALL2_UI_PORT=8779
 `ALL2_UI_URL=http://127.0.0.1:8779 NODE_PATH=/path/to/node_modules
 CHROMIUM_PATH=/path/to/chromium node tests/recycle_bulk_ui_check.cjs`.
 
-The same page defaults to **Delete** (active records); the adjacent filter
-switches to **Recycle Bin**. Active-file search uses case-insensitive literal
+The same page defaults to **Recycle Bin**; the adjacent filter switches to
+**Delete** (active records). Active-file search uses case-insensitive literal
 matches on filename or caption in the selected source; All searches the master
 catalogue. Selection includes matching files across pages, up to 5,000 and 8 MiB
 of captured document data. A preview captures exact source copies and requires

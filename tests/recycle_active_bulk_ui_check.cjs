@@ -8,7 +8,7 @@ const assert=require('node:assert/strict');
  const browser=await chromium.launch(opts),page=await browser.newPage({viewport:{width:360,height:800}}),errors=[];
  page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/*',r=>r.request().url().startsWith(base+'/')?r.continue():r.abort());
- await page.goto(base+'/admin/recycle');await page.locator('.rb-card').first().waitFor();
+ await page.goto(base+'/admin/recycle');await page.locator('#rbViewFilter').selectOption('delete');await page.locator('.rb-card').first().waitFor();
  for(const width of [320,1200,360])for(const light of [false,true]){
   await page.setViewportSize({width,height:800});await page.evaluate(light=>document.documentElement.classList.toggle('light',light),light);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);

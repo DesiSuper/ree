@@ -121,7 +121,7 @@ _CSS = """<style>
 
 _JS = """<script>
 (function(){
-  var offset=0,limit=24,total=0,query='',collection='all',busy=false,pending=false,actionBusy=false,selected=new Set(),viewMode='delete',visibleVersions={},selectedVersions={};
+  var offset=0,limit=24,total=0,query='',collection='all',busy=false,pending=false,actionBusy=false,selected=new Set(),viewMode='bin',visibleVersions={},selectedVersions={};
   var grid=document.getElementById('rbGrid'),status=document.getElementById('rbStatus');
   var count=document.getElementById('rbCount'),page=document.getElementById('rbPage');
   var prev=document.getElementById('rbPrev'),next=document.getElementById('rbNext');
@@ -414,8 +414,8 @@ def _page_body():
         '<div class="rb-headside"><span class="rb-count" id="rbCount">Loading…</span>'
         '<a class="rb-back back-pill-btn" href="/dashboard" onclick="return openBackNav(this,event)" onpointerenter="prefetchCatalogUrl(\'/dashboard\')" ontouchstart="prefetchCatalogUrl(\'/dashboard\')">← Back</a></div></header>'
         '<div class="rb-toolbar"><input class="rb-search" id="rbSearch" type="search" '
-        'placeholder="Search active names or captions…" autocomplete="off" aria-label="Search active files">'
-        '<select class="rb-scope" id="rbViewFilter" aria-label="File filter"><option value="delete">Delete</option><option value="bin">Recycle Bin</option></select></div>'
+        'placeholder="Search deleted file names…" autocomplete="off" aria-label="Search deleted files">'
+        '<select class="rb-scope" id="rbViewFilter" aria-label="File filter"><option value="delete">Delete</option><option value="bin" selected>Recycle Bin</option></select></div>'
         '<div class="rb-filters">'
         '<div class="cdd-wrap" data-filter="col" id="rbColWrap">'
         '<button type="button" class="cdd-btn" id="rbColBtn" aria-label="Collection filter: All" aria-expanded="false" aria-controls="rbColMenu">'
@@ -433,7 +433,7 @@ def _page_body():
         '<button type="button" class="cdd-item' + (mode_selected if default_mode == "poster" else "") + '" data-val="poster" data-label="🖼️ Poster">🖼️ Poster</button>'
         '<button type="button" class="cdd-item' + (mode_selected if default_mode == "text" else "") + '" data-val="text" data-label="📄 Text">📄 Text</button>'
         '</div></div></div>'
-        '<div class="rb-bulk"><button class="rb-btn" type="button" id="rbSelectAll">Select all matching pages</button><span id="rbSelected">0 selected</span><button class="rb-btn" type="button" id="rbClearSelection" disabled>Clear</button><select class="rb-scope" id="rbCopyScope" aria-label="Choose deletion scope"><option value="">Choose scope</option><option value="master">Hide from All only</option><option value="all">Move all source copies</option></select><button class="rb-btn primary" type="button" id="rbBulkMove" disabled>Move selected to Recycle Bin</button><button class="rb-btn restore" type="button" id="rbBulkRestore" disabled hidden>Restore selected</button><button class="rb-btn purge" type="button" id="rbBulkPurge" disabled hidden>Delete selected forever</button></div>'
+        '<div class="rb-bulk"><button class="rb-btn" type="button" id="rbSelectAll">Select all matching pages</button><span id="rbSelected">0 selected</span><button class="rb-btn" type="button" id="rbClearSelection" disabled>Clear</button><select class="rb-scope" id="rbCopyScope" aria-label="Choose deletion scope" hidden><option value="">Choose scope</option><option value="master">Hide from All only</option><option value="all">Move all source copies</option></select><button class="rb-btn primary" type="button" id="rbBulkMove" disabled hidden>Move selected to Recycle Bin</button><button class="rb-btn restore" type="button" id="rbBulkRestore" disabled>Restore selected</button><button class="rb-btn purge" type="button" id="rbBulkPurge" disabled>Delete selected forever</button></div>'
         '<div class="rb-status" id="rbStatus" role="status" aria-live="polite"></div>'
         '<div class="rb-conflict" id="rbConflict" role="dialog" aria-modal="true" aria-labelledby="rbConflictTitle" aria-describedby="rbConflictInfo" hidden>'
         '<div class="rb-conflict-card"><h2 id="rbConflictTitle">File already exists</h2>'

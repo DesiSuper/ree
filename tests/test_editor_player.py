@@ -527,7 +527,7 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(api, 'FILE_COLLECTIONS', store_cols), \
              patch.object(db, 'FILE_COLLECTIONS', store_cols), \
              patch.object(db, 'recycle_bin', recycle), \
-             patch.object(db, '_backup_before_delete', AsyncMock()) as backup:
+             patch.object(db, '_send_permanent_delete_backup', AsyncMock()) as backup:
             response = await self.client.post('/api/delete', json={
                 'file_id': 'direct', 'scope': 'primary', 'permanent': True})
         self.assertEqual(response.status, 200)
@@ -538,7 +538,8 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await master.find_one({'_id': 'direct'}))['sources'], ['cloud'])
         self.assertEqual(await recycle.find_one({'_id': 'old-entry'}), old)
         self.assertIn('direct', (await self.groups.find_one({'_id': 'g'}))['file_ids'])
-        backup.assert_not_awaited()
+        backup.assert_awaited_once()
+        self.assertEqual(backup.await_args.args[0]['file_name'], 'Current primary')
         self.bot.send_cached_media.assert_not_awaited()
 
     async def test_direct_permanent_delete_rejects_unsafe_scopes_and_non_admin(self):

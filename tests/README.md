@@ -64,8 +64,15 @@ move the full file document (including its group snapshot) out of Primary/Cloud/
 before removing it, so bot PM/group search, web search and the mini app cannot return
 it. The admin's explicitly confirmed direct permanent delete instead removes one chosen
 active source record without creating a Recycle Bin entry; other source copies and any
-existing bin entry are kept. It does not delete Telegram media or independently stored
-backups. Moving a file from one collection to another is insert-only: an existing
+existing bin entry are kept. Sending to `DELETE_CHANNEL` happens only after a direct
+single-file permanent delete or a single-entry Recycle Bin purge succeeds, using the
+removed record's own Telegram reference. Bulk purge, moving to the bin and restoring
+do not send files to the channel; this also applies when a bulk selection has one file.
+The channel copy is best-effort: if Telegram is unavailable, the reference is missing,
+or the process stops after deletion, the database deletion is not rolled back and a
+channel copy is not guaranteed. Failures are logged; there is no durable retry queue.
+The original Telegram media and independently stored backups are not deleted.
+Moving a file from one collection to another is insert-only: an existing
 destination is never overwritten, and a concurrent source change leaves both copies
 for inspection. An interrupted move may leave a partial result and is reported rather
 than automatically deleting either copy. `/admin/recycle` is admin-only and supports searching, restoring one record and

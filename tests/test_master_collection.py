@@ -37,7 +37,7 @@ class MasterCollectionTests(unittest.IsolatedAsyncioTestCase):
             patch.object(db_layer, "master", self.cols["master"]),
             patch.object(db_layer, "recycle_bin", self.recycle),
             patch.object(db_layer, "groups", self.groups),
-            patch.object(db_layer, "_backup_before_delete", AsyncMock()),
+            patch.object(db_layer, "_send_permanent_delete_backup", AsyncMock()),
         ]
         for p in self.patches:
             p.start()
@@ -555,7 +555,7 @@ class DeleteScopeTests(unittest.IsolatedAsyncioTestCase):
             patch.object(db_layer, "master", self.cols["master"]),
             patch.object(db_layer, "recycle_bin", self.recycle),
             patch.object(db_layer, "groups", self.groups),
-            patch.object(db_layer, "_backup_before_delete", AsyncMock()),
+            patch.object(db_layer, "_send_permanent_delete_backup", AsyncMock()),
         ]
         for p in self.patches:
             p.start()

@@ -40,7 +40,7 @@ class RecycleBinTests(unittest.IsolatedAsyncioTestCase):
             patch.object(db_layer, "archive", self.cols["archive"]),
             patch.object(db_layer, "recycle_bin", self.recycle),
             patch.object(db_layer, "groups", self.groups),
-            patch.object(db_layer, "_backup_before_delete", AsyncMock()),
+            patch.object(db_layer, "_send_permanent_delete_backup", AsyncMock()),
         ]
         for p in self.patches:
             p.start()
@@ -581,6 +581,138 @@ class RecycleBinTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(total, 3)
 
 
+class PermanentDeleteChannelTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from utils import temp
+        store = AsyncMongoMockClient().delete_channel
+        self.cols = {name: store[name] for name in ('primary', 'cloud', 'archive', 'master')}
+        self.recycle = store.recycle
+        self.groups = store.groups
+        await self.recycle.create_index([('source_col', 1), ('file_id', 1)], unique=True)
+        self.bot = SimpleNamespace(send_cached_media=AsyncMock())
+        for p in (patch.object(db_layer, 'FILE_COLLECTIONS', self.cols),
+                  patch.object(db_layer, 'COLLECTIONS', self.cols),
+                  patch.object(db_layer, 'recycle_bin', self.recycle),
+                  patch.object(db_layer, 'groups', self.groups),
+                  patch.object(db_layer, 'DELETE_CHANNEL', -100123),
+                  patch.object(recycle_web, 'get_auth', AsyncMock(return_value=('admin', 1))),
+                  patch.object(temp, 'BOT', self.bot)):
+            p.start()
+            self.addCleanup(p.stop)
+        app = web.Application()
+        app.add_routes(recycle_web.recycle_routes)
+        self.client = TestClient(TestServer(app))
+        await self.client.start_server()
+        self.addCleanup(self.client.close)
+
+    async def _file(self, fid, *, name='Alpha film', file_ref=None):
+        doc = {'_id': fid, 'file_name': name, 'file_ref': file_ref or 'ref-' + fid, 'caption': 'Saved caption'}
+        await self.cols['primary'].insert_one(doc)
+        return doc
+
+    async def test_recycle_single_bulk_preview_and_restore_do_not_send(self):
+        await self._file('single')
+        await self._file('bulk')
+        await self._file('preview', name='Preview file')
+        self.assertTrue(await db_layer.delete_single_file('single', 'primary'))
+        self.assertEqual(await db_layer.delete_files('Alpha', 'primary'), 1)
+        preview = await db_layer.preview_source_delete('Preview', 'primary')
+        self.assertEqual(await db_layer.execute_source_delete_preview(preview), (1, 0))
+        entry = await self.recycle.find_one({'file_id': 'single'})
+        self.assertTrue((await db_layer.restore_recycle_file(str(entry['_id'])))['ok'])
+        self.assertEqual(await db_layer.delete_files('*', 'primary'), 1)
+        self.bot.send_cached_media.assert_not_awaited()
+
+    async def test_recycle_purge_sends_only_deleted_snapshot_after_removal(self):
+        old = await self._file('same', file_ref='old-reference')
+        self.assertTrue(await db_layer.delete_single_file('same', 'primary'))
+        entry = await self.recycle.find_one({'file_id': 'same'})
+        await self.cols['primary'].insert_one({**old, 'file_ref': 'new-reference'})
+        async def check_after_delete(**kwargs):
+            self.assertIsNone(await self.recycle.find_one({'_id': entry['_id']}))
+            self.assertEqual(kwargs, {'chat_id': -100123, 'file_id': 'old-reference', 'caption': 'Saved caption'})
+        self.bot.send_cached_media.side_effect = check_after_delete
+        self.assertTrue(await db_layer.purge_recycle_file(str(entry['_id'])))
+        self.assertEqual((await self.cols['primary'].find_one({'_id': 'same'}))['file_ref'], 'new-reference')
+        self.bot.send_cached_media.assert_awaited_once()
+        self.assertFalse(await db_layer.purge_recycle_file(str(entry['_id'])))
+        self.bot.send_cached_media.assert_awaited_once()
+
+    async def test_direct_permanent_delete_sends_only_selected_copy_after_removal(self):
+        doc = await self._file('same', file_ref='primary-reference')
+        await self.cols['cloud'].insert_one({**doc, 'file_ref': 'cloud-reference'})
+        old_entry = {'source_col': 'primary', 'file_id': 'same', 'original': {**doc, 'file_ref': 'bin-reference'}}
+        await self.recycle.insert_one(old_entry)
+        async def check_after_delete(**kwargs):
+            self.assertIsNone(await self.cols['primary'].find_one({'_id': 'same'}))
+            self.assertEqual(kwargs['file_id'], 'primary-reference')
+        self.bot.send_cached_media.side_effect = check_after_delete
+        self.assertTrue(await db_layer.permanently_delete_source_file('same', 'primary'))
+        self.assertEqual((await self.cols['cloud'].find_one({'_id': 'same'}))['file_ref'], 'cloud-reference')
+        self.assertEqual((await self.recycle.find_one({'file_id': 'same'}))['original']['file_ref'], 'bin-reference')
+        self.bot.send_cached_media.assert_awaited_once()
+        self.assertFalse(await db_layer.permanently_delete_source_file('same', 'primary'))
+        self.bot.send_cached_media.assert_awaited_once()
+
+    async def test_failed_or_locked_delete_does_not_send(self):
+        await self._file('source')
+        with patch.object(self.cols['primary'], 'delete_one', AsyncMock(return_value=SimpleNamespace(deleted_count=0))):
+            self.assertFalse(await db_layer.permanently_delete_source_file('source', 'primary'))
+        self.assertIsNotNone(await self.cols['primary'].find_one({'_id': 'source'}))
+        await self._file('locked')
+        self.assertTrue(await db_layer.delete_single_file('locked', 'primary'))
+        entry = await self.recycle.find_one({'file_id': 'locked'})
+        await self.recycle.update_one({'_id': entry['_id']}, {'$set': {'restore_lock': {'token': 'busy', 'expires': time.time()+60}}})
+        self.assertFalse(await db_layer.purge_recycle_file(str(entry['_id'])))
+        self.assertIsNotNone(await self.recycle.find_one({'_id': entry['_id']}))
+        self.bot.send_cached_media.assert_not_awaited()
+
+    async def test_direct_delete_still_sends_if_catalogue_cleanup_fails(self):
+        await self._file('a')
+        with patch.object(db_layer, '_pull_master_tags', AsyncMock(side_effect=RuntimeError('offline'))):
+            self.assertFalse(await db_layer.permanently_delete_source_file('a', 'primary'))
+        self.assertIsNone(await self.cols['primary'].find_one({'_id': 'a'}))
+        self.bot.send_cached_media.assert_awaited_once()
+
+    async def test_bulk_purge_never_sends_even_for_a_single_selected_item(self):
+        for fid in ('one', 'two'):
+            await self._file(fid)
+            self.assertTrue(await db_layer.delete_single_file(fid, 'primary'))
+        self.bot.send_cached_media.assert_not_awaited()
+        entries = [doc async for doc in self.recycle.find({})]
+        for entry in entries:
+            self.assertTrue(await db_layer.purge_recycle_file(str(entry['_id']), send_to_channel=False))
+        self.assertEqual(await self.recycle.count_documents({}), 0)
+        self.bot.send_cached_media.assert_not_awaited()
+
+    async def test_purge_api_distinguishes_bulk_and_single_actions(self):
+        for fid in ('bulk-one', 'bulk-two', 'single'):
+            await self._file(fid)
+            self.assertTrue(await db_layer.delete_single_file(fid, 'primary'))
+        entries = {doc['file_id']: str(doc['_id']) async for doc in self.recycle.find({})}
+        for invalid in ('true', 1, None):
+            response = await self.client.post('/api/recycle/purge', json={'id': entries['bulk-one'], 'bulk': invalid})
+            self.assertEqual(response.status, 400)
+        self.assertIsNotNone(await self.recycle.find_one({'file_id': 'bulk-one'}))
+        for fid in ('bulk-one', 'bulk-two'):
+            response = await self.client.post('/api/recycle/purge', json={'id': entries[fid], 'bulk': True})
+            self.assertEqual(response.status, 200)
+        self.bot.send_cached_media.assert_not_awaited()
+        response = await self.client.post('/api/recycle/purge', json={'id': entries['single']})
+        self.assertEqual(response.status, 200)
+        self.assertEqual(self.bot.send_cached_media.await_args.kwargs['file_id'], 'ref-single')
+        self.bot.send_cached_media.assert_awaited_once()
+
+    async def test_channel_failure_does_not_claim_the_database_delete_failed(self):
+        await self._file('a')
+        await db_layer.delete_single_file('a', 'primary')
+        entry = await self.recycle.find_one({'file_id': 'a'})
+        self.bot.send_cached_media.side_effect = RuntimeError('telegram unavailable')
+        self.assertTrue(await db_layer.purge_recycle_file(str(entry['_id'])))
+        self.assertIsNone(await self.recycle.find_one({'_id': entry['_id']}))
+        self.bot.send_cached_media.assert_awaited_once()
+
+
 class RecycleCommandTests(unittest.IsolatedAsyncioTestCase):
     async def test_delete_command_preview_confirm_cancel_and_owner(self):
         from plugins import commands
@@ -689,7 +821,7 @@ class RecycleActiveBulkTests(unittest.IsolatedAsyncioTestCase):
                    patch.object(db_layer, 'COLLECTIONS', self.cols),
                    patch.object(db_layer, 'recycle_bin', self.bin),
                    patch.object(db_layer, 'groups', self.groups),
-                   patch.object(db_layer, '_backup_before_delete', AsyncMock()),
+                   patch.object(db_layer, '_send_permanent_delete_backup', AsyncMock()),
                    patch.object(search_api, 'FILE_COLLECTIONS', self.cols),
                    patch.object(search_api, 'groups', self.groups)]
         for p in patches:
@@ -960,6 +1092,34 @@ class RecyclePageTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 400)
             self.assertIn('5,000', (await response.json())['error'])
             self.assertEqual(await store.count_documents({}), 5001)
+
+    async def test_database_failure_is_not_reported_as_an_empty_bin(self):
+        store = AsyncMongoMockClient().test.bin
+        await store.insert_one({'file_name': 'Still present', 'source_col': 'primary'})
+        with patch.object(recycle_web, 'get_auth', AsyncMock(return_value=('admin', 1))), \
+             patch.object(db_layer, 'recycle_bin', store), \
+             patch.object(store, 'count_documents', AsyncMock(side_effect=RuntimeError('database unavailable'))):
+            for path in ('/api/recycle/list', '/api/recycle/count'):
+                with self.subTest(path=path):
+                    response = await self.client.get(path)
+                    self.assertEqual(response.status, 503)
+                    data = await response.json()
+                    self.assertIn('error', data)
+                    self.assertNotIn('total', data)
+                    self.assertNotIn('count', data)
+                    self.assertEqual(response.headers['Cache-Control'], 'no-store')
+        self.assertEqual(await store.count_documents({}), 1)
+
+    async def test_list_cursor_failure_is_not_reported_as_an_empty_bin(self):
+        store = AsyncMongoMockClient().test.bin
+        await store.insert_one({'file_name': 'Still present', 'source_col': 'primary'})
+        with patch.object(recycle_web, 'get_auth', AsyncMock(return_value=('admin', 1))), \
+             patch.object(db_layer, 'recycle_bin', store), \
+             patch.object(store, 'find', side_effect=RuntimeError('cursor unavailable')):
+            response = await self.client.get('/api/recycle/list')
+            self.assertEqual(response.status, 503)
+            self.assertIn('error', await response.json())
+        self.assertEqual(await store.count_documents({}), 1)
 
     async def test_admin_list_returns_only_safe_metadata(self):
         doc = {

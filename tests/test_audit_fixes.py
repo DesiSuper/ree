@@ -462,7 +462,6 @@ class IndexQueueTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(index.is_indexing_active())
 
     async def test_real_indexing_runs_only_one_channel_at_a_time(self):
-        from pyrogram import enums
         started, release = asyncio.Event(), asyncio.Event()
         active, max_active, order = 0, 0, []
 

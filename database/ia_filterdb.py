@@ -976,21 +976,29 @@ async def get_recent_files(max_results, offset=0, collection_type="all"):
     return docs, next_offset
 
 
-async def _backup_before_delete(doc):
-    if not DELETE_CHANNEL or not getattr(temp, "BOT", None):
+async def _send_permanent_delete_backup(doc):
+    """Best-effort channel copy after the selected record was permanently removed."""
+    if not DELETE_CHANNEL:
+        return
+    if not getattr(temp, "BOT", None):
+        logger.warning("Delete channel copy skipped for %s: Telegram is unavailable", doc.get('_id'))
         return
     file_ref = doc.get("file_ref")
     if not file_ref:
+        logger.warning("Delete channel copy skipped for %s: no Telegram file reference", doc.get('_id'))
         return
     caption = doc.get("caption") or doc.get("file_name") or ""
-    for _attempt in range(2):
+    for attempt in range(2):
         try:
             await temp.BOT.send_cached_media(chat_id=DELETE_CHANNEL, file_id=file_ref, caption=caption)
             return
         except FloodWait as e:
-            await asyncio.sleep(e.value)
+            if attempt == 0:
+                await asyncio.sleep(e.value)
+            else:
+                logger.warning("Delete channel copy failed for %s: Telegram flood wait", doc.get('_id'))
         except Exception as e:
-            logger.warning(f"Delete-backup failed for {doc.get('_id')}: {e}")
+            logger.warning(f"Delete channel copy failed for {doc.get('_id')}: {e}")
             return
 
 
@@ -1033,7 +1041,7 @@ async def _move_to_recycle(source_col, docs, deleted_by=None, group_snapshot=Non
             return []
 
 
-async def _recycle_and_delete(source_col, col, flt, *, backup=False,
+async def _recycle_and_delete(source_col, col, flt, *,
                               deleted_by=None, batch_size=200, collect_ids=None, expected=None,
                               cleanup_results=None):
     deleted = failed = 0
@@ -1084,8 +1092,6 @@ async def _recycle_and_delete(source_col, col, flt, *, backup=False,
                 if fid not in expected or doc != expected[fid]:
                     failed += 1
                     continue
-            if backup:
-                await _backup_before_delete(doc)
             batch.append(doc)
             if len(batch) >= batch_size:
                 await flush()
@@ -1136,7 +1142,7 @@ async def execute_source_delete_preview(snapshot, deleted_by=None, *, cleanup_re
             batch = docs[start:start + 200]
             expected = {doc['_id']: doc for doc in batch}
             moved, skipped = await _recycle_and_delete(
-                name, col, {'_id': {'$in': list(expected)}}, backup=True,
+                name, col, {'_id': {'$in': list(expected)}},
                 deleted_by=deleted_by, collect_ids=collected, expected=expected,
                 cleanup_results=cleanup_results)
             deleted += moved
@@ -1159,14 +1165,14 @@ async def delete_files(query, collection_type="all", deleted_by=None, *, detaile
                 if collection_type == "all" or name == collection_type]
         collected = []
         if query == "*":
-            flt, backup = {}, False
+            flt = {}
         else:
             regex = _build_regex(str(query))
             if not regex:
                 return (0, 0) if detailed else 0
-            flt, backup = {"file_name": regex}, True
+            flt = {"file_name": regex}
         for name, col in cols:
-            moved, skipped = await _recycle_and_delete(name, col, flt, backup=backup,
+            moved, skipped = await _recycle_and_delete(name, col, flt,
                                                        deleted_by=deleted_by, collect_ids=collected,
                                                        cleanup_results=cleanup_results)
             deleted += moved
@@ -1273,7 +1279,6 @@ async def delete_single_file(file_id, collection_type="primary", deleted_by=None
         doc = await col.find_one({"_id": file_id})
         if not doc or (expected_doc is not None and doc != expected_doc):
             return False
-        await _backup_before_delete(doc)
         if collection_type in FILE_COLLECTIONS:
             group_snapshot = await groups.find_one({"file_ids": file_id})
             ids = await _move_to_recycle(collection_type, [doc], deleted_by,
@@ -1302,8 +1307,16 @@ async def permanently_delete_source_file(file_id, collection_type):
         result = await col.delete_one({'_id': file_id, '$expr': {'$eq': ['$$ROOT', {'$literal': doc}]}})
         if not result.deleted_count:
             return False
-        await _pull_master_tags([file_id], collection_type, strict=True)
-        await prune_master_orphans([file_id], strict=True)
+        # Reconcile the catalogue before a potentially slow Telegram request.
+        # Even if that cleanup fails, the selected source record is already gone.
+        try:
+            await _pull_master_tags([file_id], collection_type, strict=True)
+            await prune_master_orphans([file_id], strict=True)
+        finally:
+            try:
+                await _send_permanent_delete_backup(doc)
+            except Exception:
+                logger.warning('Delete channel copy failed after permanent source delete', exc_info=True)
         return True
     except Exception:
         logger.exception('Permanent source delete or cleanup failed for %s (%s)', file_id, collection_type)
@@ -1330,17 +1343,17 @@ async def list_recycle_files(query="", offset=0, limit=24, collection="all"):
         cursor = recycle_bin.find(flt, projection).sort([("deleted_at", -1), ("_id", -1)])
         docs = await cursor.skip(offset).limit(limit).to_list(length=limit)
         return total, docs
-    except Exception as e:
-        logger.error(f"list_recycle_files error: {e}")
-        return 0, []
+    except Exception:
+        logger.exception("list_recycle_files error")
+        raise
 
 
 async def recycle_file_count():
     try:
         return await recycle_bin.count_documents({})
-    except Exception as e:
-        logger.warning(f"recycle_file_count error: {e}")
-        return 0
+    except Exception:
+        logger.exception("recycle_file_count error")
+        raise
 
 
 async def _restore_group_membership(snapshot, original, fid):
@@ -1668,7 +1681,7 @@ async def _restore_claimed_item(item, claim, *, replace=False, revision=None):
         return {"ok": False, "error": "Could not complete restore. Check the library and Recycle Bin before retrying."}
 
 
-async def purge_recycle_file(recycle_id):
+async def purge_recycle_file(recycle_id, *, send_to_channel=True):
     try:
         rid = ObjectId(str(recycle_id))
     except Exception:
@@ -1686,6 +1699,12 @@ async def purge_recycle_file(recycle_id):
                                      {'$unset': {'_restore_pending': ''}})
             except Exception:
                 logger.warning('Could not clear a purged restore marker', exc_info=True)
+        if send_to_channel:
+            # Use the deleted bin snapshot, not a possibly re-indexed active copy.
+            try:
+                await _send_permanent_delete_backup(item.get('original') or {})
+            except Exception:
+                logger.warning('Delete channel copy failed after permanent bin purge', exc_info=True)
         return True
     except Exception as e:
         logger.error(f"purge_recycle_file error: {e}")

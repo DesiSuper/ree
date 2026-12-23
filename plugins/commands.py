@@ -2,7 +2,7 @@ import asyncio
 import html
 import logging
 import secrets
-from time import time as time_now
+from time import monotonic, time as time_now
 from pyrogram import Client, filters, enums
 from pyrogram.errors import FloodWait
 from pyrogram.types import LinkPreviewOptions, WebAppInfo
@@ -69,6 +69,29 @@ def _watch_button(label: str, msg_id: int, query_str: str, chat=None):
 MINI_APP_URL = _build_mini_app_url(URL)
 
 _GROUP_SEND_ACTIVE = set()
+# This gate applies only to Send All, never to thumbnail loading or other sends.
+_GROUP_SEND_LOCK = asyncio.Lock()
+_GROUP_SEND_INTERVAL = 0.5
+_group_send_not_before = 0.0
+
+
+async def _send_group_media(client, target, media, **kwargs):
+    """Pace group sends and share Telegram's cooldown across concurrent groups."""
+    global _group_send_not_before
+    for attempt in range(2):
+        async with _GROUP_SEND_LOCK:
+            delay = _group_send_not_before - monotonic()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            try:
+                message = await client.send_cached_media(target, media, **kwargs)
+            except FloodWait as exc:
+                _group_send_not_before = max(_group_send_not_before, monotonic() + max(0, exc.value))
+                if attempt:
+                    raise
+            else:
+                _group_send_not_before = monotonic() + _GROUP_SEND_INTERVAL
+                return message
 
 
 def _clear_web_search_cache():
@@ -442,23 +465,18 @@ async def send_group_files(client, query):
             media = file.get("file_ref") if file.get("file_ref") else fid
             caption = _file_caption(template, file)
 
-            message = None
-            for attempt in range(2):
-                try:
-                    message = await client.send_cached_media(
-                        target, media, caption=caption,
-                        protect_content=protect_content,
-                        reply_markup=ui_keyboard(buttons)
-                    )
-                    break
-                except FloodWait as e:
-                    if attempt:
-                        logger.warning("Group send FloodWait retry failed for %s", fid)
-                        break
-                    await asyncio.sleep(e.value)
-                except Exception as e:
-                    logger.warning("Group send failed for %s: %s", fid, e)
-                    break
+            try:
+                message = await _send_group_media(
+                    client, target, media, caption=caption,
+                    protect_content=protect_content,
+                    reply_markup=ui_keyboard(buttons)
+                )
+            except FloodWait:
+                logger.warning("Group send FloodWait retry failed for %s", fid)
+                continue
+            except Exception as e:
+                logger.warning("Group send failed for %s: %s", fid, e)
+                continue
             if message is not None:
                 sent += 1
                 sent_messages.append(message)
@@ -467,7 +485,7 @@ async def send_group_files(client, query):
             try:
                 await client.send_message(
                     query.message.chat.id,
-                    "❌ Files could not be sent. Start the bot in PM and try again.",
+                    "❌ Files could not be sent. Telegram may be busy; check that you have started the bot in PM and try again later.",
                 )
             except Exception:
                 pass
@@ -484,6 +502,14 @@ async def send_group_files(client, query):
                 await db.add_to_delete_queue(target, note.id, PM_FILE_DELETE_TIME)
             except Exception as e:
                 logger.warning("Could not schedule bulk file deletion: %s", e)
+        if sent < len(order):
+            try:
+                await client.send_message(
+                    query.message.chat.id,
+                    f"⚠️ Sent {sent} of {len(order)} files. Some were unavailable or could not be sent; please try again later.",
+                )
+            except Exception:
+                logger.warning("Could not report incomplete group send for %s", gid, exc_info=True)
     finally:
         _GROUP_SEND_ACTIVE.discard(send_key)
 

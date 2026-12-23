@@ -359,11 +359,11 @@ _JS = """<script>
   async function bulkRecycle(action){
     if(actionBusy||busy||!selected.size)return;actionBusy=true;updateSelection();
     var ids=Array.from(selected),purge=action==='purge';
-    if(!await confirmRecycle(purge?'Permanently delete selected entries?':'Restore selected entries?',purge?('Permanently delete '+ids.length+' selected Recycle Bin entries? This cannot be undone. Active files and Telegram media are not deleted.'):('Restore '+ids.length+' selected entries? Existing library copies will not be overwritten; conflicts will stay in the bin.'),purge?'Delete forever':'Restore')){actionBusy=false;updateSelection();return;}
+    if(!await confirmRecycle(purge?'Permanently delete selected entries?':'Restore selected entries?',purge?('Permanently delete '+ids.length+' selected Recycle Bin entries? This cannot be undone. Active files and Telegram media are not deleted. Bulk deletion does not send files to the Delete Channel.'):('Restore '+ids.length+' selected entries? Existing library copies will not be overwritten; conflicts will stay in the bin.'),purge?'Delete forever':'Restore')){actionBusy=false;updateSelection();return;}
     var ok=0,failed=0,conflicts=0,uncertain=false;
     for(var i=0;i<ids.length;i++){
       setStatus((purge?'Deleting ':'Restoring ')+(i+1)+' / '+ids.length+'…');
-      try{await post('/api/recycle/'+action,{id:ids[i]});selected.delete(ids[i]);ok++;}
+      try{await post('/api/recycle/'+action,purge?{id:ids[i],bulk:true}:{id:ids[i]});selected.delete(ids[i]);ok++;}
       catch(e){if(!e.data||e.status>=500){uncertain=true;break;}if(e.data.conflict)conflicts++;else failed++;}
     }
     actionBusy=false;await load();updateSelection();
@@ -679,7 +679,11 @@ async def api_recycle_list(req):
     collection = str(req.query.get('col', 'all') or 'all').lower()
     if collection not in ('all', 'primary', 'cloud', 'archive'):
         collection = 'all'
-    total, docs = await list_recycle_files(q, offset, limit, collection)
+    try:
+        total, docs = await list_recycle_files(q, offset, limit, collection)
+    except Exception:
+        return web.json_response({'error': 'Could not load the Recycle Bin. Please try again.'},
+                                 status=503, dumps=fast_json, headers={'Cache-Control': 'no-store'})
     items = []
     for doc in docs:
         original = doc.get('original') or {}
@@ -818,7 +822,10 @@ async def api_recycle_purge(req):
         return web.json_response({'error': 'Invalid request.'}, status=400, dumps=fast_json)
     if not isinstance(data, dict):
         return web.json_response({'error': 'Invalid request.'}, status=400, dumps=fast_json)
-    if not await purge_recycle_file(str(data.get('id') or '')):
+    bulk = data.get('bulk', False)
+    if not isinstance(bulk, bool):
+        return web.json_response({'error': 'Invalid deletion mode.'}, status=400, dumps=fast_json)
+    if not await purge_recycle_file(str(data.get('id') or ''), send_to_channel=not bulk):
         return web.json_response({'error': 'This item is unavailable or another restore is in progress. Please refresh.'},
                                  status=409, dumps=fast_json)
     return web.json_response({'success': True}, dumps=fast_json)
@@ -830,5 +837,10 @@ async def api_recycle_count(req):
     if role != 'admin':
         return web.json_response({'error': 'Core Admin Authorization Required!'},
                                  status=403, dumps=fast_json)
-    return web.json_response({'count': await recycle_file_count()}, dumps=fast_json,
+    try:
+        count = await recycle_file_count()
+    except Exception:
+        return web.json_response({'error': 'Could not count Recycle Bin entries. Please try again.'},
+                                 status=503, dumps=fast_json, headers={'Cache-Control': 'no-store'})
+    return web.json_response({'count': count}, dumps=fast_json,
                              headers={'Cache-Control': 'no-store'})

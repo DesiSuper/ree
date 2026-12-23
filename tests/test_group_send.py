@@ -1,3 +1,4 @@
+import asyncio
 import os
 import unittest
 from types import SimpleNamespace
@@ -11,6 +12,7 @@ for key, value in {
     os.environ.setdefault(key, value)
 
 from pyrogram import enums
+from pyrogram.errors import FloodWait
 from plugins import commands
 from utils import temp
 
@@ -73,6 +75,67 @@ class GroupSendTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual([call.args[1] for call in client.send_cached_media.await_args_list],
                          ['ref-a', 'ref-b'])
+
+    async def test_group_sends_share_pacing_and_respect_repeated_flood_waits(self):
+        now = [100.0]
+        delays = []
+
+        async def fake_sleep(delay):
+            delays.append(delay)
+            now[0] += delay
+
+        client = SimpleNamespace(send_cached_media=AsyncMock(side_effect=[
+            FloodWait(3), FloodWait(5), SimpleNamespace(id=1), SimpleNamespace(id=2),
+        ]))
+        with patch.object(commands, '_GROUP_SEND_LOCK', asyncio.Lock()), \
+             patch.object(commands, '_group_send_not_before', 0.0), \
+             patch.object(commands, 'monotonic', side_effect=lambda: now[0]), \
+             patch.object(commands.asyncio, 'sleep', side_effect=fake_sleep):
+            with self.assertRaises(FloodWait):
+                await commands._send_group_media(client, 5, 'first')
+            await commands._send_group_media(client, 6, 'second')
+            await commands._send_group_media(client, 5, 'third')
+
+        self.assertEqual(delays, [3, 5, commands._GROUP_SEND_INTERVAL])
+        self.assertEqual([c.args[1] for c in client.send_cached_media.await_args_list],
+                         ['first', 'first', 'second', 'third'])
+
+    async def test_concurrent_groups_do_not_send_at_once_and_waiter_can_cancel(self):
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def send(*_args, **_kwargs):
+            entered.set()
+            await release.wait()
+            return SimpleNamespace(id=1)
+
+        client = SimpleNamespace(send_cached_media=AsyncMock(side_effect=send))
+        with patch.object(commands, '_GROUP_SEND_LOCK', asyncio.Lock()), \
+             patch.object(commands, '_group_send_not_before', 0.0), \
+             patch.object(commands, '_GROUP_SEND_INTERVAL', 0):
+            first = asyncio.create_task(commands._send_group_media(client, 5, 'a'))
+            await entered.wait()
+            second = asyncio.create_task(commands._send_group_media(client, 6, 'b'))
+            await asyncio.sleep(0)
+            self.assertEqual(client.send_cached_media.await_count, 1)
+            second.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await second
+            release.set()
+            await first
+        self.assertEqual(client.send_cached_media.await_count, 1)
+
+    async def test_group_send_reports_partial_failure(self):
+        client = SimpleNamespace(send_cached_media=AsyncMock(), send_message=AsyncMock())
+        query = SimpleNamespace(data='grp#7', from_user=SimpleNamespace(id=5),
+                                message=SimpleNamespace(chat=SimpleNamespace(id=5)), answer=AsyncMock())
+        with patch.object(commands, 'PM_FILE_DELETE_TIME', 0), \
+             patch.object(commands, 'get_groups_by_ids', AsyncMock(return_value=[group(['a', 'b'])])), \
+             patch.object(commands, 'get_files_by_ids', AsyncMock(return_value=files('a', 'b'))), \
+             patch.object(commands, 'get_settings', AsyncMock(return_value={})), \
+             patch.object(commands, '_send_group_media', AsyncMock(side_effect=[SimpleNamespace(id=1), FloodWait(4)])):
+            await commands.send_group_files(client, query)
+        self.assertIn('Sent 1 of 2', client.send_message.await_args.args[1])
+        self.assertNotIn((5, '7'), commands._GROUP_SEND_ACTIVE)
 
     def test_group_button_is_blue_and_skips_single_member(self):
         row = commands._group_button(group(['a', 'b'], 'series', ['a', 'b']))

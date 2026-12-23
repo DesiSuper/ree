@@ -129,18 +129,3 @@ async def get_seconds(time_string):
         "mo": 2592000, "month": 2592000,
         "y": 31536000, "year": 31536000,
     }.get(unit, 0)
-
-def parse_expire_time(e):
-    if isinstance(e, datetime):
-        return e
-    try:
-        return datetime.strptime(e, "%Y-%m-%d %H:%M:%S") if e else None
-    except:
-        return None
-
-
-async def safe_del(c, cid, mids):
-    try:
-        await c.delete_messages(cid, mids)
-    except:
-        pass

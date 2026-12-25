@@ -397,6 +397,11 @@ media. This ordering survives restarts but only applies to failures recorded aft
 this feature is deployed; older failures have no history to distinguish them from
 new work. Marker writes must succeed, or the run stops rather than silently losing
 retry order. Records added while the scan is in progress may wait until another run.
+The scan reads small ordered pages and closes each MongoDB cursor before slow
+Telegram work, avoiding a long-idle cursor. A lost cursor or temporary connection
+failure during a page read is retried up to three times from the last processed ID;
+if retries or other database operations fail, the run reports interruption and can
+be run again. Live MongoDB cursor and failure behavior still require verification.
 Inspect probe failures, other errors and cleanup counts; rerun for pending work.
 Broken or inaccessible references are left unchanged so they can be retried. A group
 cover revision failure is reported separately: the thumbnail may already be saved,

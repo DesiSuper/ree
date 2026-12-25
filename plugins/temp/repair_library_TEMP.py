@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 
 from pyrogram import Client, filters
 from pyrogram.errors import BadRequest, FloodWait, MessageNotModified
+from pymongo import ReturnDocument
+from pymongo.errors import AutoReconnect, CursorNotFound
 from keyboards import ui_button, ui_keyboard
 
 from database.ia_filterdb import (
@@ -24,6 +26,11 @@ logger = logging.getLogger(__name__)
 THUMB_QUERY = {"thumb_url": {"$not": re.compile(r"^TG_ID:"), "$ne": "NO_THUMB"},
                "thumb_source": {"$ne": "web"}}
 DELETE_BATCH = 100
+REPAIR_PAGE_SIZE = 25
+REPAIR_PAGE_ATTEMPTS = 3
+_REPAIR_PROJECTION = {"_id": 1, "file_ref": 1, "file_id": 1, "file_name": 1,
+                      "file_size": 1, "file_type": 1, "meta": 1,
+                      "thumb_url": 1, "thumb_source": 1}
 # Per-collection record state survives restarts and marks interrupted work as retryable.
 _RETRY_FIELD = "_repair_retry_run"
 # A schema version only says metadata was stored, not that dimensions were
@@ -275,6 +282,37 @@ async def _repair_file(client, collection, doc, run, pending):
                     await _flush_messages(client, pending, run)
 
 
+async def _read_repair_page(collection, phase_query, run, *, last_id=None, has_last=False, cross_type=False):
+    """Read and close one bounded page before any slow Telegram processing."""
+    if has_last:
+        # A normal range uses the _id index, but MongoDB's query comparisons
+        # are type-bracketed. The infrequent expression fallback crosses BSON
+        # types so an imported non-string ID cannot hide later records.
+        seek = ({"$expr": {"$gt": ["$_id", {"$literal": last_id}]}} if cross_type
+                else {"_id": {"$gt": last_id}})
+        page_query = {"$and": [phase_query, seek]}
+    else:
+        page_query = phase_query
+    for attempt in range(REPAIR_PAGE_ATTEMPTS):
+        cursor = None
+        try:
+            cursor = collection.find(page_query, {"_id": 1}).sort("_id", 1).limit(REPAIR_PAGE_SIZE)
+            return await cursor.to_list(length=REPAIR_PAGE_SIZE)
+        except (CursorNotFound, AutoReconnect):
+            if attempt + 1 == REPAIR_PAGE_ATTEMPTS:
+                raise
+            logger.warning("Repair page read interrupted in %s; retrying", collection.name, exc_info=True)
+        finally:
+            if cursor is not None:
+                try:
+                    await cursor.close()
+                except Exception:
+                    logger.warning("Could not close repair page cursor", exc_info=True)
+        await _pause(run, min(2 ** attempt, 5))
+        if run.stop.is_set():
+            return []
+
+
 async def run_repair(client, run):
     query = {"$or": [build_meta_migration_query(), RESOLUTION_QUERY, THUMB_QUERY]}
     pending = []
@@ -296,22 +334,29 @@ async def run_repair(client, run):
                 if not count or run.stop.is_set():
                     continue
                 logger.info("Repairing collection %s (%s)", name, "retry" if retry_phase else "new")
-                cursor = collection.find(phase_query, {"_id": 1, "file_ref": 1, "file_id": 1, "file_name": 1,
-                                                       "file_size": 1, "file_type": 1, "meta": 1,
-                                                       "thumb_url": 1, "thumb_source": 1}).sort("_id", 1)
-                try:
-                    async for doc in cursor:
+                last_id, has_last = None, False
+                while not run.stop.is_set():
+                    page = await _read_repair_page(collection, phase_query, run,
+                                                   last_id=last_id, has_last=has_last)
+                    if not page and has_last and not run.stop.is_set():
+                        page = await _read_repair_page(collection, phase_query, run,
+                                                       last_id=last_id, has_last=True, cross_type=True)
+                    if not page:
+                        break
+                    for doc in page:
                         if run.stop.is_set():
                             break
+                        last_id, has_last = doc["_id"], True
                         # Claim before Telegram work so cancellation or a crash
                         # also defers this record to a future run.
-                        claimed = await collection.update_one(
-                            {"_id": doc["_id"], _RETRY_FIELD: marker_filter},
-                            {"$set": {_RETRY_FIELD: run.token}})
-                        if not claimed.matched_count:
+                        claimed = await collection.find_one_and_update(
+                            {"$and": [{"_id": doc["_id"]}, phase_query]},
+                            {"$set": {_RETRY_FIELD: run.token}},
+                            projection=_REPAIR_PROJECTION, return_document=ReturnDocument.AFTER)
+                        if claimed is None:
                             continue
                         run.scanned += 1
-                        complete = await _repair_file(client, collection, doc, run, pending)
+                        complete = await _repair_file(client, collection, claimed, run, pending)
                         if complete:
                             await collection.update_one(
                                 {"_id": doc["_id"], _RETRY_FIELD: run.token},
@@ -320,8 +365,6 @@ async def run_repair(client, run):
                             await _show(run, _summary(run, "🔄 Library repair running"))
                         if not run.stop.is_set():
                             await _pause(run, random.uniform(8.0, 14.0))
-                finally:
-                    await cursor.close()
     except asyncio.CancelledError:
         interrupted = True
         raise

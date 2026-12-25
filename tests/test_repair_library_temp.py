@@ -103,6 +103,180 @@ class CombinedRepairTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call.args for call in repair._pause.await_args_list],
                          [(self.run, 11.0), (self.run, 11.0)])
 
+    async def test_paged_scan_closes_cursors_before_processing_and_visits_each_record_once(self):
+        for i in range(7):
+            await self.add(f'file-{i}')
+        original_find = self.col.find
+        open_cursors = []
+        calls = []
+
+        class TrackedCursor:
+            def __init__(self, cursor):
+                self.cursor = cursor
+                open_cursors.append(self)
+
+            def sort(self, *args):
+                self.cursor = self.cursor.sort(*args)
+                return self
+
+            def limit(self, *args):
+                self.cursor = self.cursor.limit(*args)
+                return self
+
+            async def to_list(self, *args, **kwargs):
+                return await self.cursor.to_list(*args, **kwargs)
+
+            async def close(self):
+                await self.cursor.close()
+                open_cursors.remove(self)
+
+        async def process(_client, _col, doc, _run, _pending):
+            self.assertFalse(open_cursors, 'cursor remained open during slow Telegram work')
+            calls.append(doc['_id'])
+            return True
+
+        with patch.object(repair, 'REPAIR_PAGE_SIZE', 2), \
+             patch.object(self.col, 'find', side_effect=lambda *a, **kw: TrackedCursor(original_find(*a, **kw))), \
+             patch.object(repair, '_repair_file', side_effect=process):
+            await repair.run_repair(self.client, self.run)
+        self.assertEqual(calls, [f'file-{i}' for i in range(7)])
+        self.assertEqual(self.run.scanned, 7)
+        self.assertFalse(open_cursors)
+
+    async def test_failed_next_page_restarts_after_last_processed_record(self):
+        from pymongo.errors import CursorNotFound
+        for i in range(5):
+            await self.add(f'file-{i}')
+        original_find = self.col.find
+        fetches, seen = [], []
+
+        class PageCursor:
+            def __init__(self, cursor, fail):
+                self.cursor, self.fail = cursor, fail
+            def sort(self, *args):
+                self.cursor = self.cursor.sort(*args)
+                return self
+            def limit(self, *args):
+                self.cursor = self.cursor.limit(*args)
+                return self
+            async def to_list(self, *args, **kwargs):
+                if self.fail:
+                    raise CursorNotFound('cursor not found', 43)
+                return await self.cursor.to_list(*args, **kwargs)
+            async def close(self):
+                await self.cursor.close()
+
+        def find(*args, **kwargs):
+            fetches.append(args[0])
+            return PageCursor(original_find(*args, **kwargs), fail=len(fetches) == 2)
+
+        async def process(_client, _col, doc, _run, _pending):
+            seen.append(doc['_id'])
+            return True
+
+        with patch.object(repair, 'REPAIR_PAGE_SIZE', 2), \
+             patch.object(self.col, 'find', side_effect=find), \
+             patch.object(repair, '_repair_file', side_effect=process), \
+             self.assertLogs('plugins.temp.repair_library_TEMP', level='WARNING'):
+            await repair.run_repair(self.client, self.run)
+        self.assertEqual(seen, [f'file-{i}' for i in range(5)])
+        self.assertEqual(fetches[1], fetches[2])
+        self.assertEqual(self.run.scanned, 5)
+        self.assertIn('repair complete', self.status.edit.await_args.args[0])
+
+    async def test_mixed_bson_id_types_are_not_skipped_between_pages(self):
+        for fid in (1, 2, 'a', 'b'):
+            await self.add(fid)
+        seen = []
+        async def process(_client, _col, doc, _run, _pending):
+            seen.append(doc['_id'])
+            return True
+        with patch.object(repair, 'REPAIR_PAGE_SIZE', 1), \
+             patch.object(repair, '_repair_file', side_effect=process):
+            await repair.run_repair(self.client, self.run)
+        self.assertEqual(seen, [1, 2, 'a', 'b'])
+        self.assertEqual(self.run.scanned, 4)
+
+    async def test_page_entries_are_rechecked_when_claimed(self):
+        await self.add('a')
+        await self.add('b')
+        seen = []
+        async def process(_client, col, doc, _run, _pending):
+            seen.append(doc['_id'])
+            if doc['_id'] == 'a':
+                await col.update_one({'_id': 'b'}, {'$set': {
+                    'file_type': 'video', 'thumb_url': 'NO_THUMB',
+                    'meta': {'v': 2, 'resolution_probe_v': 1},
+                }})
+            return True
+        with patch.object(repair, '_repair_file', side_effect=process):
+            await repair.run_repair(self.client, self.run)
+        self.assertEqual(seen, ['a'])
+        self.assertNotIn(repair._RETRY_FIELD, await self.col.find_one({'_id': 'b'}))
+
+    async def test_pymongo_cursor_not_found_during_page_read_restarts_same_page(self):
+        from bson import Int64
+        from mockupdb import MockupDB
+        from pymongo import AsyncMongoClient
+
+        server = MockupDB(auto_ismaster=True, max_wire_version=25)
+        server.run()
+        finds, getmores = [], []
+
+        def respond(request):
+            if request.command_name.lower() in ('hello', 'ismaster'):
+                request.ok(ismaster=True, isWritablePrimary=True, minWireVersion=0, maxWireVersion=25)
+            elif request.command_name == 'find':
+                finds.append(request.doc)
+                if len(finds) == 1:
+                    request.ok(cursor={'id': Int64(123), 'ns': 'test.Files', 'firstBatch': [{'_id': 'b'}]})
+                else:
+                    request.ok(cursor={'id': Int64(0), 'ns': 'test.Files',
+                                       'firstBatch': [{'_id': 'b'}, {'_id': 'c'}]})
+            elif request.command_name == 'getMore':
+                getmores.append(request.doc)
+                request.command_err(code=43, errmsg='cursor not found')
+            else:
+                request.ok()
+            return True
+
+        server.autoresponds(respond)
+        mongo = AsyncMongoClient(server.uri, serverSelectionTimeoutMS=5000)
+        try:
+            with self.assertLogs('plugins.temp.repair_library_TEMP', level='WARNING'):
+                docs = await repair._read_repair_page(mongo.test.Files, {'pending': True}, self.run,
+                                                      last_id='a', has_last=True)
+            self.assertEqual([d['_id'] for d in docs], ['b', 'c'])
+            self.assertEqual(len(finds), 2)
+            self.assertEqual(len(getmores), 1)
+            self.assertEqual(finds[0]['filter'], finds[1]['filter'])
+            self.assertEqual(finds[0]['limit'], repair.REPAIR_PAGE_SIZE)
+            self.assertEqual(finds[0]['sort'], {'_id': 1})
+            repair._pause.assert_awaited_once_with(self.run, 1)
+        finally:
+            await mongo.close()
+            server.stop()
+
+    async def test_page_read_retry_exhaustion_stops_without_processing(self):
+        from pymongo.errors import CursorNotFound
+        await self.add('a')
+        class BrokenCursor:
+            def sort(self, *_args):
+                return self
+            def limit(self, *_args):
+                return self
+            async def to_list(self, **_kwargs):
+                raise CursorNotFound('cursor not found', 43)
+            async def close(self):
+                pass
+        with patch.object(self.col, 'find', side_effect=lambda *_a, **_kw: BrokenCursor()) as find, \
+             self.assertLogs('plugins.temp.repair_library_TEMP', level='WARNING'):
+            await repair.run_repair(self.client, self.run)
+        self.assertEqual(find.call_count, repair.REPAIR_PAGE_ATTEMPTS)
+        self.assertEqual(self.run.scanned, 0)
+        self.client.send_cached_media.assert_not_awaited()
+        self.assertIn('repair interrupted', self.status.edit.await_args.args[0])
+
     async def test_thumbnail_update_refreshes_group_cover_revision_and_cache(self):
         await self.add('covered')
         await self.groups.insert_one({'_id': 1, 'thumb_fid': 'covered', 'thumb_col': 'primary', 'thumb_revision': 'old'})
@@ -235,7 +409,7 @@ class CombinedRepairTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_retry_marker_write_failure_interrupts_before_telegram_send(self):
         await self.add('unmarked')
-        with patch.object(self.col, 'update_one', AsyncMock(side_effect=RuntimeError('database offline'))), \
+        with patch.object(self.col, 'find_one_and_update', AsyncMock(side_effect=RuntimeError('database offline'))), \
              self.assertLogs('plugins.temp.repair_library_TEMP', level='ERROR'):
             await repair.run_repair(self.client, self.run)
         self.client.send_cached_media.assert_not_awaited()

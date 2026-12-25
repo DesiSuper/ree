@@ -15,7 +15,8 @@ from web.web_assets import CSS
 class WebButtonThemeTests(unittest.TestCase):
     def test_edit_buttons_use_a_light_theme_surface(self):
         self.assertNotIn("rgba(42,42,48,.90)", CSS)
-        self.assertIn(".btn-edit{background:rgba(255,255,255,.18)", CSS)
+        self.assertIn(".btn-edit{background:#30313a", CSS)
+        self.assertNotIn("backdrop-filter", CSS.split(".btn-edit{", 1)[1].split("}", 1)[0])
         self.assertIn(".light .btn-edit{", CSS)
         self.assertIn("color:var(--text)", CSS.split(".light .btn-edit{", 1)[1].split("}", 1)[0])
 

@@ -74,6 +74,32 @@ class DriverUpgradeTests(unittest.IsolatedAsyncioTestCase):
             await client.close()
             server.stop()
 
+    async def test_restore_compare_and_replace_uses_real_driver_wire_query(self):
+        server = MockupDB(auto_ismaster=True, max_wire_version=25)
+        server.run()
+        updates = []
+        def respond(request):
+            if request.command_name.lower() in ('hello', 'ismaster'):
+                request.ok(ismaster=True, isWritablePrimary=True, minWireVersion=0, maxWireVersion=25)
+            elif request.command_name == 'update':
+                updates.append(request.doc['updates'][0])
+                request.ok(n=1, nModified=1)
+            else:
+                request.ok()
+            return True
+        server.autoresponds(respond)
+        client = AsyncMongoClient(server.uri, serverSelectionTimeoutMS=5000)
+        try:
+            current = {'_id': 'a', 'file_name': 'Current', 'meta': {'w': 1280}}
+            replacement = {'_id': 'a', 'file_name': 'Saved'}
+            self.assertTrue(await db._replace_if_unchanged(client.test.Files, current, replacement))
+            self.assertEqual(updates[0]['q']['_id'], 'a')
+            self.assertEqual(updates[0]['q']['$expr']['$eq'], ['$$ROOT', {'$literal': current}])
+            self.assertEqual(updates[0]['u'], replacement)
+        finally:
+            await client.close()
+            server.stop()
+
     async def test_temporary_migration_closes_clients_on_early_return(self):
         status = SimpleNamespace(edit=AsyncMock())
         message = SimpleNamespace(from_user=SimpleNamespace(id=56), text='mongodb://new test',

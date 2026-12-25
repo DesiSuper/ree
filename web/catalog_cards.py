@@ -25,8 +25,8 @@ def render_catalog_card(item, kind, mode='poster'):
     return f'''<div class="act-card card-enter" onclick="openCatalogCard(this,'/{path}/{ident}',event)" onpointerenter="prefetchCatalogUrl('/{path}/{ident}')" ontouchstart="prefetchCatalogUrl('/{path}/{ident}')">
         <div class="poster-wrap" style="position:relative; padding-top:135%; background:var(--bg3); overflow:hidden;">
             <img src="{image}" class="act-poster" loading="lazy" decoding="async">
-            <div style="position:absolute; top:8px; left:8px; background:rgba(229,9,20,0.9); color:#fff; font-size:10px; padding:4px 8px; border-radius:4px; font-weight:800; backdrop-filter:blur(4px); z-index:2; text-transform:uppercase; box-shadow:0 2px 10px rgba(0,0,0,0.5);">{icon} {label}</div>
-            <div style="position:absolute; bottom:0; left:0; right:0; background:linear-gradient(to top, rgba(0,0,0,0.95) 0%, rgba(0,0,0,0.7) 40%, transparent 100%); padding:30px 12px 12px 12px; z-index:2; text-align:center;"><div class="act-name" style="font-size:14.5px; font-weight:900; color:#fff; text-overflow:ellipsis; overflow:hidden; white-space:nowrap; text-shadow:0 2px 6px rgba(0,0,0,0.9); letter-spacing:0.5px;">{title}</div></div>
+            <div style="position:absolute; top:8px; left:8px; background:#d40813; color:#fff; font-size:10px; padding:4px 8px; border-radius:4px; font-weight:800; z-index:2; text-transform:uppercase; box-shadow:0 2px 10px rgba(0,0,0,0.5);">{icon} {label}</div>
+            <div class="catalog-poster-title" data-kind="{kind}"><div class="act-name">{title}</div></div>
         </div>
         <div class="card-body"><div class="act-name" style="font-size:14px; font-weight:800; color:var(--text); text-overflow:ellipsis; overflow:hidden; white-space:nowrap;">{title}</div><div style="font-size:11px; color:var(--muted); font-weight:700; margin-top:4px;">{label}</div></div>
     </div>'''

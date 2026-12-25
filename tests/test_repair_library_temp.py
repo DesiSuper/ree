@@ -63,7 +63,6 @@ class CombinedRepairTests(unittest.IsolatedAsyncioTestCase):
         self.mongo.close()
         repair._active_run = None
         library_maintenance.end_repair()
-        library_maintenance.end_wipe()
 
     async def add(self, ident, **fields):
         await self.col.insert_one({'_id': ident, 'file_ref': f'file-{ident}', 'file_name': 'Movie.mp4',
@@ -209,18 +208,14 @@ class CombinedRepairTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.col.find_one({'_id': 'flood-probe'}))['meta']['v'], 1)
         self.assertEqual(self.run.thumbs, 1)
 
-    async def test_wipe_and_repair_cannot_run_together(self):
-        self.assertTrue(library_maintenance.try_begin_wipe())
+    async def test_repair_reservation_blocks_another_repair(self):
+        self.assertTrue(library_maintenance.try_begin_repair())
+        self.assertFalse(library_maintenance.try_begin_repair())
         msg = SimpleNamespace(from_user=SimpleNamespace(id=1), reply=AsyncMock())
         with patch.object(repair, 'run_repair', AsyncMock()) as runner:
             await repair.repair_library_cmd(self.client, msg)
         runner.assert_not_awaited()
-        self.assertIn('wipe or repair', msg.reply.await_args.args[0])
-        library_maintenance.end_wipe()
-        self.assertTrue(library_maintenance.try_begin_repair())
-        self.assertFalse(library_maintenance.try_begin_wipe())
-        from plugins.temp import wipe_library_TEMP as wipe
-        self.assertIn('Library repair is active', wipe._busy_reason())
+        self.assertIn('repair is already running', msg.reply.await_args.args[0])
 
     async def test_interrupted_repair_releases_reservation(self):
         entered = asyncio.Event()

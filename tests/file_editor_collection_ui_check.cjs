@@ -1,0 +1,46 @@
+// Run against tests/group_ui_fixture.py with Playwright and Chromium.
+const {chromium}=require('playwright-core');
+const assert=require('node:assert/strict');
+(async()=>{
+ const base=process.env.ALL2_UI_URL||'http://127.0.0.1:8765';
+ const opts={headless:true,args:['--no-sandbox','--disable-dev-shm-usage']};
+ if(process.env.CHROMIUM_PATH)opts.executablePath=process.env.CHROMIUM_PATH;
+ const browser=await chromium.launch(opts),page=await browser.newPage({viewport:{width:390,height:844}}),errors=[];
+ page.on('pageerror',e=>errors.push(e.message));
+ await page.route('**/*',r=>{
+  const url=r.request().url();
+  if(url.startsWith(base+'/api/file/editor?')&&url.includes('collection=master'))return r.fulfill({status:200,contentType:'application/json',body:JSON.stringify({group_id:'',quality_override:'',detected_quality:'1080p'})});
+  return url.startsWith(base+'/')?r.continue():r.abort();
+ });
+ await page.goto(base+'/dashboard');
+ await page.evaluate(()=>editFile('f1','master',encodeURIComponent('File'),encodeURIComponent('Downloaded By')));
+ await page.locator('#editCombinedModal.open').waitFor();
+ assert.equal(await page.locator('#emMoveCol').inputValue(),'master');
+ assert.match(await page.locator('#emMoveCol option:checked').innerText(),/All catalog/);
+ assert.match(await page.locator('#emMoveColHelp').innerText(),/not a storage collection/);
+ for(const col of ['primary','cloud','archive'])assert.equal(await page.locator(`#emMoveCol option[value=${col}]`).isDisabled(),true);
+ await page.evaluate(()=>{closeCombinedModal();editFile('f1','primary',encodeURIComponent('File'),encodeURIComponent('Downloaded By'));});
+ assert.equal(await page.locator('#emMoveCol').inputValue(),'primary');
+ assert.equal(await page.locator('#emMoveCol option[value=cloud]').isDisabled(),false);
+ assert.equal(await page.locator('#emMoveCol option[value=master]').isDisabled(),true);
+ let uploads=0;
+ await page.route('**/api/upload_thumb',r=>{uploads++;return r.fulfill({json:{success:true}})});
+ await page.route('**/api/edit_name',r=>r.fulfill({status:409,contentType:'application/json',body:JSON.stringify({error:'A copy already exists in the destination collection. No files were changed; choose another collection.'})}));
+ await page.locator('#emSaveBtn:not([disabled])').waitFor();
+ await page.locator('#emFile').setInputFiles({name:'cover.gif',mimeType:'image/gif',buffer:Buffer.from('47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b','hex')});
+ await page.waitForFunction(()=>!window.fileImageReading);
+ await page.locator('#emMoveCol').selectOption('cloud');await page.locator('#emSaveBtn').click();
+ await page.locator('.toast').filter({hasText:'already exists'}).waitFor();
+ assert.equal(uploads,0,'a move collision must not change thumbnails');
+ assert.equal(await page.locator('#editCombinedModal').evaluate(e=>e.classList.contains('open')),true);
+ await page.unroute('**/api/edit_name');await page.unroute('**/api/upload_thumb');
+ let editCalls=[],uploadCalls=0;
+ await page.route('**/api/edit_name',r=>{editCalls.push(r.request().postDataJSON());return r.fulfill({json:{success:true}})});
+ await page.route('**/api/upload_thumb',r=>{uploadCalls++;return r.fulfill({status:uploadCalls===1?500:200,json:uploadCalls===1?{error:'Upload failed'}:{success:true}})});
+ await page.locator('#emSaveBtn:not([disabled])').click();
+ await page.locator('.toast').filter({hasText:'File moved, but thumbnail update failed'}).waitFor();
+ assert.equal(await page.evaluate(()=>activeCol),'cloud');assert.equal(editCalls.length,1);
+ await page.locator('#emSaveBtn:not([disabled])').click();await page.waitForFunction(()=>!document.querySelector('#editCombinedModal').classList.contains('open'));
+ assert.equal(uploadCalls,2);assert.equal(editCalls.length,2);assert.equal(editCalls[1].collection,'cloud');assert.equal(editCalls[1].target_collection,'cloud');
+ assert.deepEqual(errors,[]);await browser.close();console.log('Editor identifies collections, protects collisions and retries partial moves');
+})().catch(e=>{console.error(e);process.exit(1)});

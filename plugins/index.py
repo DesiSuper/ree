@@ -13,7 +13,6 @@ from database.ia_filterdb import save_files_batch
 from keyboards import ui_button, ui_keyboard
 from utils import temp, get_readable_time
 from Script import script
-import library_maintenance
 
 logger = logging.getLogger(__name__)
 lock = asyncio.Lock()
@@ -176,10 +175,6 @@ async def index_files(bot, query):
 
 
     elif ident == 'start':
-        # This check and reservation below contain no await, so a wipe cannot
-        # start between checking the guard and marking the queue active.
-        if library_maintenance.is_wiping():
-            return await query.answer('Library wipe in progress. Try indexing after it finishes.', show_alert=True)
         chat = data_parts[2]
         lst_msg_id = int(data_parts[3])
         skip = int(data_parts[4])

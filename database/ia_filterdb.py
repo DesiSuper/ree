@@ -1,4 +1,5 @@
 import logging
+import hashlib
 import re
 import base64
 import asyncio
@@ -9,14 +10,14 @@ import weakref
 from difflib import SequenceMatcher
 from struct import pack
 from bson.objectid import ObjectId
-from pymongo import AsyncMongoClient, InsertOne
+from bson import BSON
+from pymongo import AsyncMongoClient, DeleteOne, InsertOne, ReturnDocument
 from pymongo.errors import DuplicateKeyError, BulkWriteError
 from pyrogram.file_id import FileId
 from pyrogram.errors import FloodWait
 from info import DATABASE_URL, DATABASE_NAME, USE_CAPTION_FILTER, DELETE_CHANNEL
 from utils import temp
 from media_probe import should_probe_media
-import library_maintenance
 
 logger = logging.getLogger(__name__)
 
@@ -103,7 +104,7 @@ async def _insert_missing_into_master(docs, tag="primary"):
         return 0
 
 
-async def prune_master_orphans(ids):
+async def prune_master_orphans(ids, *, strict=False):
     mcol = _master_col()
     if mcol is None or not ids:
         return 0
@@ -118,6 +119,8 @@ async def prune_master_orphans(ids):
                     still_live.add(doc["_id"])
             except Exception:
                 logger.warning("Master orphan check failed (%s)", col.name, exc_info=True)
+                if strict:
+                    raise
                 return removed
         gone = [fid for fid in chunk if fid not in still_live]
         if gone:
@@ -126,9 +129,11 @@ async def prune_master_orphans(ids):
                 removed += int(res.deleted_count or 0)
             except Exception:
                 logger.warning("Master orphan prune failed", exc_info=True)
+                if strict:
+                    raise
     return removed
 
-async def _pull_master_tags(ids, tag):
+async def _pull_master_tags(ids, tag, *, strict=False):
     mcol = _master_col()
     if mcol is None or not ids or not tag:
         return
@@ -136,6 +141,8 @@ async def _pull_master_tags(ids, tag):
         await mcol.update_many({"_id": {"$in": [i for i in ids if i]}}, {"$pull": {"sources": tag}})
     except Exception:
         logger.warning("Master sources pull failed", exc_info=True)
+        if strict:
+            raise
 
 
 _stats_cache = None
@@ -480,8 +487,6 @@ def is_master_sync_running():
 
 
 async def sync_master_collection(batch_size=500):
-    if library_maintenance.is_wiping():
-        return {"error": "library wipe in progress"}
     mcol = _master_col()
     if mcol is None:
         return None
@@ -543,7 +548,7 @@ async def master_needs_backfill():
 
 
 async def propagate_file_fields(file_id, set_fields=None, unset_fields=None,
-                                guard=None, skip_collections=()):
+                                guard=None, skip_collections=(), strict=False):
     upd = {}
     clean_set = {k: v for k, v in (set_fields or {}).items()}
     if clean_set:
@@ -565,6 +570,8 @@ async def propagate_file_fields(file_id, set_fields=None, unset_fields=None,
             await col.update_one(flt, upd)
         except Exception:
             logger.warning("File field propagate failed (%s)", cname, exc_info=True)
+            if strict:
+                raise
 
 
 async def propagate_file_edit(file_id, *, name=None, caption=None,
@@ -969,129 +976,215 @@ async def get_recent_files(max_results, offset=0, collection_type="all"):
     return docs, next_offset
 
 
-async def _backup_before_delete(doc):
-    if not DELETE_CHANNEL or not getattr(temp, "BOT", None):
+async def _send_permanent_delete_backup(doc):
+    """Best-effort channel copy after the selected record was permanently removed."""
+    if not DELETE_CHANNEL:
+        return
+    if not getattr(temp, "BOT", None):
+        logger.warning("Delete channel copy skipped for %s: Telegram is unavailable", doc.get('_id'))
         return
     file_ref = doc.get("file_ref")
     if not file_ref:
+        logger.warning("Delete channel copy skipped for %s: no Telegram file reference", doc.get('_id'))
         return
     caption = doc.get("caption") or doc.get("file_name") or ""
-    for _attempt in range(2):
+    for attempt in range(2):
         try:
             await temp.BOT.send_cached_media(chat_id=DELETE_CHANNEL, file_id=file_ref, caption=caption)
             return
         except FloodWait as e:
-            await asyncio.sleep(e.value)
+            if attempt == 0:
+                await asyncio.sleep(e.value)
+            else:
+                logger.warning("Delete channel copy failed for %s: Telegram flood wait", doc.get('_id'))
         except Exception as e:
-            logger.warning(f"Delete-backup failed for {doc.get('_id')}: {e}")
+            logger.warning(f"Delete channel copy failed for {doc.get('_id')}: {e}")
             return
 
 
-async def _move_to_recycle(source_col, docs, deleted_by=None, group_snapshot=None):
+async def _move_to_recycle(source_col, docs, deleted_by=None, group_snapshot=None,
+                           group_snapshots=None):
+    """Save new bin entries without ever overwriting an earlier deleted version."""
     if not docs:
         return []
     now = int(time.time())
-    payloads, ids = [], []
+    payloads = []
     for original in docs:
         fid = original.get("_id")
         if fid is None:
             continue
-        ids.append(fid)
         payloads.append({
+            "_id": ObjectId(),
             "source_col": source_col,
             "file_id": str(fid),
             "file_name": str(original.get("file_name") or ""),
             "deleted_at": now,
             "deleted_by": deleted_by,
             "original": original,
-            "group_snapshot": group_snapshot,
+            "group_snapshot": (group_snapshots or {}).get(str(fid), group_snapshot),
         })
     if not payloads:
         return []
-    keys = [payload["file_id"] for payload in payloads]
     try:
-        await recycle_bin.delete_many({"source_col": source_col, "file_id": {"$in": keys}})
         await recycle_bin.insert_many(payloads, ordered=False)
-        return ids
+        return [p["original"]["_id"] for p in payloads]
     except Exception as e:
-        logger.warning(f"Recycle Bin bulk write failed for {source_col}: {e}; retrying individually")
-        moved = []
+        # An unordered batch may have partly succeeded, including on timeout.
+        # Only delete source records whose uniquely assigned bin entry exists.
+        logger.warning("Recycle Bin batch write incomplete for %s (%s)", source_col, type(e).__name__)
         try:
-            for payload in payloads:
-                await recycle_bin.replace_one(
-                    {"source_col": source_col, "file_id": payload["file_id"]},
-                    payload, upsert=True)
-                moved.append(payload["original"].get("_id"))
-            return [fid for fid in moved if fid is not None]
-        except Exception as e2:
-            logger.error(f"Recycle Bin write failed for {source_col}: {e2}")
+            stored = {doc["_id"] async for doc in recycle_bin.find(
+                {"_id": {"$in": [p["_id"] for p in payloads]}}, {"_id": 1})}
+            return [p["original"]["_id"] for p in payloads if p["_id"] in stored]
+        except Exception:
+            logger.exception("Could not verify Recycle Bin batch; no source files will be removed")
             return []
 
 
-async def _recycle_and_delete(source_col, col, flt, *, backup=False,
-                              deleted_by=None, batch_size=200, collect_ids=None):
-    deleted = 0
+async def _recycle_and_delete(source_col, col, flt, *,
+                              deleted_by=None, batch_size=200, collect_ids=None, expected=None,
+                              cleanup_results=None):
+    deleted = failed = 0
     batch = []
+    seen = set()
 
     async def flush():
-        nonlocal batch, deleted
+        nonlocal batch, deleted, failed
         if not batch:
             return
-        ids = await _move_to_recycle(source_col, batch, deleted_by)
-        if ids:
-            res = await col.delete_many({"_id": {"$in": ids}})
-            deleted += res.deleted_count
-            await _pull_master_tags(ids, source_col)
-            if collect_ids is not None:
-                collect_ids.extend(ids)
-        batch = []
+        try:
+            snapshots = {}
+            batch_ids = {str(doc['_id']) for doc in batch if doc.get('_id') is not None}
+            async for group in groups.find({'file_ids': {'$in': list(batch_ids)}}):
+                for fid in group.get('file_ids') or []:
+                    if str(fid) in batch_ids:
+                        snapshots.setdefault(str(fid), group)
+            ids = await _move_to_recycle(source_col, batch, deleted_by, group_snapshots=snapshots)
+            failed += len(batch) - len(ids)
+            if ids:
+                if collect_ids is not None:
+                    collect_ids.extend(ids)
+                if cleanup_results is not None:
+                    cleanup_results.extend((source_col, fid) for fid in ids)
+                try:
+                    originals = {doc['_id']: doc for doc in batch}
+                    operations = [DeleteOne({'_id': fid, '$expr': {'$eq': ['$$ROOT', {'$literal': originals[fid]}]}})
+                                  for fid in ids]
+                    res = await col.bulk_write(operations, ordered=False)
+                    deleted += res.deleted_count
+                    failed += len(ids) - res.deleted_count
+                    remaining = {d['_id'] async for d in col.find({'_id': {'$in': ids}}, {'_id': 1})}
+                    await _pull_master_tags([fid for fid in ids if fid not in remaining], source_col, strict=True)
+                except Exception:
+                    failed += len(ids)
+                    logger.warning("Source deletion incomplete for %s; check bin and library", source_col, exc_info=True)
+        except Exception:
+            failed += len(batch)
+            logger.warning("Could not prepare delete batch for %s", source_col, exc_info=True)
+        finally:
+            batch = []
 
-    async for doc in col.find(flt):
-        if backup:
-            await _backup_before_delete(doc)
-        batch.append(doc)
-        if len(batch) >= batch_size:
-            await flush()
-    await flush()
-    return deleted
+    try:
+        async for doc in col.find(flt):
+            if expected is not None:
+                fid = doc.get('_id')
+                seen.add(fid)
+                if fid not in expected or doc != expected[fid]:
+                    failed += 1
+                    continue
+            batch.append(doc)
+            if len(batch) >= batch_size:
+                await flush()
+        await flush()
+    except Exception:
+        failed += len(batch) + 1  # a read error can leave an unknown number unprocessed
+        logger.warning("Could not finish reading %s for deletion", source_col, exc_info=True)
+    if expected is not None:
+        failed += len(set(expected) - seen)
+    return deleted, failed
 
 
-async def delete_files(query, collection_type="all", deleted_by=None):
-    deleted = 0
+async def preview_source_delete(query, collection_type, *, max_records=5000, max_bytes=8 * 1024 * 1024):
+    """Capture bounded, exact source records matching a literal name or search tag."""
+    if collection_type not in ('primary', 'cloud', 'archive', 'all'):
+        raise ValueError('Invalid source collection.')
+    query = str(query or '').strip()
+    regex = _build_regex(query)
+    if not regex or query == '*':
+        raise ValueError('Enter a more specific search term.')
+    flt = {'$or': [{'file_name': regex}, {'caption': regex}]}
+    captured, count, size = {}, 0, 0
+    for name, col in source_file_collections().items():
+        if collection_type != 'all' and name != collection_type:
+            continue
+        docs = []
+        async for doc in col.find(flt):
+            count += 1
+            size += len(BSON.encode(doc))
+            if count > max_records or size > max_bytes:
+                raise ValueError('Too many matches to preview safely. Use a more specific search term.')
+            docs.append(doc)
+        if docs:
+            captured[name] = docs
+    return captured
+
+
+async def execute_source_delete_preview(snapshot, deleted_by=None, *, cleanup_results=None):
+    """Recycle only unchanged source records captured in a confirmed preview."""
+    deleted = failed = 0
+    collected = []
+    for name, docs in snapshot.items():
+        col = source_file_collections().get(name)
+        if col is None:
+            failed += len(docs)
+            continue
+        for start in range(0, len(docs), 200):
+            batch = docs[start:start + 200]
+            expected = {doc['_id']: doc for doc in batch}
+            moved, skipped = await _recycle_and_delete(
+                name, col, {'_id': {'$in': list(expected)}},
+                deleted_by=deleted_by, collect_ids=collected, expected=expected,
+                cleanup_results=cleanup_results)
+            deleted += moved
+            failed += skipped
+    try:
+        await prune_master_orphans(collected, strict=True)
+    except Exception:
+        logger.exception('Master cleanup failed after confirmed delete')
+        failed += 1
+    return deleted, failed
+
+
+async def delete_files(query, collection_type="all", deleted_by=None, *, detailed=False, cleanup_results=None):
+    deleted = failed = 0
     try:
         if collection_type == "master":
-            return await hide_matching_files(query, deleted_by=deleted_by)
+            return await hide_matching_files(query, deleted_by=deleted_by, detailed=detailed, cleanup_results=cleanup_results)
 
         cols = [(name, col) for name, col in source_file_collections().items()
                 if collection_type == "all" or name == collection_type]
-
         collected = []
-
         if query == "*":
-            for name, col in cols:
-                deleted += await _recycle_and_delete(name, col, {}, backup=False,
-                                                     deleted_by=deleted_by,
-                                                     collect_ids=collected)
-            await prune_master_orphans(collected)
-            return deleted
-
-        regex = _build_regex(str(query))
-        if not regex:
-            return 0
-        flt = {"file_name": regex}
-
+            flt = {}
+        else:
+            regex = _build_regex(str(query))
+            if not regex:
+                return (0, 0) if detailed else 0
+            flt = {"file_name": regex}
         for name, col in cols:
-            deleted += await _recycle_and_delete(name, col, flt, backup=True,
-                                                 deleted_by=deleted_by,
-                                                 collect_ids=collected)
-        await prune_master_orphans(collected)
-        return deleted
+            moved, skipped = await _recycle_and_delete(name, col, flt,
+                                                       deleted_by=deleted_by, collect_ids=collected,
+                                                       cleanup_results=cleanup_results)
+            deleted += moved
+            failed += skipped
+        await prune_master_orphans(collected, strict=True)
     except Exception as e:
-        logger.error(f"delete_files error: {e}")
-        return deleted
+        logger.error("delete_files error: %s", e)
+        failed += 1
+    return (deleted, failed) if detailed else deleted
 
 
-async def hide_from_master(file_id, deleted_by=None):
+async def hide_from_master(file_id, deleted_by=None, *, expected_doc=None):
     try:
         mcol = _master_col()
         master_doc = await mcol.find_one({"_id": file_id}) if mcol is not None else None
@@ -1102,22 +1195,28 @@ async def hide_from_master(file_id, deleted_by=None):
                 if source_doc:
                     break
         original = master_doc or source_doc
+        if expected_doc is not None and original != expected_doc:
+            return False
         if not original:
             return False
         group_snapshot = await groups.find_one({"file_ids": file_id})
+        saved = await _move_to_recycle("master", [original], deleted_by,
+                                       group_snapshot=group_snapshot)
+        if not saved:
+            return False
         await propagate_file_fields(file_id, set_fields={"master_hidden": True},
-                                    skip_collections=["master"])
-        await _move_to_recycle("master", [original], deleted_by,
-                               group_snapshot=group_snapshot)
+                                    skip_collections=["master"], strict=True)
         if mcol is not None and master_doc is not None:
-            await mcol.delete_one({"_id": file_id})
+            result = await mcol.delete_one({"_id": file_id, "$expr": {"$eq": ["$$ROOT", {"$literal": master_doc}]}})
+            if not result.deleted_count:
+                return False
         return True
     except Exception as e:
         logger.error(f"hide_from_master error: {e}")
         return False
 
 
-async def hide_matching_files(query, deleted_by=None):
+async def hide_matching_files(query, deleted_by=None, *, detailed=False, cleanup_results=None):
     ids = []
     try:
         if query == "*":
@@ -1125,54 +1224,102 @@ async def hide_matching_files(query, deleted_by=None):
         else:
             regex = _build_regex(str(query))
             if not regex:
-                return 0
+                return (0, 0) if detailed else 0
             flt = {"file_name": regex}
         for col in source_file_collections().values():
             async for doc in col.find(flt, {"_id": 1}):
                 ids.append(doc["_id"])
     except Exception as e:
         logger.error(f"hide_matching_files lookup error: {e}")
-        return 0
-    hidden = 0
+        return (0, 1) if detailed else 0
+    hidden = failed = 0
     for fid in dict.fromkeys(ids):
         if await hide_from_master(fid, deleted_by=deleted_by):
             hidden += 1
-    return hidden
+            if cleanup_results is not None:
+                cleanup_results.append(('master', fid))
+        else:
+            failed += 1
+    return (hidden, failed) if detailed else hidden
 
 
-async def delete_single_file(file_id, collection_type="primary", deleted_by=None):
+async def delete_single_file(file_id, collection_type="primary", deleted_by=None, *, expected_doc=None):
     try:
         if collection_type == "master":
+            # An absent copy is not a failure, but failure to recycle an existing
+            # copy must not be reported as a successful all-collection delete.
+            names = [name for name, col in source_file_collections().items()
+                     if await col.find_one({"_id": file_id}, {"_id": 1})]
             deleted_any = False
-            for name in list(source_file_collections()):
+            failed = False
+            for name in names:
                 if await delete_single_file(file_id, name, deleted_by=deleted_by):
                     deleted_any = True
+                else:
+                    failed = True
+            if failed:
+                logger.warning("All-collection delete incomplete for %s; a copy remains", file_id)
+                return False
             mcol = _master_col()
+            if mcol is not None and not names:
+                # Even a master-only orphan must enter the bin before removal.
+                return await hide_from_master(file_id, deleted_by=deleted_by)
             if mcol is not None:
-                res = await mcol.delete_one({"_id": file_id})
-                deleted_any = deleted_any or bool(res.deleted_count)
+                # The per-copy orphan prune is best effort; verify the source
+                # state and finish removing the derived master record here.
+                for col in source_file_collections().values():
+                    if await col.find_one({"_id": file_id}, {"_id": 1}):
+                        return False
+                await mcol.delete_one({"_id": file_id})
             return deleted_any
 
         col = COLLECTIONS.get(collection_type)
         if col is None:
             return False
         doc = await col.find_one({"_id": file_id})
-        if not doc:
+        if not doc or (expected_doc is not None and doc != expected_doc):
             return False
-        await _backup_before_delete(doc)
         if collection_type in FILE_COLLECTIONS:
             group_snapshot = await groups.find_one({"file_ids": file_id})
             ids = await _move_to_recycle(collection_type, [doc], deleted_by,
                                          group_snapshot=group_snapshot)
             if not ids:
                 return False
-        res = await col.delete_one({"_id": file_id})
+        res = await col.delete_one({"_id": file_id, "$expr": {"$eq": ["$$ROOT", {"$literal": doc}]}})
         if res.deleted_count and collection_type in source_file_collections():
-            await _pull_master_tags([file_id], collection_type)
-            await prune_master_orphans([file_id])
+            await _pull_master_tags([file_id], collection_type, strict=True)
+            await prune_master_orphans([file_id], strict=True)
         return bool(res.deleted_count)
     except Exception as e:
         logger.error(f"delete_single_file error: {e}")
+        return False
+
+
+async def permanently_delete_source_file(file_id, collection_type):
+    """Remove only an active source record, leaving existing bin entries untouched."""
+    try:
+        col = source_file_collections().get(collection_type)
+        if col is None:
+            return False
+        doc = await col.find_one({'_id': file_id})
+        if not doc:
+            return False
+        result = await col.delete_one({'_id': file_id, '$expr': {'$eq': ['$$ROOT', {'$literal': doc}]}})
+        if not result.deleted_count:
+            return False
+        # Reconcile the catalogue before a potentially slow Telegram request.
+        # Even if that cleanup fails, the selected source record is already gone.
+        try:
+            await _pull_master_tags([file_id], collection_type, strict=True)
+            await prune_master_orphans([file_id], strict=True)
+        finally:
+            try:
+                await _send_permanent_delete_backup(doc)
+            except Exception:
+                logger.warning('Delete channel copy failed after permanent source delete', exc_info=True)
+        return True
+    except Exception:
+        logger.exception('Permanent source delete or cleanup failed for %s (%s)', file_id, collection_type)
         return False
 
 
@@ -1196,17 +1343,17 @@ async def list_recycle_files(query="", offset=0, limit=24, collection="all"):
         cursor = recycle_bin.find(flt, projection).sort([("deleted_at", -1), ("_id", -1)])
         docs = await cursor.skip(offset).limit(limit).to_list(length=limit)
         return total, docs
-    except Exception as e:
-        logger.error(f"list_recycle_files error: {e}")
-        return 0, []
+    except Exception:
+        logger.exception("list_recycle_files error")
+        raise
 
 
 async def recycle_file_count():
     try:
         return await recycle_bin.count_documents({})
-    except Exception as e:
-        logger.warning(f"recycle_file_count error: {e}")
-        return 0
+    except Exception:
+        logger.exception("recycle_file_count error")
+        raise
 
 
 async def _restore_group_membership(snapshot, original, fid):
@@ -1215,11 +1362,11 @@ async def _restore_group_membership(snapshot, original, fid):
     fid = str(fid)
     owner = await groups.find_one({"file_ids": fid}, {"_id": 1})
     if owner:
-        await propagate_file_fields(fid, set_fields={"group_id": str(owner["_id"])})
+        await propagate_file_fields(fid, set_fields={"group_id": str(owner["_id"])}, strict=True)
         return
 
     async def leave_ungrouped():
-        await propagate_file_fields(fid, unset_fields=["group_id"])
+        await propagate_file_fields(fid, unset_fields=["group_id"], strict=True)
 
     if not snapshot or not snapshot.get("instance_id"):
         await leave_ungrouped()
@@ -1240,7 +1387,7 @@ async def _restore_group_membership(snapshot, original, fid):
         result = await groups.update_one({"_id": gid, "instance_id": token, "excluded": {"$ne": fid}},
                                          {"$addToSet": add})
         if result.matched_count:
-            await propagate_file_fields(fid, set_fields={"group_id": str(gid)}, unset_fields=["group_auto_excluded"])
+            await propagate_file_fields(fid, set_fields={"group_id": str(gid)}, unset_fields=["group_auto_excluded"], strict=True)
         else:
             await leave_ungrouped()
         return
@@ -1279,7 +1426,7 @@ async def _restore_group_membership(snapshot, original, fid):
         await leave_ungrouped()
         return
     for member in live:
-        await propagate_file_fields(member, set_fields={"group_id": str(gid)}, unset_fields=["group_auto_excluded"])
+        await propagate_file_fields(member, set_fields={"group_id": str(gid)}, unset_fields=["group_auto_excluded"], strict=True)
 
 
 async def get_recycle_original(recycle_id):
@@ -1295,83 +1442,270 @@ async def get_recycle_original(recycle_id):
         return None
 
 
-async def restore_recycle_file(recycle_id):
+def _restore_revision(doc):
+    """Opaque fingerprint for detecting a live record changed after confirmation."""
+    return hashlib.sha256(BSON.encode(doc)).hexdigest()
+
+
+def _restore_conflict(source_col, current):
+    return {"ok": False, "conflict": True, "collection": source_col,
+            "current_name": str(current.get("file_name") or "Untitled file"),
+            "revision": _restore_revision(current),
+            "error": "This file already exists in the original collection."}
+
+
+async def _replace_if_unchanged(col, current, replacement):
+    # MongoDB checks the whole document and replaces it atomically. Never
+    # overwrite a newer admin edit/index operation made after the confirmation.
+    result = await col.replace_one(
+        {"_id": current["_id"], "$expr": {"$eq": ["$$ROOT", {"$literal": current}]}},
+        replacement)
+    return bool(result.matched_count)
+
+
+async def _restore_source_mirror(restored, source_col, *, replace=False):
+    mcol = _master_col()
+    if mcol is None or restored.get("master_hidden"):
+        return
+    fid = restored["_id"]
+    current = await mcol.find_one({"_id": fid})
+    if current:
+        if replace:
+            mirror = dict(restored)
+            mirror["sources"] = list(dict.fromkeys((current.get("sources") or []) + [source_col]))
+            if not await _replace_if_unchanged(mcol, current, mirror):
+                raise RuntimeError("Master changed while restoring")
+        else:
+            result = await mcol.update_one({"_id": fid}, {"$addToSet": {"sources": source_col}})
+            if not result.matched_count:
+                raise RuntimeError("Master changed while restoring")
+    else:
+        await mcol.insert_one({**restored, "sources": [source_col]})
+
+
+# A short-lived bin-entry claim prevents concurrent restore/purge decisions from
+# both acting on the same saved version. The lease recovers after process death.
+_RESTORE_LEASE_SECONDS = 1800
+
+
+def _unclaimed_bin_filter(rid):
+    return {"_id": rid, "$or": [{"restore_lock": {"$exists": False}},
+                                {"restore_lock.expires": {"$lt": time.time()}}]}
+
+
+async def restore_recycle_file(recycle_id, *, replace=False, revision=None):
     try:
         rid = ObjectId(str(recycle_id))
     except Exception:
         return {"ok": False, "error": "Invalid Recycle Bin ID."}
+    claim = uuid.uuid4().hex
+    acquired = False
     try:
-        item = await recycle_bin.find_one({"_id": rid})
+        item = await recycle_bin.find_one_and_update(
+            _unclaimed_bin_filter(rid),
+            {"$set": {"restore_lock": {"token": claim, "expires": time.time() + _RESTORE_LEASE_SECONDS}}},
+            return_document=ReturnDocument.AFTER)
         if not item:
-            return {"ok": False, "error": "This item is no longer in the Recycle Bin."}
+            return {"ok": False, "changed": True,
+                    "error": "This item is unavailable or another restore is in progress. Please refresh."}
+        acquired = True
+        return await _restore_claimed_item(item, claim, replace=replace, revision=revision)
+    except Exception as e:
+        logger.error("restore_recycle_file error: %s", e)
+        return {"ok": False, "error": "Could not complete restore. Check the library and Recycle Bin before retrying."}
+    finally:
+        if acquired:
+            try:
+                await recycle_bin.update_one({"_id": rid, "restore_lock.token": claim}, {"$unset": {"restore_lock": ""}})
+            except Exception:
+                logger.warning("Could not release recycle restore claim; it will expire", exc_info=True)
+
+
+async def _restore_journal_mirror(restored, source_col, progress):
+    """Complete a replace without overwriting a mirror changed during a retry."""
+    mcol = _master_col()
+    if mcol is None or restored.get('master_hidden'):
+        return
+    before, after = progress.get('mirror_before'), progress.get('mirror_after')
+    current = await mcol.find_one({'_id': restored['_id']})
+    if current == after:
+        return
+    if current != before:
+        raise RuntimeError('Master changed after the restore was confirmed')
+    if before is None:
+        await mcol.insert_one(after)
+    elif not await _replace_if_unchanged(mcol, before, after):
+        raise RuntimeError('Master changed while restoring')
+
+
+def _restore_progress_matches(current, progress):
+    if not current or current.get('_restore_pending') != progress.get('token'):
+        return False
+    actual = dict(current)
+    actual.pop('_restore_pending', None)
+    expected = dict(progress['restored'])
+    # A fresh restore may have updated group metadata in an earlier attempt.
+    # Preserve later group/visibility choices rather than mistaking them for
+    # a different re-indexed record. All other fields must match exactly.
+    if not progress.get('replacing'):
+        for field in ('group_id', 'group_auto_excluded', 'master_hidden'):
+            actual.pop(field, None)
+            expected.pop(field, None)
+    return actual == expected
+
+
+async def _restore_claimed_item(item, claim, *, replace=False, revision=None):
+    rid = item["_id"]
+    try:
         source_col = str(item.get("source_col") or "")
         original = item.get("original") or {}
         fid = original.get("_id")
         if fid is None:
             return {"ok": False, "error": "The stored file record is incomplete."}
-        if source_col == "master":
-            await propagate_file_fields(fid, unset_fields=["master_hidden"],
-                                        skip_collections=["master"])
-            restored = dict(original)
-            restored.pop("master_hidden", None)
-            await _insert_missing_into_master([restored])
-            await recycle_bin.delete_one({"_id": rid})
-            try:
-                await _restore_group_membership(item.get("group_snapshot"), original, fid)
-            except Exception as e:
-                logger.warning(f"Recycle restore group update failed: {e}")
-            return {"ok": True, "collection": "master"}
         if source_col not in FILE_COLLECTIONS:
             return {"ok": False, "error": "The original collection is no longer valid."}
 
         target = FILE_COLLECTIONS[source_col]
-        if await target.find_one({"_id": fid}, {"_id": 1}):
-            await recycle_bin.delete_one({"_id": rid})
-            return {"ok": True, "already": True, "collection": source_col}
-
-        restored = dict(original)
-        restored["_id"] = fid
-        # The catalog visibility may have changed while this copy was in the bin.
-        # Preserve the current visibility of other live copies, not a stale snapshot.
-        live_copies = []
-        for name, col in source_file_collections().items():
-            if name != source_col:
-                doc = await col.find_one({"_id": fid}, {"master_hidden": 1})
-                if doc:
-                    live_copies.append(doc)
-        if live_copies:
-            if any(doc.get("master_hidden") for doc in live_copies):
-                restored["master_hidden"] = True
-            else:
+        current = await target.find_one({"_id": fid})
+        progress = item.get('restore_progress')
+        continuing = bool(progress and _restore_progress_matches(current, progress))
+        # A saved plan is safe to resume before the source write only if the
+        # original confirmed record still matches. No new copy is overwritten.
+        prepared = bool(progress and not current and not progress.get('replacing'))
+        prepared_replace = bool(progress and progress.get('replacing') and current == progress.get('previous'))
+        if not (continuing or prepared or prepared_replace):
+            if current and (not replace or revision != _restore_revision(current)):
+                return _restore_conflict(source_col, current)
+            if replace and not current:
+                return {"ok": False, "changed": True,
+                        "error": "The existing file changed or was removed. Refresh and try again."}
+            progress = None
+        if not progress:
+            restored = dict(original)
+            restored.pop('_restore_pending', None)
+            restored["_id"] = fid
+            if source_col == "master":
                 restored.pop("master_hidden", None)
-        try:
-            await target.insert_one(restored)
-        except DuplicateKeyError:
-            await recycle_bin.delete_one({"_id": rid})
-            return {"ok": True, "already": True, "collection": source_col}
+                sources = []
+                for name, col in source_file_collections().items():
+                    if await col.find_one({"_id": fid}, {"_id": 1}):
+                        sources.append(name)
+                restored["sources"] = sources or list(original.get("sources") or [])
+            elif current:
+                for field in ("master_hidden", "group_id", "group_auto_excluded"):
+                    if field in current:
+                        restored[field] = current[field]
+                    else:
+                        restored.pop(field, None)
+            else:
+                live_copies = []
+                for name, col in source_file_collections().items():
+                    if name != source_col:
+                        doc = await col.find_one({"_id": fid}, {"master_hidden": 1})
+                        if doc:
+                            live_copies.append(doc)
+                if live_copies:
+                    if any(doc.get("master_hidden") for doc in live_copies):
+                        restored["master_hidden"] = True
+                    else:
+                        restored.pop("master_hidden", None)
+            progress = {'token': uuid.uuid4().hex, 'restored': restored,
+                        'replacing': bool(current), 'previous': current}
+            if current and source_col != 'master' and _master_col() is not None and not restored.get('master_hidden'):
+                before = await _master_col().find_one({'_id': fid})
+                after = dict(restored)
+                after['sources'] = list(dict.fromkeys(((before or {}).get('sources') or []) + [source_col]))
+                progress.update(mirror_before=before, mirror_after=after)
+            saved = await recycle_bin.update_one(
+                {'_id': rid, 'restore_lock.token': claim, 'restore_lock.expires': {'$gt': time.time()}},
+                {'$set': {'restore_progress': progress}})
+            if not saved.matched_count:
+                raise RuntimeError('Restore claim expired before preparing the write')
+            continuing = False
+        restored = dict(progress['restored'])
+        if not continuing:
+            marked = {**restored, '_restore_pending': progress['token']}
+            if progress.get('replacing'):
+                if not await _replace_if_unchanged(target, progress['previous'], marked):
+                    return {"ok": False, "changed": True,
+                            "error": "The existing file changed. Refresh and try again."}
+            else:
+                try:
+                    await target.insert_one(marked)
+                except DuplicateKeyError:
+                    competing = await target.find_one({"_id": fid})
+                    if competing:
+                        return _restore_conflict(source_col, competing)
+                    raise
+        else:
+            # Group or visibility may legitimately have changed since insertion.
+            restored = dict(current)
+            restored.pop('_restore_pending', None)
 
-        await recycle_bin.delete_one({"_id": rid})
-
-        await _insert_missing_into_master([restored], tag=source_col)
-
-        try:
+        claim_doc = await recycle_bin.find_one({'_id': rid, 'restore_lock.token': claim,
+                                                'restore_lock.expires': {'$gt': time.time()}}, {'_id': 1})
+        if not claim_doc:
+            raise RuntimeError('Restore claim expired before finishing')
+        if source_col == "master":
+            await propagate_file_fields(fid, unset_fields=["master_hidden"],
+                                        skip_collections=["master"], strict=True)
+        elif progress.get('replacing'):
+            await _restore_journal_mirror(restored, source_col, progress)
+        else:
+            await _restore_source_mirror(restored, source_col, replace=False)
+        if not progress.get('replacing') and not (continuing and restored.get('group_auto_excluded')):
             await _restore_group_membership(item.get("group_snapshot"), original, fid)
-        except Exception as e:
-            logger.warning(f"Recycle restore group update failed: {e}")
-        return {"ok": True, "collection": source_col}
+
+        # Never finish an operation after the inserted record was independently
+        # edited, removed or re-indexed during the restore.
+        latest = await target.find_one({'_id': fid})
+        if not _restore_progress_matches(latest, progress):
+            if latest:
+                return _restore_conflict(source_col, latest)
+            return {"ok": False, "changed": True, "error": "The restored file changed or was removed. Check the collection."}
+        removed = await recycle_bin.delete_one({'_id': rid, 'restore_lock.token': claim,
+                                                'restore_lock.expires': {'$gt': time.time()}})
+        if not removed.deleted_count:
+            raise RuntimeError("Recycle Bin restore claim expired or was removed")
+        try:
+            await target.update_one({'_id': fid, '_restore_pending': progress['token']},
+                                    {'$unset': {'_restore_pending': ''}})
+        except Exception:
+            logger.warning('Restored file marker cleanup failed; the file is still restored', exc_info=True)
+        result = {"ok": True, "collection": source_col}
+        if progress.get('replacing'):
+            result["replaced"] = True
+        return result
     except Exception as e:
-        logger.error(f"restore_recycle_file error: {e}")
-        return {"ok": False, "error": "Could not restore this file. Please retry."}
+        logger.error("restore_recycle_file error: %s", e)
+        return {"ok": False, "error": "Could not complete restore. Check the library and Recycle Bin before retrying."}
 
 
-async def purge_recycle_file(recycle_id):
+async def purge_recycle_file(recycle_id, *, send_to_channel=True):
     try:
         rid = ObjectId(str(recycle_id))
     except Exception:
         return False
     try:
-        res = await recycle_bin.delete_one({"_id": rid})
-        return bool(res.deleted_count)
+        item = await recycle_bin.find_one_and_delete(_unclaimed_bin_filter(rid))
+        if not item:
+            return False
+        progress = item.get('restore_progress') or {}
+        col = FILE_COLLECTIONS.get(item.get('source_col'))
+        fid = (item.get('original') or {}).get('_id')
+        if col is not None and fid is not None and progress.get('token'):
+            try:
+                await col.update_one({'_id': fid, '_restore_pending': progress['token']},
+                                     {'$unset': {'_restore_pending': ''}})
+            except Exception:
+                logger.warning('Could not clear a purged restore marker', exc_info=True)
+        if send_to_channel:
+            # Use the deleted bin snapshot, not a possibly re-indexed active copy.
+            try:
+                await _send_permanent_delete_backup(item.get('original') or {})
+            except Exception:
+                logger.warning('Delete channel copy failed after permanent bin purge', exc_info=True)
+        return True
     except Exception as e:
         logger.error(f"purge_recycle_file error: {e}")
         return False

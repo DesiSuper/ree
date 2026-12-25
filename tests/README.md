@@ -46,12 +46,52 @@ including preserved legacy singletons, not the number of visible search cards.
 Group records use `file_ids` for the authoritative ordered file IDs and `files` for searchable ID/name snapshots. A unique `instance_id` distinguishes groups when numeric IDs are reused. This schema is for fresh databases; old `members` records are not migrated.
 
 The admin Recycle Bin is a separate MongoDB collection (`RecycleBin`), not a flag on
-searchable files. Targeted bot deletes, whole-collection bot deletes and web deletes
+searchable files. `/delete archive Downloaded` previews records in Archive whose file
+name **or caption/search tags** contain the literal term at a word boundary. The admin
+who requested the preview must confirm it within five minutes; it shows counts and a
+sample. Only captured, unchanged records are moved to the bin; changed and newly
+indexed records are skipped. `primary`, `cloud` and `all` work similarly (`all` counts
+separate collection copies). Matching is case-insensitive and deterministic, and may
+differ from Telegram's text/group search. The existing `/delete master` remains a
+filename-only catalog hide, not a source-copy deletion. When the file editor is opened
+from All, it identifies the catalog mirror rather than showing a blank collection;
+select a source collection in search to edit or move a particular copy. Previews are process-local,
+limited to 5,000 records and 8 MiB, and expire on restart. Whole-collection
+`/delete_all` has its own confirmation.
+
+Targeted bot deletes, whole-collection bot deletes and ordinary web deletes
 move the full file document (including its group snapshot) out of Primary/Cloud/Archive
 before removing it, so bot PM/group search, web search and the mini app cannot return
-it. `/admin/recycle` is admin-only and supports searching, restoring one record and
-permanently purging it. Restore checks every active collection first so a surviving
-copy is not duplicated, and it repairs a dissolved two-file group only when a surviving file is still live, ungrouped and not explicitly excluded. It never rejoins a reused group number without a matching group instance. The admin page has live/debounced search, collection and
+it. The admin's explicitly confirmed direct permanent delete instead removes one chosen
+active source record without creating a Recycle Bin entry; other source copies and any
+existing bin entry are kept. Sending to `DELETE_CHANNEL` happens only after a direct
+single-file permanent delete or a single-entry Recycle Bin purge succeeds, using the
+removed record's own Telegram reference. Bulk purge, moving to the bin and restoring
+do not send files to the channel; this also applies when a bulk selection has one file.
+The channel copy is best-effort: if Telegram is unavailable, the reference is missing,
+or the process stops after deletion, the database deletion is not rolled back and a
+channel copy is not guaranteed. Failures are logged; there is no durable retry queue.
+The original Telegram media and independently stored backups are not deleted.
+Moving a file from one collection to another is insert-only: an existing
+destination is never overwritten, and a concurrent source change leaves both copies
+for inspection. An interrupted move may leave a partial result and is reported rather
+than automatically deleting either copy. `/admin/recycle` is admin-only and supports searching, restoring one record and
+permanently purging it. Restore returns a file to its original collection even if
+other collections contain a copy. If that original collection already contains the
+same file ID, the bin entry is retained and the admin chooses whether to replace the
+live record with the saved version, permanently delete only the bin entry, or cancel.
+A replacement is conditional on the live record remaining unchanged since the
+choice was presented. Other collection copies are not replaced. A durable restore
+journal and a temporary ownership marker let a retry resume its own unchanged partial
+write instead of treating it as a new file; an independently changed/re-indexed copy
+still requires an explicit conflict choice. A failed mirror/group write keeps the bin
+entry. The journal does not retroactively identify partial writes made by older versions.
+Bulk bot deletes reconcile affected group metadata, report cleanup failures, and retain
+per-file group snapshots; a dissolved two-file group is rebuilt only when a survivor
+is still live, ungrouped and not explicitly excluded. Restore never rejoins a reused
+group number without a matching group instance. Recycle entries are not silently
+overwritten by a second delete of the same collection/file. Failed restores keep the
+bin entry and report that the collection may require checking. The admin page has live/debounced search, collection and
 Poster/Text filters, a thumbnail action popover for restore/permanent delete, and an
 admin-only inline preview that reads the original Telegram file reference server-side.
 The test suite covers moving, hidden search, restore, duplicate protection, group
@@ -59,15 +99,6 @@ rebuild, pagination, filters, playback preparation and admin-only page/API acces
 restored or previewed record still depends on Telegram access; if the original
 media/file reference is no longer valid, the database record is restored but playback
 can still fail.
-
-The temporary `/wipe_library` tool refuses confirmation while indexing (including
-queued jobs), a group scan, or Master sync is active. While a confirmed wipe is in
-progress, new jobs of those kinds are rejected; it also waits for in-flight group
-writes. Expired confirmations do not start deletion, partial failures are reported,
-and counts explicitly distinguish source and Master copies. This coordination is
-process-local and does not stop other bot replicas, external database writers, or
-guarantee an atomic wipe across collections. Stop other writers before using it.
-Mock-based tests cover the indexing/wipe race and failed confirmations.
 
 Indexing's final PM status and cancel/error statuses use a bounded status-edit
 retry and fall back to a separate admin message if editing fails. Terminal status
@@ -197,6 +228,13 @@ uses Python `zoneinfo`: the Docker image installs system tzdata, and the Python
 requirements install `tzdata` on Windows. Other environments without a system
 IANA timezone database must install the `tzdata` package separately. Auto-delete
 deadlines and the rolling login window use elapsed UTC time across DST changes.
+
+For PM and Send All deliveries, each successfully sent file is queued for
+expiration before any optional expiry notice is sent. Send All deadlines run
+from each file's delivery, rather than from completion of the entire group. If a
+queue write fails, a best-effort warning requests manual deletion; an interrupted
+process or simultaneous MongoDB and Telegram failures can still prevent a queue
+entry or warning. Real Telegram and MongoDB delivery require live verification.
 
 ## Audit and web authentication notes
 
@@ -467,3 +505,69 @@ NODE_PATH=/tmp/all2-playwright/node_modules node tests/theme_ui_check.cjs
 It checks dark/light palettes, existing controls and overflow at mobile and
 desktop sizes, plus Telegram Mini App theme changes and authenticated posters.
 Set `CHROMIUM_PATH` if using a separate Chromium executable.
+
+### Shared top-down navigation menu
+
+The authenticated menu opens down from the topbar with staggered menu items
+and emojis. Escape or the menu button closes it; focus returns to the menu
+button and background scrolling is restored. Keyboard focus cycles between the
+button and menu links. Reduced-motion preferences turn off the transitions.
+The menu destinations and permissions remain unchanged.
+
+Run the browser check with the group fixture running:
+
+```sh
+CHROMIUM_PATH=/path/to/chromium NODE_PATH=/path/to/node_modules node tests/sidebar_ui_check.cjs
+```
+
+The check exercises mobile and desktop sizing, animation, focus and reduced motion.
+
+### Telegram command menu
+
+After connecting to Telegram, the bot updates its default command menu in the
+background on every startup, including the commands in `plugins/temp`. The menu
+is visible to users as Telegram's default command list, but it does not grant
+access: the existing admin guard and each handler's checks still apply. Group-only
+and private-only operations remain restricted to those contexts. Telegram errors
+are logged and retried with backoff; FloodWait is respected and shutdown cancels
+an in-progress retry. More specific language- or chat-scoped command lists already
+configured on Telegram may take precedence over this default menu.
+
+Run `python -m unittest discover -s tests -p test_bot_commands.py` for mock-based
+coverage, including an inventory check against plugin command decorators. Actual
+Telegram menu updates and client caching require a live bot test.
+
+### Recycle Bin bulk selection
+
+Admin users can individually select entries or select all matching the current
+search and source filter across pages, then restore or purge with confirmation.
+The selection is a captured list of bin entry IDs, not a live filter; changing
+search or source clears it. Select All refuses matches above 5,000 rather than
+silently selecting only part of the results. Restores never automatically replace
+existing files: conflicts remain selected and in the bin. Operations are sent
+one at a time; after a connection interruption, check the library and bin before
+retrying. Purging bin entries does not delete active library records or Telegram
+media. Live MongoDB and Telegram behavior are not covered by the mock fixture.
+
+For the isolated browser check, start `RECYCLE_BULK_FIXTURE=1 ALL2_UI_PORT=8779
+.venv/bin/python tests/recycle_ui_fixture.py` and run
+`ALL2_UI_URL=http://127.0.0.1:8779 NODE_PATH=/path/to/node_modules
+CHROMIUM_PATH=/path/to/chromium node tests/recycle_bulk_ui_check.cjs`.
+
+The same page defaults to **Recycle Bin**; the adjacent filter switches to
+**Delete** (active records). Active-file search uses case-insensitive literal
+matches on filename or caption in the selected source; All searches the master
+catalogue. Selection includes matching files across pages, up to 5,000 and 8 MiB
+of captured document data. A preview captures exact source copies and requires
+an explicit choice of All-catalogue hide or all source copies when the source is
+All. A specific source moves only that source copy. Changes between selection,
+preview and delete are rejected; existing bin entries are not overwritten.
+Previews are owner-bound, expire after 30 minutes, and are lost on restart.
+Operations are not transactional: partial copies or group cleanup can fail and
+are reported; review both library and bin before retrying. Concurrent changes
+and real MongoDB/Telegram behavior still require live testing.
+
+For active-file browser coverage start `ACTIVE_BULK_FIXTURE=1 ALL2_UI_PORT=8779
+.venv/bin/python tests/recycle_ui_fixture.py` and run
+`ALL2_UI_URL=http://127.0.0.1:8779 NODE_PATH=/path/to/node_modules
+CHROMIUM_PATH=/path/to/chromium node tests/recycle_active_bulk_ui_check.cjs`.

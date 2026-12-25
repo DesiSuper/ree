@@ -96,7 +96,7 @@ const assert=require('node:assert/strict');
  r=await page.request.get(base+'/api/file/editor?file_id=f1&collection=primary');const data=await r.json();
  assert.equal(data.group_id,'12');assert.equal(data.quality_override,'1080p');
  await page.goto(base+'/fixture/actor-cards');
- const card=page.locator('#fixture-actor .file-card');await card.locator('.file-poster-trigger').click();await card.locator('.btn-edit').click();
+ const card=page.locator('#fixture-actor .file-card');await card.locator('.file-poster-trigger').click();await card.locator('.btn-edit:not(.playlist-thumb-add)').click();
  await page.waitForFunction(()=>!document.querySelector('#emSaveBtn').disabled);
  assert.equal(await page.locator('#emCurrentGroup').textContent(),'Current group: None');
  await page.locator('#emGroupId').fill('11');await page.locator('#emGroupCheck').click();

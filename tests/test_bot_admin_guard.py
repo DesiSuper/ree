@@ -10,7 +10,7 @@ for key, value in {
 }.items():
     os.environ.setdefault(key, value)
 
-from pyrogram import ContinuePropagation, StopPropagation, enums
+from pyrogram import StopPropagation, enums
 from pyrogram.handlers import MessageHandler, CallbackQueryHandler
 from pyrogram.types import Chat, Message
 from bot import Bot, admin_message_guard, admin_callback_guard

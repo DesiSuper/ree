@@ -1,7 +1,8 @@
 import asyncio
 import html
 import logging
-from time import time as time_now
+import secrets
+from time import monotonic, time as time_now
 from pyrogram import Client, filters, enums
 from pyrogram.errors import FloodWait
 from pyrogram.types import LinkPreviewOptions, WebAppInfo
@@ -9,7 +10,7 @@ from keyboards import ui_button, ui_keyboard
 
 from Script import script
 from database.ia_filterdb import (
-    db_count_documents, get_file_details, delete_files,
+    db_count_documents, get_file_details, delete_files, preview_source_delete, execute_source_delete_preview,
     get_directory_counts, get_post_category_counts,
     get_group_for_file, get_files_by_ids, get_groups_by_ids,
     sync_master_collection, is_master_sync_running,
@@ -68,6 +69,29 @@ def _watch_button(label: str, msg_id: int, query_str: str, chat=None):
 MINI_APP_URL = _build_mini_app_url(URL)
 
 _GROUP_SEND_ACTIVE = set()
+# This gate applies only to Send All, never to thumbnail loading or other sends.
+_GROUP_SEND_LOCK = asyncio.Lock()
+_GROUP_SEND_INTERVAL = 0.5
+_group_send_not_before = 0.0
+
+
+async def _send_group_media(client, target, media, **kwargs):
+    """Pace group sends and share Telegram's cooldown across concurrent groups."""
+    global _group_send_not_before
+    for attempt in range(2):
+        async with _GROUP_SEND_LOCK:
+            delay = _group_send_not_before - monotonic()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            try:
+                message = await client.send_cached_media(target, media, **kwargs)
+            except FloodWait as exc:
+                _group_send_not_before = max(_group_send_not_before, monotonic() + max(0, exc.value))
+                if attempt:
+                    raise
+            else:
+                _group_send_not_before = monotonic() + _GROUP_SEND_INTERVAL
+                return message
 
 
 def _clear_web_search_cache():
@@ -76,6 +100,18 @@ def _clear_web_search_cache():
         _invalidate_search_caches()
     except Exception:
         pass
+
+
+async def _cleanup_bot_deleted_files(affected):
+    if not affected:
+        return True
+    try:
+        from web.search_api import cleanup_bot_delete_results
+        await cleanup_bot_delete_results(affected)
+        return True
+    except Exception:
+        logger.exception('Could not reconcile groups after bot delete')
+        return False
 
 
 async def load_send_all_setting():
@@ -218,11 +254,19 @@ async def start(client, message):
                     reply_markup=ui_keyboard(btn)
                 )
                 if PM_FILE_DELETE_TIME > 0:
+                    # Persist the file deadline before attempting the optional notice.
+                    try:
+                        await db.add_to_delete_queue(message.chat.id, msg.id, PM_FILE_DELETE_TIME)
+                    except Exception:
+                        logger.warning("Could not schedule file deletion for %s/%s", message.chat.id, msg.id, exc_info=True)
+                        try:
+                            await msg.reply("⚠️ Auto-delete could not be scheduled. Please delete this file manually.")
+                        except Exception:
+                            logger.warning("Could not warn about unscheduled file deletion", exc_info=True)
+                        return
                     del_msg = await msg.reply(
                         f"⚠️ This message will delete in {get_readable_time(PM_FILE_DELETE_TIME)}."
                     )
-
-                    await db.add_to_delete_queue(message.chat.id, msg.id, PM_FILE_DELETE_TIME)
                     await db.add_to_delete_queue(message.chat.id, del_msg.id, PM_FILE_DELETE_TIME)
 
                     temp.PM_FILES[msg.id] = {'file_msg': msg.id, 'note_msg': del_msg.id}
@@ -412,6 +456,10 @@ async def send_group_files(client, query):
         by_id = {str(doc.get("_id")): doc for doc in files if doc}
         ordered = [by_id[fid] for fid in order if fid in by_id]
         if not ordered:
+            try:
+                await client.send_message(query.message.chat.id, "❌ Could not load the group's files. They may be unavailable; please try again later.")
+            except Exception:
+                logger.warning("Could not report unavailable group files for %s", gid, exc_info=True)
             return
 
         settings = await get_settings(query.message.chat.id)
@@ -419,7 +467,7 @@ async def send_group_files(client, query):
         protect_content = settings.get("file_secure", PROTECT_CONTENT)
         target = uid
         sent = 0
-        sent_messages = []
+        scheduled = 0
 
         for file in ordered:
             fid = str(file.get("_id"))
@@ -429,48 +477,59 @@ async def send_group_files(client, query):
             media = file.get("file_ref") if file.get("file_ref") else fid
             caption = _file_caption(template, file)
 
-            message = None
-            for attempt in range(2):
-                try:
-                    message = await client.send_cached_media(
-                        target, media, caption=caption,
-                        protect_content=protect_content,
-                        reply_markup=ui_keyboard(buttons)
-                    )
-                    break
-                except FloodWait as e:
-                    if attempt:
-                        logger.warning("Group send FloodWait retry failed for %s", fid)
-                        break
-                    await asyncio.sleep(e.value)
-                except Exception as e:
-                    logger.warning("Group send failed for %s: %s", fid, e)
-                    break
+            try:
+                message = await _send_group_media(
+                    client, target, media, caption=caption,
+                    protect_content=protect_content,
+                    reply_markup=ui_keyboard(buttons)
+                )
+            except FloodWait:
+                logger.warning("Group send FloodWait retry failed for %s", fid)
+                continue
+            except Exception as e:
+                logger.warning("Group send failed for %s: %s", fid, e)
+                continue
             if message is not None:
                 sent += 1
-                sent_messages.append(message)
+                if PM_FILE_DELETE_TIME > 0:
+                    try:
+                        # Schedule each successful send immediately; a later send,
+                        # FloodWait or failed notice must not strand earlier files.
+                        await db.add_to_delete_queue(target, message.id, PM_FILE_DELETE_TIME)
+                        scheduled += 1
+                    except Exception:
+                        logger.warning("Could not schedule group file deletion for %s/%s", target, message.id, exc_info=True)
 
         if not sent:
             try:
                 await client.send_message(
                     query.message.chat.id,
-                    "❌ Files could not be sent. Start the bot in PM and try again.",
+                    "❌ Files could not be sent. Telegram may be busy; check that you have started the bot in PM and try again later.",
                 )
             except Exception:
                 pass
             return
 
-        if PM_FILE_DELETE_TIME > 0 and sent_messages:
+        if PM_FILE_DELETE_TIME > 0:
+            if scheduled == sent:
+                text = (f"⚠️ Each of these {sent} files is scheduled for deletion "
+                        f"{get_readable_time(PM_FILE_DELETE_TIME)} after it was sent.")
+            else:
+                text = (f"⚠️ Auto-delete could not be scheduled for {sent - scheduled} of {sent} files. "
+                        "Please delete the sent files manually if needed.")
             try:
-                note = await client.send_message(
-                    target,
-                    f"⚠️ These {sent} files will be deleted in {get_readable_time(PM_FILE_DELETE_TIME)}.",
-                )
-                for message in sent_messages:
-                    await db.add_to_delete_queue(target, message.id, PM_FILE_DELETE_TIME)
+                note = await client.send_message(target, text)
                 await db.add_to_delete_queue(target, note.id, PM_FILE_DELETE_TIME)
-            except Exception as e:
-                logger.warning("Could not schedule bulk file deletion: %s", e)
+            except Exception:
+                logger.warning("Could not send or schedule group deletion notice", exc_info=True)
+        if sent < len(order):
+            try:
+                await client.send_message(
+                    query.message.chat.id,
+                    f"⚠️ Sent {sent} of {len(order)} files. Some were unavailable or could not be sent; please try again later.",
+                )
+            except Exception:
+                logger.warning("Could not report incomplete group send for %s", gid, exc_info=True)
     finally:
         _GROUP_SEND_ACTIVE.discard(send_key)
 
@@ -491,33 +550,122 @@ async def stats(_, message):
         await msg.edit(f"❌ **System Error during Stats generation:**\n\n<code>{ex}</code>\n\n_Please check your script.py placeholders._")
 
 
+# Confirmations are intentionally process-local: a restart invalidates them safely.
+_DELETE_PREVIEWS = {}
+_DELETE_PREVIEW_TTL = 300
+_DELETE_PREVIEW_MAX = 10
+
+
+def _expire_delete_previews():
+    now = time_now()
+    for token, entry in list(_DELETE_PREVIEWS.items()):
+        if entry['expires'] <= now:
+            _DELETE_PREVIEWS.pop(token, None)
+
+
 @Client.on_message(filters.command("delete") & filters.user(ADMINS))
 async def delete_file_cmd(client, message):
     if len(message.command) < 3:
         return await message.reply(
-            "Usage: `/delete primary Avengers.mkv`\n"
-            "Storage: `primary`/`cloud`/`archive` (sirf us copy se), "
-            "`master` (sirf catalog se hide — copies safe), ya `all` (sab jagah se).")
+            "Usage: `/delete archive Downloaded`\n"
+            "Source: `primary`/`cloud`/`archive` or `all`. Matches file names and search tags; "
+            "review the preview before moving files to Recycle Bin. "
+            "`master` uses the existing filename-only hide behavior.")
     storage = message.command[1].lower()
     if storage not in ["primary", "cloud", "archive", "master", "all"]:
         return await message.reply("❌ Invalid Storage! Use: primary, cloud, archive, master, all")
+    term = " ".join(message.command[2:]).strip()
+    if not term or term == '*' or len(term) > 200:
+        return await message.reply("❌ Enter a specific search term (maximum 200 characters). To delete all files use /delete_all.")
+    if storage == 'master':
+        msg = await message.reply("🙈 All catalog se hata rahe hain (copies safe rahengi)...")
+        affected = []
+        count, failed = await delete_files(term, storage, deleted_by=message.from_user.id, detailed=True,
+                                           cleanup_results=affected)
+        if not await _cleanup_bot_deleted_files(affected):
+            failed += 1
+        _clear_web_search_cache()
+        if failed:
+            return await msg.edit(f"⚠️ `{count}` files hidden, but one or more operations failed. Check the library and Recycle Bin.")
+        return await msg.edit(f"📚 `{count}` files All catalog se hata di gayi (copies safe). Undo: Web → Recycle Bin → Restore."
+                              if count else "❌ No file names found matching this term in the source collections.")
+    _expire_delete_previews()
+    if len(_DELETE_PREVIEWS) >= _DELETE_PREVIEW_MAX:
+        return await message.reply("⚠️ Too many pending delete previews. Wait a few minutes and try again.")
+    msg = await message.reply("🔎 Checking file names and search tags; nothing has been deleted...")
+    try:
+        snapshot = await preview_source_delete(term, storage)
+    except ValueError as exc:
+        return await msg.edit('❌ ' + html.escape(str(exc)))
+    except Exception:
+        logger.exception('Delete preview lookup failed')
+        return await msg.edit('❌ Could not check the collection. Nothing was deleted; please try again.')
+    count = sum(len(docs) for docs in snapshot.values())
+    if not count:
+        return await msg.edit("❌ No file names or search tags matched in this collection. Nothing was deleted.")
+    _expire_delete_previews()
+    if len(_DELETE_PREVIEWS) >= _DELETE_PREVIEW_MAX:
+        return await msg.edit("⚠️ Too many pending delete previews. Nothing was deleted; try again later.")
+    token = secrets.token_urlsafe(9)
+    _DELETE_PREVIEWS[token] = {'owner': message.from_user.id, 'expires': time_now() + _DELETE_PREVIEW_TTL,
+                               'storage': storage, 'snapshot': snapshot}
+    counts = ', '.join(f"{html.escape(name.title())}: {len(docs)}" for name, docs in snapshot.items())
+    samples = []
+    for name, docs in snapshot.items():
+        for doc in docs:
+            if len(samples) >= 5:
+                break
+            title = str(doc.get('file_name') or 'Untitled').replace('\n', ' ')[:110]
+            samples.append(f"• {html.escape(name.title())}: {html.escape(title)}")
+    text = (f"🔎 <b>Review delete matches</b>\nSearch: <code>{html.escape(term)}</code>\n"
+            f"Collection: <b>{html.escape(storage.upper())}</b>\nMatched file records: <b>{count}</b> ({counts})\n\n"
+            + '\n'.join(samples) + ('\n…' if count > len(samples) else '') +
+            "\n\nMatches include file names or search tags, not necessarily the same as Telegram search results. "
+            "Only the shown collection(s) will be moved to Recycle Bin. Changed/new files will not be deleted. "
+            "Preview expires in 5 minutes.")
+    try:
+        await msg.edit(text, reply_markup=ui_keyboard([[
+            ui_button('♻️ Confirm delete', callback_data=f'delpreview#yes#{token}', style=enums.ButtonStyle.DANGER),
+            ui_button('Cancel', callback_data=f'delpreview#no#{token}')
+        ]]))
+    except Exception:
+        _DELETE_PREVIEWS.pop(token, None)
+        raise
 
-    msg = await message.reply("🙈 All catalog se hata rahe hain (copies safe rahengi)..."
-                              if storage == "master" else "♻️ Moving matching files to Recycle Bin...")
-    count = await delete_files(" ".join(message.command[2:]), storage,
-                               deleted_by=message.from_user.id)
+
+@Client.on_callback_query(filters.regex(r"^delpreview#(?:yes|no)#[A-Za-z0-9_-]+$"))
+async def delete_preview_callback(client, query):
+    if query.from_user.id not in ADMINS:
+        return await query.answer("❌ Admin access required.", show_alert=True)
+    _expire_delete_previews()
+    _, action, token = query.data.split('#', 2)
+    entry = _DELETE_PREVIEWS.get(token)
+    if not entry:
+        return await query.answer("Preview expired or already used. Run /delete again.", show_alert=True)
+    if entry['owner'] != query.from_user.id:
+        return await query.answer("Only the admin who requested this preview can confirm it.", show_alert=True)
+    _DELETE_PREVIEWS.pop(token, None)
+    await query.answer()
+    if action == 'no':
+        return await query.message.edit("Cancelled. Nothing was deleted.")
+    await query.message.edit("♻️ Moving the confirmed, unchanged records to Recycle Bin...")
+    affected = []
+    try:
+        count, failed = await execute_source_delete_preview(entry['snapshot'], deleted_by=query.from_user.id,
+                                                             cleanup_results=affected)
+    except Exception:
+        logger.exception('Confirmed delete failed')
+        await _cleanup_bot_deleted_files(affected)
+        _clear_web_search_cache()
+        return await query.message.edit("⚠️ Delete did not finish. Some files may already be in Recycle Bin; check before retrying.")
+    if not await _cleanup_bot_deleted_files(affected):
+        failed += 1
     _clear_web_search_cache()
-    if storage == "master":
-        await msg.edit(
-            f"📚 `{count}` files All catalog se hata di gayi (Primary/Cloud/Archive me safe). "
-            "Undo: Web → Recycle Bin → Restore."
-            if count else "❌ No files found match."
-        )
-    else:
-        await msg.edit(
-            f"♻️ Moved `{count}` files to Recycle Bin from `{storage}`."
-            if count else "❌ No files found match."
-        )
+    if failed:
+        return await query.message.edit(
+            f"⚠️ `{count}` records moved, but some records changed, disappeared, or could not be processed. "
+            "Check the collection, groups and Recycle Bin before retrying.")
+    return await query.message.edit(f"♻️ Moved `{count}` records from `{entry['storage']}` to Recycle Bin. Restore: Web → Recycle Bin.")
 
 
 @Client.on_message(filters.command("delete_all") & filters.user(ADMINS))
@@ -667,8 +815,17 @@ async def confirm_del(client, query):
     await query.message.edit("🙈 All catalog se hata rahe hain... Please stand by."
                              if storage == "master"
                              else "♻️ Moving collection blocks to Recycle Bin... Please stand by.")
-    count = await delete_files("*", storage, deleted_by=query.from_user.id)
+    affected = []
+    count, failed = await delete_files("*", storage, deleted_by=query.from_user.id, detailed=True,
+                                       cleanup_results=affected)
+    if not await _cleanup_bot_deleted_files(affected):
+        failed += 1
     _clear_web_search_cache()
+    if failed:
+        return await query.message.edit(
+            f"⚠️ `{count}` file records moved/hidden, but one or more delete or cleanup operations failed. "
+            "Check the library, groups and Recycle Bin before retrying; an older bin entry may already exist."
+        )
     if storage == "master":
         await query.message.edit(
             f"📚 `{count}` files All catalog se hata di gayi (copies safe). "

@@ -1,4 +1,13 @@
+import hashlib
+import re
+import time
+import uuid
+from urllib.parse import quote
+
+from bson import BSON
 from aiohttp import web
+
+from database import ia_filterdb as recycle_db
 
 from database.ia_filterdb import (
     get_recycle_original,
@@ -29,6 +38,7 @@ _CSS = """<style>
 .rb-toolbar{display:flex;gap:8px;background:var(--card);border:1px solid var(--border);border-radius:12px;padding:10px;margin-bottom:10px}
 .rb-search{flex:1;min-width:0;background:var(--bg);border:1px solid var(--border);border-radius:8px;color:var(--text);font:inherit;font-size:13px;padding:11px 13px;outline:none}
 .rb-search:focus{border-color:var(--accent)}
+.rb-scope{max-width:42%;min-width:110px;background:var(--bg3);border:1px solid var(--border);border-radius:8px;color:var(--text);font:inherit;font-size:12px;font-weight:800;padding:9px;cursor:pointer}.rb-scope:focus-visible{outline:2px solid var(--accent)}.rb-bulk [hidden]{display:none!important}.rb-card .rb-active-thumb{display:grid;place-items:center;flex:none;width:92px;height:72px;border-radius:8px;overflow:hidden;background:var(--bg3)}.rb-active-thumb img{width:100%;height:100%;object-fit:cover}.rb-grid.mode-text .rb-active-thumb{display:none}.rb-grid.mode-poster .rb-active-thumb{width:100%;height:auto;aspect-ratio:16/9}
 .rb-filters{display:flex;gap:8px;margin:0 0 12px}
 .rb-filters .cdd-wrap{flex:1;min-width:0;font-size:13px}
 .rb-filters .cdd-wrap.open{border-color:var(--accent)}
@@ -45,6 +55,7 @@ _CSS = """<style>
 .rb-btn.primary:hover{background:var(--accent-hover);border-color:var(--accent-hover);color:#fff}
 .rb-status{min-height:20px;font-size:12px;line-height:1.5;color:var(--muted);margin:4px 2px 12px}
 .rb-status.error{color:#e75a64}
+.rb-bulk{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0 12px}.rb-bulk span{font-size:12px;color:var(--muted)}.rb-select{display:flex;align-items:center;gap:5px;font-size:12px;font-weight:700;color:var(--text);padding:5px}.rb-select input{accent-color:var(--accent);width:18px;height:18px}.rb-bulk button:disabled{opacity:.5;cursor:not-allowed}
 .rb-grid{display:grid;grid-template-columns:1fr;gap:10px}
 @media(min-width:720px){.rb-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(min-width:1120px){.rb-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
@@ -78,6 +89,11 @@ _CSS = """<style>
 .rb-btn.restore:hover{background:rgba(34,197,94,.16);border-color:#22c55e;color:#22c55e}
 .rb-btn.purge{color:#ff8b93;border-color:rgba(229,9,20,.45);background:rgba(229,9,20,.08)}
 .rb-btn.purge:hover{background:rgba(229,9,20,.18);border-color:var(--accent);color:#fff}
+.rb-conflict[hidden]{display:none}
+.rb-conflict{position:fixed;inset:0;z-index:12000;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.7)}
+.rb-conflict-card{width:min(460px,100%);max-height:90dvh;overflow:auto;background:var(--bg2);color:var(--text);border:1px solid var(--border);border-radius:14px;padding:20px;box-shadow:0 20px 60px #0008}
+.rb-conflict-card h2{font-size:19px;line-height:1.3;margin:0 0 10px}.rb-conflict-card p{font-size:13px;color:var(--muted);line-height:1.5;margin:0 0 10px;overflow-wrap:anywhere}.rb-conflict-card strong{color:var(--text)}
+.rb-conflict-actions{display:flex;flex-direction:column;gap:8px;margin-top:16px}.rb-conflict-actions button{width:100%;text-align:center}.rb-conflict-actions button:disabled{opacity:.5;cursor:wait}.rb-conflict-error{color:#e75a64!important}.rb-conflict-error:empty{display:none}
 .rb-empty{grid-column:1/-1;text-align:center;padding:64px 20px;color:var(--muted);border:1px dashed var(--border);border-radius:12px;background:var(--card)}
 .rb-empty b{display:block;color:var(--text);font-size:15px;margin-bottom:6px}
 .rb-pager{display:flex;align-items:center;justify-content:center;gap:12px;margin-top:20px}
@@ -105,13 +121,15 @@ _CSS = """<style>
 
 _JS = """<script>
 (function(){
-  var offset=0,limit=24,total=0,query='',collection='all',busy=false,pending=false;
+  var offset=0,limit=24,total=0,query='',collection='all',busy=false,pending=false,actionBusy=false,selected=new Set(),viewMode='bin',visibleVersions={},selectedVersions={};
   var grid=document.getElementById('rbGrid'),status=document.getElementById('rbStatus');
   var count=document.getElementById('rbCount'),page=document.getElementById('rbPage');
   var prev=document.getElementById('rbPrev'),next=document.getElementById('rbNext');
-  var search=document.getElementById('rbSearch');
+  var search=document.getElementById('rbSearch'),viewFilter=document.getElementById('rbViewFilter'),copyScope=document.getElementById('rbCopyScope');
   var colLabel=document.getElementById('rbColLabel'),colBtn=document.getElementById('rbColBtn');
   var modeLabel=document.getElementById('rbModeLabel'),modeBtn=document.getElementById('rbModeBtn');
+  var conflict=document.getElementById('rbConflict'),conflictId='',conflictRevision='',conflictBusy=false,conflictReturn=null;
+  var conflictReplace=document.getElementById('rbConflictReplace'),conflictPurge=document.getElementById('rbConflictPurge'),conflictCancel=document.getElementById('rbConflictCancel');
   var mode=(typeof MediaView!=='undefined')?MediaView.get('__DEFAULT_VIEW_MODE__'):'__DEFAULT_VIEW_MODE__';
   function esc(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
   function setStatus(text,error){status.textContent=text||'';status.classList.toggle('error',!!error);}
@@ -153,7 +171,7 @@ _JS = """<script>
   function card(item){
     var col=String(item.collection||'primary').toLowerCase(),gid= String(item.group_id||'');
     var playable=item.playable?'1':'0';
-    return '<article class="rb-card" data-id="'+esc(item.id)+'">'+thumb(item)+
+    return '<article class="rb-card" data-id="'+esc(item.id)+'"><label class="rb-select"><input type="checkbox" data-select-id="'+esc(item.id)+'" '+(selected.has(item.id)?'checked':'')+' aria-label="Select '+esc(item.file_name||'deleted file')+'">Select</label>'+thumb(item)+
       '<div class="rb-body">'+
       '<button type="button" class="rb-name" data-play data-id="'+esc(item.id)+'" data-name="'+esc(item.file_name||'Deleted file')+'" data-playable="'+playable+'" title="'+esc(item.file_name||'Deleted file')+'" aria-label="Play '+esc(item.file_name||'this file')+'">'+esc(item.file_name||'Deleted file')+'</button>'+
       '<button type="button" class="rb-more" data-menu aria-expanded="false" aria-label="Show restore and delete options">&#8942;</button>'+
@@ -166,29 +184,90 @@ _JS = """<script>
       '<button type="button" class="rb-btn purge" role="menuitem" data-action="purge" data-id="'+esc(item.id)+'">🗑 Delete forever</button></div>'+
       '</div></article>';
   }
+  function activeCard(item){
+    var id=esc(item.id),name=esc(item.file_name||'Untitled file'),col=esc(String(item.collection||'').toUpperCase());
+    return '<article class="rb-card" data-id="'+id+'"><label class="rb-select"><input type="checkbox" data-select-id="'+id+'" '+(selected.has(item.id)?'checked':'')+' aria-label="Select '+name+'">Select</label><div class="rb-active-thumb"><img src="'+esc(item.thumb||'')+'" alt="" loading="lazy"></div><div class="rb-body"><span class="rb-name">'+name+'</span><div class="rb-meta"><span class="rb-chip">'+col+'</span>'+(item.file_size?'<span class="rb-chip">'+esc(item.file_size)+'</span>':'')+'</div></div></article>';
+  }
+  function clearSelection(){selected.clear();selectedVersions={};grid.querySelectorAll('[data-select-id]').forEach(function(c){c.checked=false;});updateSelection();}
+  function updateSelection(){
+    document.getElementById('rbSelected').textContent=selected.size+' selected';
+    ['rbBulkRestore','rbBulkPurge','rbBulkMove','rbClearSelection'].forEach(function(id){document.getElementById(id).disabled=!selected.size||actionBusy;});
+    document.getElementById('rbBulkRestore').hidden=viewMode!=='bin';document.getElementById('rbBulkPurge').hidden=viewMode!=='bin';
+    document.getElementById('rbBulkMove').hidden=viewMode!=='delete';copyScope.hidden=viewMode!=='delete'||collection!=='all';
+    document.getElementById('rbSelectAll').disabled=busy||actionBusy;search.disabled=actionBusy;viewFilter.disabled=actionBusy;copyScope.disabled=actionBusy;
+    document.querySelectorAll('.rb-filters button,[data-select-id]').forEach(function(el){el.disabled=actionBusy;});
+    if(actionBusy){prev.disabled=true;next.disabled=true;}else if(!busy){prev.disabled=offset<=0;next.disabled=offset+limit>=total;}
+  }
   async function load(){
     if(busy){pending=true;return;}
     busy=true;pending=false;
-    setStatus('Loading Recycle Bin…');prev.disabled=true;next.disabled=true;
+    var loadingView=viewMode;setStatus(viewMode==='bin'?'Loading Recycle Bin…':'Loading active files…');prev.disabled=true;next.disabled=true;
     try{
-      var r=await fetch('/api/recycle/list?offset='+offset+'&limit='+limit+'&q='+encodeURIComponent(query)+'&col='+encodeURIComponent(collection),{cache:'no-store'});
+      var r=await fetch((loadingView==='bin'?'/api/recycle/list':'/api/recycle/active-list')+'?offset='+offset+'&limit='+limit+'&q='+encodeURIComponent(query)+'&col='+encodeURIComponent(collection),{cache:'no-store'});
       var d=await r.json();
-      if(!r.ok)throw new Error(d.error||'Could not load the Recycle Bin.');
+      if(loadingView!==viewMode){pending=true;return;}
+      if(!r.ok)throw new Error(d.error||'Could not load files.');
       total=Number(d.total)||0;
+      visibleVersions={};if(loadingView==='delete')(d.items||[]).forEach(function(item){visibleVersions[item.id]=item.revision;});
       count.textContent=total+(total===1?' item':' items');
       page.textContent='Page '+(Math.floor(offset/limit)+1);
-      grid.innerHTML=(d.items&&d.items.length)?d.items.map(card).join(''):'<div class="rb-empty"><b>'+(query||collection!=='all'?'No files match these filters':'Recycle Bin is empty')+'</b>Deleted files will appear here for admin restore.</div>';
-      prev.disabled=offset<=0;next.disabled=offset+limit>=total;
+      grid.innerHTML=(d.items&&d.items.length)?d.items.map(loadingView==='bin'?card:activeCard).join(''):'<div class="rb-empty"><b>'+(query||collection!=='all'?'No files match these filters':loadingView==='bin'?'Recycle Bin is empty':'No active files')+'</b>'+(loadingView==='bin'?'Deleted files will appear here for admin restore.':'Search for active files to move to the Recycle Bin.')+'</div>';
+      prev.disabled=offset<=0;next.disabled=offset+limit>=total;updateSelection();
       setStatus('');
     }catch(e){setStatus(e.message||'Could not load the Recycle Bin.',true);grid.innerHTML='';}
-    finally{busy=false;if(pending){pending=false;load();}}
+    finally{busy=false;updateSelection();if(pending){pending=false;load();}}
   }
   async function post(path,payload){
     var r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
     var d=await r.json().catch(function(){return {};});
-    if(!r.ok||!d.success)throw new Error(d.error||'The operation failed.');
+    if(!r.ok||!d.success){var err=new Error(d.error||'The operation failed.');err.data=d;err.status=r.status;throw err;}
     return d;
   }
+  function confirmRecycle(title,message,action){
+    return new Promise(function(resolve){
+      var dialog=document.getElementById('rbConfirm'),previous=document.activeElement;
+      var cancel=document.getElementById('rbConfirmCancel'),ok=document.getElementById('rbConfirmGo');
+      document.getElementById('rbConfirmTitle').textContent=title;
+      document.getElementById('rbConfirmMessage').textContent=message;
+      ok.textContent=action;dialog.hidden=false;cancel.focus();
+      function finish(value){dialog.hidden=true;document.removeEventListener('keydown',key,true);cancel.onclick=null;ok.onclick=null;dialog.onclick=null;if(previous&&previous.isConnected)previous.focus();resolve(value);}
+      function key(e){if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();finish(false);}else if(e.key==='Tab'){if((e.shiftKey&&document.activeElement===cancel)||(!e.shiftKey&&document.activeElement===ok)){e.preventDefault();(e.shiftKey?ok:cancel).focus();}}}
+      document.addEventListener('keydown',key,true);cancel.onclick=function(){finish(false);};ok.onclick=function(){finish(true);};dialog.onclick=function(e){if(e.target===dialog)finish(false);};
+    });
+  }
+  function showConflict(id,data,returnTo){
+    conflictId=id;conflictRevision=data.revision||'';
+    if(returnTo)conflictReturn=returnTo;
+    document.getElementById('rbConflictCollection').textContent=String(data.collection||'').toUpperCase();
+    document.getElementById('rbConflictName').textContent=data.current_name||'Untitled file';
+    document.getElementById('rbConflictError').textContent='';
+    conflict.hidden=false;conflictReplace.focus();
+  }
+  function closeConflict(){
+    if(conflictBusy)return;
+    conflict.hidden=true;conflictId='';conflictRevision='';
+    if(conflictReturn&&conflictReturn.isConnected)conflictReturn.focus();
+    conflictReturn=null;
+  }
+  async function resolveConflict(action){
+    if(conflictBusy||!conflictId)return;
+    var replace=action==='replace';
+    conflictBusy=true;
+    if(!await confirmRecycle(replace?'Replace existing file?':'Delete from Recycle Bin?',replace?'The current library record will be replaced by the Recycle Bin version.':'Only this Recycle Bin entry will be permanently deleted. The active file stays unchanged.',replace?'Replace':'Delete forever')){conflictBusy=false;return;}
+    [conflictReplace,conflictPurge,conflictCancel].forEach(function(b){b.disabled=true;});
+    document.getElementById('rbConflictError').textContent='';
+    try{
+      await post(replace?'/api/recycle/restore':'/api/recycle/purge',replace?{id:conflictId,replace:true,revision:conflictRevision}:{id:conflictId});
+      selected.delete(conflictId);conflictBusy=false;closeConflict();await load();
+      if(!status.classList.contains('error'))setStatus(replace?'Existing file replaced with the Recycle Bin version.':'Recycle Bin entry permanently deleted. The active file was not deleted.');
+    }catch(e){
+      if(e.data&&e.data.conflict){showConflict(conflictId,e.data,null);document.getElementById('rbConflictError').textContent='The existing file changed. Review it before choosing again.';}
+      else document.getElementById('rbConflictError').textContent=e.message||'The operation failed.';
+    }finally{conflictBusy=false;[conflictReplace,conflictPurge,conflictCancel].forEach(function(b){b.disabled=false;});}
+  }
+  conflictReplace.addEventListener('click',function(){resolveConflict('replace');});
+  conflictPurge.addEventListener('click',function(){resolveConflict('purge');});
+  conflictCancel.addEventListener('click',closeConflict);
   function toggleMenu(card,trigger){
     if(!card)return;
     var was=card.classList.contains('rb-active');
@@ -199,11 +278,12 @@ _JS = """<script>
   function pickFilter(item){
     var wrap=item.closest('.cdd-wrap'),which=wrap&&wrap.dataset.filter,val=item.dataset.val||'';
     if(which==='col'){
-      collection=val;colLabel.textContent=item.dataset.label||val;colBtn.setAttribute('aria-label','Collection filter: '+(item.dataset.label||val));
+      if(collection!==val){clearSelection();}collection=val;copyScope.value='';updateSelection();colLabel.textContent=item.dataset.label||val;colBtn.setAttribute('aria-label','Collection filter: '+(item.dataset.label||val));
       selectFilter(document.getElementById('rbColMenu'),val);offset=0;closeFilterMenus();load();return;
     }
     setMode(val,true);closeFilterMenus();
   }
+  grid.addEventListener('change',function(event){var box=event.target.closest('[data-select-id]');if(!box)return;if(box.checked){selected.add(box.dataset.selectId);if(viewMode==='delete')selectedVersions[box.dataset.selectId]=visibleVersions[box.dataset.selectId];}else{selected.delete(box.dataset.selectId);delete selectedVersions[box.dataset.selectId];}updateSelection();});
   grid.addEventListener('click',async function(event){
     closeFilterMenus();
     var trigger=event.target.closest('[data-menu]');
@@ -216,19 +296,23 @@ _JS = """<script>
       else setStatus('The video player is not available on this page.',true);
       return;
     }
-    var button=event.target.closest('button[data-action]');if(!button||busy)return;
+    var button=event.target.closest('button[data-action]');if(!button||busy||actionBusy)return;
     event.preventDefault();event.stopPropagation();
     var action=button.dataset.action,id=button.dataset.id;
-    var question=action==='restore'?'Restore this file to the library?':'Permanently delete this file from the Recycle Bin? This cannot be undone.';
-    if(!confirm(question))return;
+    actionBusy=true;updateSelection();
+    if(action==='purge'&&!await confirmRecycle('Delete from Recycle Bin?','This entry will be permanently deleted and cannot be restored from the Recycle Bin. Active files are not deleted.','Delete forever')){actionBusy=false;updateSelection();return;}
+    var card=button.closest('.rb-card'),returnTo=card&&card.querySelector(mode==='text'?'.rb-more':'.rb-thumb-trigger');
     closeMenus();
-    button.disabled=true;setStatus(action==='restore'?'Restoring file…':'Deleting file permanently…');
+    actionBusy=true;button.disabled=true;setStatus(action==='restore'?'Restoring file…':'Deleting file permanently…');
     try{
-      var d=await post(action==='restore'?'/api/recycle/restore':'/api/recycle/purge',{id:id});
-      var message=action==='restore'?(d.already?'This file is already active in '+String(d.collection||'').toUpperCase()+'.':'File restored successfully.'):'File permanently deleted.';
-      await load();
-      if(!status.classList.contains('error'))setStatus(message,false);
-    }catch(e){setStatus(e.message||'The operation failed.',true);button.disabled=false;}
+      await post(action==='restore'?'/api/recycle/restore':'/api/recycle/purge',{id:id});
+      selected.delete(id);await load();
+      if(!status.classList.contains('error'))setStatus(action==='restore'?'File restored successfully.':'Recycle Bin entry permanently deleted.');
+    }catch(e){
+      button.disabled=false;
+      if(action==='restore'&&e.data&&e.data.conflict){setStatus('');showConflict(id,e.data,returnTo);}
+      else setStatus(e.message||'The operation failed.',true);
+    }finally{actionBusy=false;updateSelection();}
   });
   document.addEventListener('click',function(event){
     closeMenus();
@@ -244,18 +328,69 @@ _JS = """<script>
     if(!event.target.closest('.rb-card'))closeMenus();
   });
   document.addEventListener('keydown',function(event){
+    if(!conflict.hidden){
+      if(event.key==='Escape'){event.preventDefault();closeConflict();return;}
+      if(event.key==='Tab'&&!conflictBusy){
+        var buttons=[conflictReplace,conflictPurge,conflictCancel],i=buttons.indexOf(document.activeElement);
+        if((event.shiftKey&&i<=0)||(!event.shiftKey&&(i===buttons.length-1||i<0))){event.preventDefault();buttons[event.shiftKey?buttons.length-1:0].focus();}
+      }
+      return;
+    }
     if(event.key==='Escape'){closeFilterMenus();closeMenus();}
   });
   var searchTimer;
   search.addEventListener('input',function(){
+    clearSelection();
     clearTimeout(searchTimer);
-    searchTimer=setTimeout(function(){query=search.value.trim();offset=0;load();},300);
+    searchTimer=setTimeout(function(){var nextQuery=search.value.trim();if(nextQuery!==query)selected.clear();query=nextQuery;offset=0;load();},300);
   });
   search.addEventListener('keydown',function(event){
-    if(event.key==='Enter'){event.preventDefault();clearTimeout(searchTimer);query=search.value.trim();offset=0;load();}
+    if(event.key==='Enter'){event.preventDefault();clearTimeout(searchTimer);var nextQuery=search.value.trim();if(nextQuery!==query)selected.clear();query=nextQuery;offset=0;load();}
   });
   prev.addEventListener('click',function(){if(offset>0&&!busy){offset=Math.max(0,offset-limit);load();}});
   next.addEventListener('click',function(){if(!busy&&offset+limit<total){offset+=limit;load();}});
+  document.getElementById('rbClearSelection').onclick=clearSelection;
+  viewFilter.addEventListener('change',function(){viewMode=viewFilter.value;clearSelection();offset=0;copyScope.value='';search.placeholder=viewMode==='bin'?'Search deleted file names…':'Search active names or captions…';search.setAttribute('aria-label',viewMode==='bin'?'Search deleted files':'Search active files');updateSelection();load();});
+  document.getElementById('rbSelectAll').onclick=async function(){
+    if(busy||actionBusy)return;if(search.value.trim()!==query){setStatus('Wait for the current search to finish.',true);return;}actionBusy=true;updateSelection();setStatus('Selecting all matching entries…');
+    try{var r=await fetch((viewMode==='bin'?'/api/recycle/select-all':'/api/recycle/active-select-all')+'?q='+encodeURIComponent(query)+'&col='+encodeURIComponent(collection),{cache:'no-store'}),d=await r.json();if(!r.ok)throw new Error(d.error||'Selection failed.');selectedVersions={};if(viewMode==='bin')selected=new Set(d.ids);else{selected=new Set((d.items||[]).map(function(i){selectedVersions[i.id]=i.revision;return i.id;}));}grid.querySelectorAll('[data-select-id]').forEach(function(c){c.checked=selected.has(c.dataset.selectId);});setStatus(selected.size+' entries selected across all pages.');}
+    catch(e){setStatus(e.message||'Selection failed.',true);}finally{actionBusy=false;updateSelection();}
+  };
+  async function bulkRecycle(action){
+    if(actionBusy||busy||!selected.size)return;actionBusy=true;updateSelection();
+    var ids=Array.from(selected),purge=action==='purge';
+    if(!await confirmRecycle(purge?'Permanently delete selected entries?':'Restore selected entries?',purge?('Permanently delete '+ids.length+' selected Recycle Bin entries? This cannot be undone. Active files and Telegram media are not deleted. Bulk deletion does not send files to the Delete Channel.'):('Restore '+ids.length+' selected entries? Existing library copies will not be overwritten; conflicts will stay in the bin.'),purge?'Delete forever':'Restore')){actionBusy=false;updateSelection();return;}
+    var ok=0,failed=0,conflicts=0,uncertain=false;
+    for(var i=0;i<ids.length;i++){
+      setStatus((purge?'Deleting ':'Restoring ')+(i+1)+' / '+ids.length+'…');
+      try{await post('/api/recycle/'+action,purge?{id:ids[i],bulk:true}:{id:ids[i]});selected.delete(ids[i]);ok++;}
+      catch(e){if(!e.data||e.status>=500){uncertain=true;break;}if(e.data.conflict)conflicts++;else failed++;}
+    }
+    actionBusy=false;await load();updateSelection();
+    setStatus(ok+' completed; '+conflicts+' conflicts skipped; '+failed+' failed.'+(uncertain?' Connection interrupted: check the library and Recycle Bin before retrying.':''),!!(failed||conflicts||uncertain));
+  }
+  async function bulkMove(){
+    if(actionBusy||busy||!selected.size)return;
+    var scope=collection==='all'?copyScope.value:collection;
+    if(!scope){setStatus('Choose whether to hide from All or move every source copy.',true);copyScope.focus();return;}
+    actionBusy=true;updateSelection();
+    var ids=Array.from(selected),preview;
+    try{preview=await post('/api/recycle/active-preview',{view:collection,scope:scope,items:ids.map(function(id){return {id:id,revision:selectedVersions[id]};})});}
+    catch(e){actionBusy=false;updateSelection();setStatus(e.message||'Could not prepare preview.',true);return;}
+    var desc=scope==='master'?'Hide these files from All only; source copies stay in their collections.':scope==='all'?'Move the captured copies from Primary, Cloud and Archive to the Recycle Bin.':'Move only the '+scope.toUpperCase()+' copies to the Recycle Bin. Other collections stay unchanged.';
+    if(!await confirmRecycle('Move selected files?',preview.files+' selected files, '+preview.copies+' captured copies. '+desc+' Existing Recycle Bin entries will not be overwritten.','Move to Recycle Bin')){actionBusy=false;updateSelection();return;}
+    var ok=0,failed=0,uncertain=false;
+    for(var i=0;i<ids.length;i++){
+      setStatus('Moving '+(i+1)+' / '+ids.length+'…');
+      try{await post('/api/recycle/active-execute',{token:preview.token,id:ids[i]});selected.delete(ids[i]);delete selectedVersions[ids[i]];ok++;}
+      catch(e){if(!e.data||e.status>=500||e.data.code==='preview_expired'){uncertain=true;break;}failed++;}
+    }
+    actionBusy=false;await load();updateSelection();
+    setStatus(ok+' files completed; '+failed+' need attention.'+(failed||uncertain?' Check the library and Recycle Bin before retrying.':''),!!(failed||uncertain));
+  }
+  document.getElementById('rbBulkMove').onclick=bulkMove;
+  document.getElementById('rbBulkRestore').onclick=function(){bulkRecycle('restore');};
+  document.getElementById('rbBulkPurge').onclick=function(){bulkRecycle('purge');};
   if(typeof MediaView!=='undefined'&&MediaView.subscribe){
     MediaView.subscribe(function(value){if(value==='text'||value==='poster')setMode(value,false);});
   }
@@ -274,12 +409,13 @@ def _page_body():
         + '<main class="rb-page">'
         '<header class="rb-head"><div><div class="rb-eyebrow">Admin workspace</div>'
         '<h1 class="rb-title">Recycle Bin</h1>'
-        '<p class="rb-sub">Deleted media records are kept here for admin restore. '
-        'They are hidden from bot searches, the web catalogue and the mini app.</p></div>'
+        '<p class="rb-sub">Choose Delete to find active files and move them to the Recycle Bin. '
+        'Choose Recycle Bin to restore entries or delete them permanently.</p></div>'
         '<div class="rb-headside"><span class="rb-count" id="rbCount">Loading…</span>'
         '<a class="rb-back back-pill-btn" href="/dashboard" onclick="return openBackNav(this,event)" onpointerenter="prefetchCatalogUrl(\'/dashboard\')" ontouchstart="prefetchCatalogUrl(\'/dashboard\')">← Back</a></div></header>'
         '<div class="rb-toolbar"><input class="rb-search" id="rbSearch" type="search" '
-        'placeholder="Search deleted file names…" autocomplete="off" aria-label="Search deleted files"></div>'
+        'placeholder="Search deleted file names…" autocomplete="off" aria-label="Search deleted files">'
+        '<select class="rb-scope" id="rbViewFilter" aria-label="File filter"><option value="delete">Delete</option><option value="bin" selected>Recycle Bin</option></select></div>'
         '<div class="rb-filters">'
         '<div class="cdd-wrap" data-filter="col" id="rbColWrap">'
         '<button type="button" class="cdd-btn" id="rbColBtn" aria-label="Collection filter: All" aria-expanded="false" aria-controls="rbColMenu">'
@@ -297,7 +433,20 @@ def _page_body():
         '<button type="button" class="cdd-item' + (mode_selected if default_mode == "poster" else "") + '" data-val="poster" data-label="🖼️ Poster">🖼️ Poster</button>'
         '<button type="button" class="cdd-item' + (mode_selected if default_mode == "text" else "") + '" data-val="text" data-label="📄 Text">📄 Text</button>'
         '</div></div></div>'
+        '<div class="rb-bulk"><button class="rb-btn" type="button" id="rbSelectAll">Select all matching pages</button><span id="rbSelected">0 selected</span><button class="rb-btn" type="button" id="rbClearSelection" disabled>Clear</button><select class="rb-scope" id="rbCopyScope" aria-label="Choose deletion scope" hidden><option value="">Choose scope</option><option value="master">Hide from All only</option><option value="all">Move all source copies</option></select><button class="rb-btn primary" type="button" id="rbBulkMove" disabled hidden>Move selected to Recycle Bin</button><button class="rb-btn restore" type="button" id="rbBulkRestore" disabled>Restore selected</button><button class="rb-btn purge" type="button" id="rbBulkPurge" disabled>Delete selected forever</button></div>'
         '<div class="rb-status" id="rbStatus" role="status" aria-live="polite"></div>'
+        '<div class="rb-conflict" id="rbConflict" role="dialog" aria-modal="true" aria-labelledby="rbConflictTitle" aria-describedby="rbConflictInfo" hidden>'
+        '<div class="rb-conflict-card"><h2 id="rbConflictTitle">File already exists</h2>'
+        '<p id="rbConflictInfo">A file with this ID already exists in <strong id="rbConflictCollection"></strong>: <strong id="rbConflictName"></strong>.</p>'
+        '<p>Replace the existing record with the Recycle Bin version, or permanently delete only the Recycle Bin entry. Other collections are not deleted.</p>'
+        '<p id="rbConflictError" class="rb-conflict-error" role="alert"></p><div class="rb-conflict-actions">'
+        '<button type="button" class="rb-btn primary" id="rbConflictReplace">Replace existing file</button>'
+        '<button type="button" class="rb-btn purge" id="rbConflictPurge">Permanently delete from Recycle Bin</button>'
+        '<button type="button" class="rb-btn" id="rbConflictCancel">Cancel</button></div></div></div>'
+        '<div class="delete-dialog" id="rbConfirm" role="dialog" aria-modal="true" aria-labelledby="rbConfirmTitle" aria-describedby="rbConfirmMessage" hidden>'
+        '<div class="delete-dialog-card"><h2 id="rbConfirmTitle"></h2><p id="rbConfirmMessage"></p>'
+        '<div class="delete-dialog-actions"><button type="button" id="rbConfirmCancel">Cancel</button>'
+        '<button type="button" class="danger" id="rbConfirmGo">Delete forever</button></div></div></div>'
         '<div class="rb-grid mode-' + default_mode + '" id="rbGrid"></div>'
         '<div class="rb-pager"><button type="button" class="rb-btn" id="rbPrev" disabled>Previous</button>'
         '<span class="rb-pageinfo" id="rbPage">Page 1</span>'
@@ -315,6 +464,206 @@ async def recycle_page(req):
     return build_page('Recycle Bin - YourX', _page_body(), '', 'recycle', role)
 
 
+# The preview captures the exact copies an admin confirmed. Tokens are short
+# lived, process-local and consumed per file so a restart or replay fails closed.
+_ACTIVE_PREVIEWS = {}
+_ACTIVE_PREVIEW_TTL = 30 * 60
+_ACTIVE_SELECTION_LIMIT = 5000
+_ACTIVE_PREVIEW_BYTES = 8 * 1024 * 1024
+
+
+def _active_query(req):
+    collection = str(req.query.get('col', 'all') or 'all').lower()
+    if collection not in ('all', 'primary', 'cloud', 'archive'):
+        raise ValueError('Invalid collection.')
+    source = 'master' if collection == 'all' else collection
+    col = recycle_db.FILE_COLLECTIONS.get(source)
+    if col is None:
+        raise ValueError('This collection is unavailable.')
+    query = str(req.query.get('q', '') or '').strip()[:120]
+    regex = re.compile(re.escape(query), re.IGNORECASE) if query else None
+    flt = {'$or': [{'file_name': regex}, {'caption': regex}]} if regex else {}
+    return source, col, flt
+
+
+def _active_revision(doc):
+    return hashlib.sha256(BSON.encode(doc)).hexdigest()
+
+
+@recycle_routes.get('/api/recycle/active-list')
+async def api_recycle_active_list(req):
+    role, _ = await get_auth(req)
+    if role != 'admin':
+        return web.json_response({'error': 'Core Admin Authorization Required!'}, status=403, dumps=fast_json)
+    try:
+        source, col, flt = _active_query(req)
+        offset = max(0, int(req.query.get('offset', 0)))
+        limit = max(1, min(int(req.query.get('limit', 24)), 100))
+        total = await col.count_documents(flt)
+        docs = await col.find(flt).sort('_id', -1).skip(offset).limit(limit).to_list(length=limit)
+        items = []
+        for doc in docs:
+            fid = doc.get('_id')
+            if not isinstance(fid, str):
+                continue  # Only string media IDs are supported by the delete API.
+            try:
+                size = get_size(doc.get('file_size') or 0)
+            except (TypeError, ValueError):
+                size = ''
+            items.append({'id': fid, 'file_name': str(doc.get('file_name') or 'Untitled file'),
+                          'collection': source, 'file_size': size, 'revision': _active_revision(doc),
+                          'group_id': str(doc.get('group_id') or ''),
+                          'thumb': '/api/thumb?file_id=' + quote(fid, safe='') + '&col=' + source})
+        return web.json_response({'total': total, 'items': items}, dumps=fast_json,
+                                 headers={'Cache-Control': 'no-store'})
+    except (TypeError, ValueError) as exc:
+        return web.json_response({'error': str(exc) or 'Invalid page.'}, status=400, dumps=fast_json)
+    except Exception:
+        return web.json_response({'error': 'Could not load active files.'}, status=503, dumps=fast_json)
+
+
+@recycle_routes.get('/api/recycle/active-select-all')
+async def api_recycle_active_select_all(req):
+    role, _ = await get_auth(req)
+    if role != 'admin':
+        return web.json_response({'error': 'Core Admin Authorization Required!'}, status=403, dumps=fast_json)
+    try:
+        _, col, flt = _active_query(req)
+        items, size = [], 0
+        async for doc in col.find(flt).limit(_ACTIVE_SELECTION_LIMIT + 1):
+            if len(items) >= _ACTIVE_SELECTION_LIMIT:
+                return web.json_response({'error': 'More than 5,000 files match. Narrow the search before selecting all.'}, status=400, dumps=fast_json)
+            if not isinstance(doc.get('_id'), str):
+                return web.json_response({'error': 'Some records have unsupported IDs; narrow the search.'}, status=400, dumps=fast_json)
+            raw = BSON.encode(doc)
+            size += len(raw)
+            if size > _ACTIVE_PREVIEW_BYTES:
+                return web.json_response({'error': 'Selection is too large. Narrow the search.'}, status=400, dumps=fast_json)
+            items.append({'id': doc['_id'], 'revision': hashlib.sha256(raw).hexdigest()})
+        return web.json_response({'items': items}, dumps=fast_json,
+                                 headers={'Cache-Control': 'no-store'})
+    except ValueError as exc:
+        return web.json_response({'error': str(exc)}, status=400, dumps=fast_json)
+    except Exception:
+        return web.json_response({'error': 'Could not select active files. Nothing was changed.'}, status=503, dumps=fast_json)
+
+
+@recycle_routes.post('/api/recycle/active-preview')
+async def api_recycle_active_preview(req):
+    role, owner = await get_auth(req)
+    if role != 'admin':
+        return web.json_response({'error': 'Core Admin Authorization Required!'}, status=403, dumps=fast_json)
+    try:
+        data = await req.json()
+        items, view, scope = data.get('items'), data.get('view'), data.get('scope')
+        if (not isinstance(items, list) or not 0 < len(items) <= _ACTIVE_SELECTION_LIMIT
+                or view not in ('all', 'primary', 'cloud', 'archive')
+                or scope not in (('all', 'master') if view == 'all' else (view,))):
+            raise ValueError('Invalid selection or scope.')
+        versions = {}
+        for item in items:
+            fid, rev = item.get('id'), item.get('revision')
+            if (not isinstance(fid, str) or not fid or len(fid) > 512 or fid in versions
+                    or not isinstance(rev, str) or not re.fullmatch(r'[0-9a-f]{64}', rev)):
+                raise ValueError('Invalid selected file.')
+            versions[fid] = rev
+        view_col = recycle_db.FILE_COLLECTIONS.get('master' if view == 'all' else view)
+        if view_col is None:
+            raise ValueError('Collection is unavailable.')
+        current, snapshot_bytes = {}, 0
+        async for doc in view_col.find({'_id': {'$in': list(versions)}}):
+            snapshot_bytes += len(BSON.encode(doc))
+            if snapshot_bytes > _ACTIVE_PREVIEW_BYTES:
+                raise ValueError('Selection is too large.')
+            current[doc['_id']] = doc
+        if len(current) != len(versions) or any(_active_revision(current[fid]) != rev for fid, rev in versions.items()):
+            return web.json_response({'error': 'Some selected files changed. Refresh and select them again; nothing was deleted.'}, status=409, dumps=fast_json)
+        targets = {fid: {} for fid in versions}
+        if scope == 'master' or view != 'all':
+            for fid, doc in current.items():
+                targets[fid][scope] = doc
+        else:
+            for name in ('primary', 'cloud', 'archive'):
+                col = recycle_db.FILE_COLLECTIONS.get(name)
+                if col is None:
+                    raise ValueError('A source collection is unavailable.')
+                async for doc in col.find({'_id': {'$in': list(versions)}}):
+                    snapshot_bytes += len(BSON.encode(doc))
+                    if snapshot_bytes > _ACTIVE_PREVIEW_BYTES:
+                        raise ValueError('Selection is too large.')
+                    targets[doc['_id']][name] = doc
+            if scope == 'all':
+                for fid, copies in targets.items():
+                    if not copies:
+                        copies['master'] = current[fid]  # orphan: preserve it in the bin
+        if any(not copies for copies in targets.values()):
+            return web.json_response({'error': 'Some selected files are no longer available. Refresh and select again.'}, status=409, dumps=fast_json)
+        now = time.monotonic()
+        for token, preview in list(_ACTIVE_PREVIEWS.items()):
+            if preview['expires'] <= now or preview['owner'] == owner:
+                _ACTIVE_PREVIEWS.pop(token, None)
+        if len(_ACTIVE_PREVIEWS) >= 20:
+            return web.json_response({'error': 'Too many active previews. Try again later.'}, status=503, dumps=fast_json)
+        token = uuid.uuid4().hex
+        _ACTIVE_PREVIEWS[token] = {'owner': owner, 'expires': now + _ACTIVE_PREVIEW_TTL,
+                                   'targets': targets, 'scope': scope}
+        return web.json_response({'success': True, 'token': token, 'files': len(targets),
+                                  'copies': sum(map(len, targets.values()))}, dumps=fast_json)
+    except (ValueError, TypeError, AttributeError):
+        return web.json_response({'error': 'Invalid or oversized selection. Select fewer files and try again.'}, status=400, dumps=fast_json)
+    except Exception:
+        return web.json_response({'error': 'Could not prepare preview. Nothing was deleted.'}, status=503, dumps=fast_json)
+
+
+@recycle_routes.post('/api/recycle/active-execute')
+async def api_recycle_active_execute(req):
+    role, owner = await get_auth(req)
+    if role != 'admin':
+        return web.json_response({'error': 'Core Admin Authorization Required!'}, status=403, dumps=fast_json)
+    try:
+        data = await req.json()
+        token, fid = data.get('token'), data.get('id')
+        preview = _ACTIVE_PREVIEWS.get(token) if isinstance(token, str) else None
+        if not preview or preview['owner'] != owner or preview['expires'] <= time.monotonic() or fid not in preview['targets']:
+            return web.json_response({'error': 'Preview expired or file already processed. Refresh before retrying.', 'code': 'preview_expired'}, status=409, dumps=fast_json)
+        copies = preview['targets'].pop(fid)  # claim before the first await; never execute twice
+        if not preview['targets']:
+            _ACTIVE_PREVIEWS.pop(token, None)
+        from web import search_api
+        failed, moved = 0, 0
+        for name, snapshot in copies.items():
+            if name == 'master':
+                ok = await recycle_db.hide_from_master(fid, deleted_by=owner, expected_doc=snapshot)
+            else:
+                ok = await recycle_db.delete_single_file(fid, name, deleted_by=owner, expected_doc=snapshot)
+            if ok:
+                moved += 1
+            else:
+                failed += 1
+            try:
+                if name == 'master' and ok:
+                    await search_api.cleanup_bot_delete_results([('master', fid)])
+                elif name != 'master' and (ok or not await recycle_db.FILE_COLLECTIONS[name].find_one({'_id': fid}, {'_id': 1})):
+                    # The record may have been deleted even if subsequent mirror
+                    # cleanup failed; still reconcile its group metadata.
+                    await search_api._cleanup_deleted_copy(fid, name)
+            except Exception:
+                failed += 1
+        if preview['scope'] == 'all':
+            for col in recycle_db.source_file_collections().values():
+                if await col.find_one({'_id': fid}, {'_id': 1}):
+                    failed += 1  # A changed, failed or newly added source remains.
+                    break
+        for name in recycle_db.FILE_COLLECTIONS:
+            search_api.thumb_cache.pop(f'{name}:{fid}', None)
+        search_api._invalidate_search_caches()
+        if failed:
+            return web.json_response({'error': 'Some copies or group cleanup could not be completed. Check the library and bin before retrying.', 'moved': moved}, status=409, dumps=fast_json)
+        return web.json_response({'success': True, 'moved': moved}, dumps=fast_json)
+    except Exception:
+        return web.json_response({'error': 'Operation interrupted. Check the library and Recycle Bin before retrying.'}, status=500, dumps=fast_json)
+
+
 @recycle_routes.get('/api/recycle/list')
 async def api_recycle_list(req):
     role, _ = await get_auth(req)
@@ -330,7 +679,11 @@ async def api_recycle_list(req):
     collection = str(req.query.get('col', 'all') or 'all').lower()
     if collection not in ('all', 'primary', 'cloud', 'archive'):
         collection = 'all'
-    total, docs = await list_recycle_files(q, offset, limit, collection)
+    try:
+        total, docs = await list_recycle_files(q, offset, limit, collection)
+    except Exception:
+        return web.json_response({'error': 'Could not load the Recycle Bin. Please try again.'},
+                                 status=503, dumps=fast_json, headers={'Cache-Control': 'no-store'})
     items = []
     for doc in docs:
         original = doc.get('original') or {}
@@ -353,6 +706,30 @@ async def api_recycle_list(req):
         })
     return web.json_response({'total': total, 'offset': offset, 'limit': limit,
                               'items': items}, dumps=fast_json,
+                             headers={'Cache-Control': 'no-store'})
+
+
+@recycle_routes.get('/api/recycle/select-all')
+async def api_recycle_select_all(req):
+    role, _ = await get_auth(req)
+    if role != 'admin':
+        return web.json_response({'error': 'Core Admin Authorization Required!'}, status=403, dumps=fast_json)
+    q = str(req.query.get('q', '') or '').strip()[:120]
+    collection = str(req.query.get('col', 'all') or 'all').lower()
+    if collection not in ('all', 'primary', 'cloud', 'archive'):
+        return web.json_response({'error': 'Invalid collection.'}, status=400, dumps=fast_json)
+    flt = {}
+    if q:
+        flt['file_name'] = re.compile(re.escape(q), re.IGNORECASE)
+    if collection != 'all':
+        flt['source_col'] = collection
+    try:
+        docs = await recycle_db.recycle_bin.find(flt, {'_id': 1}).limit(5001).to_list(length=5001)
+    except Exception:
+        return web.json_response({'error': 'Could not select entries. No entries were changed.'}, status=503, dumps=fast_json)
+    if len(docs) > 5000:
+        return web.json_response({'error': 'More than 5,000 entries match. Narrow the search before selecting all.'}, status=400, dumps=fast_json)
+    return web.json_response({'ids': [str(doc['_id']) for doc in docs]}, dumps=fast_json,
                              headers={'Cache-Control': 'no-store'})
 
 
@@ -401,16 +778,34 @@ async def api_recycle_restore(req):
         return web.json_response({'error': 'Invalid request.'}, status=400, dumps=fast_json)
     if not isinstance(data, dict):
         return web.json_response({'error': 'Invalid request.'}, status=400, dumps=fast_json)
-    result = await restore_recycle_file(str(data.get('id') or ''))
-    if not result.get('ok'):
-        return web.json_response({'error': result.get('error') or 'Could not restore.'},
-                                 status=404, dumps=fast_json)
+    replace = data.get('replace', False)
+    revision = data.get('revision')
+    if not isinstance(replace, bool) or (replace and (not isinstance(revision, str) or len(revision) != 64)):
+        return web.json_response({'error': 'Invalid replacement confirmation.'}, status=400, dumps=fast_json)
+    original = await get_recycle_original(str(data.get('id') or ''))
+    result = await restore_recycle_file(str(data.get('id') or ''), replace=replace, revision=revision)
+    # A failed operation can still have written part of a restore. Don't leave
+    # cached search results or thumbnails showing the pre-restore record.
     try:
-        from web.search_api import _invalidate_search_caches
+        from web.search_api import _invalidate_search_caches, thumb_cache, FILE_COLLECTIONS
         _invalidate_search_caches()
+        fid = (original or {}).get('_id')
+        if fid is not None:
+            prefixes = [f'{name}:{fid}' for name in FILE_COLLECTIONS]
+            for key in thumb_cache.keys():
+                if any(key == prefix or key.startswith(prefix + ':') for prefix in prefixes):
+                    thumb_cache.pop(key, None)
     except Exception:
         pass
-    return web.json_response({'success': True, 'already': bool(result.get('already')),
+    if not result.get('ok'):
+        if result.get('conflict'):
+            return web.json_response({key: result[key] for key in
+                                      ('error', 'conflict', 'collection', 'current_name', 'revision')},
+                                     status=409, dumps=fast_json)
+        status = 409 if result.get('changed') else 400
+        return web.json_response({'error': result.get('error') or 'Could not restore.'},
+                                 status=status, dumps=fast_json)
+    return web.json_response({'success': True, 'replaced': bool(result.get('replaced')),
                               'collection': result.get('collection') or ''},
                              dumps=fast_json)
 
@@ -427,9 +822,12 @@ async def api_recycle_purge(req):
         return web.json_response({'error': 'Invalid request.'}, status=400, dumps=fast_json)
     if not isinstance(data, dict):
         return web.json_response({'error': 'Invalid request.'}, status=400, dumps=fast_json)
-    if not await purge_recycle_file(str(data.get('id') or '')):
-        return web.json_response({'error': 'This item is no longer in the Recycle Bin.'},
-                                 status=404, dumps=fast_json)
+    bulk = data.get('bulk', False)
+    if not isinstance(bulk, bool):
+        return web.json_response({'error': 'Invalid deletion mode.'}, status=400, dumps=fast_json)
+    if not await purge_recycle_file(str(data.get('id') or ''), send_to_channel=not bulk):
+        return web.json_response({'error': 'This item is unavailable or another restore is in progress. Please refresh.'},
+                                 status=409, dumps=fast_json)
     return web.json_response({'success': True}, dumps=fast_json)
 
 
@@ -439,5 +837,10 @@ async def api_recycle_count(req):
     if role != 'admin':
         return web.json_response({'error': 'Core Admin Authorization Required!'},
                                  status=403, dumps=fast_json)
-    return web.json_response({'count': await recycle_file_count()}, dumps=fast_json,
+    try:
+        count = await recycle_file_count()
+    except Exception:
+        return web.json_response({'error': 'Could not count Recycle Bin entries. Please try again.'},
+                                 status=503, dumps=fast_json, headers={'Cache-Control': 'no-store'})
+    return web.json_response({'count': count}, dumps=fast_json,
                              headers={'Cache-Control': 'no-store'})

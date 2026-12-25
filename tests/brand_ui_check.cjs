@@ -82,12 +82,13 @@ async function checkBrand(logo){
    const link=page.locator(`.sb-link[href="${href}"]`);
    assert.equal(await link.locator('.sb-icon').textContent(),icon);
    assert.equal(await link.locator('.sb-icon').getAttribute('aria-hidden'),'true');
-   assert.equal(await link.locator('span').last().textContent(),name);
+   assert.equal(await link.locator('.sb-icon').isVisible(),true);
+   assert.equal(await link.locator('.sb-label').textContent(),name);
  }
  assert.ok((await page.locator('.sb-link[href="/dashboard"]').getAttribute('class')).includes('active'));
  assert.ok((await page.locator('.sb-logout').innerText()).includes('🚪'));
- await checkBrand(page.locator('.sb-logo'));
- await page.locator('#sbOverlay').click({position:{x:300,y:400}});
+ await page.locator('#hamBtn').click();
+ assert.equal(await page.locator('#hamBtn').getAttribute('aria-expanded'),'false');
  await page.goto(base+'/posts');await checkBrand(page.locator('.topbar .logo'));
  await page.goto(base+'/fixture/user-dashboard');await page.locator('#hamBtn').click();assert.equal(await page.locator('.sb-link[href="/stats"]').count(),0);
  await page.goto(base+'/miniapp');await checkIcons(page);assert.equal(await page.title(),'YourX');assert.equal(await page.locator('.tb .logo').getAttribute('aria-label'),'YourX');await checkBrand(page.locator('.tb .logo'));

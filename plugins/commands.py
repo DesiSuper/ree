@@ -254,11 +254,19 @@ async def start(client, message):
                     reply_markup=ui_keyboard(btn)
                 )
                 if PM_FILE_DELETE_TIME > 0:
+                    # Persist the file deadline before attempting the optional notice.
+                    try:
+                        await db.add_to_delete_queue(message.chat.id, msg.id, PM_FILE_DELETE_TIME)
+                    except Exception:
+                        logger.warning("Could not schedule file deletion for %s/%s", message.chat.id, msg.id, exc_info=True)
+                        try:
+                            await msg.reply("⚠️ Auto-delete could not be scheduled. Please delete this file manually.")
+                        except Exception:
+                            logger.warning("Could not warn about unscheduled file deletion", exc_info=True)
+                        return
                     del_msg = await msg.reply(
                         f"⚠️ This message will delete in {get_readable_time(PM_FILE_DELETE_TIME)}."
                     )
-
-                    await db.add_to_delete_queue(message.chat.id, msg.id, PM_FILE_DELETE_TIME)
                     await db.add_to_delete_queue(message.chat.id, del_msg.id, PM_FILE_DELETE_TIME)
 
                     temp.PM_FILES[msg.id] = {'file_msg': msg.id, 'note_msg': del_msg.id}
@@ -448,6 +456,10 @@ async def send_group_files(client, query):
         by_id = {str(doc.get("_id")): doc for doc in files if doc}
         ordered = [by_id[fid] for fid in order if fid in by_id]
         if not ordered:
+            try:
+                await client.send_message(query.message.chat.id, "❌ Could not load the group's files. They may be unavailable; please try again later.")
+            except Exception:
+                logger.warning("Could not report unavailable group files for %s", gid, exc_info=True)
             return
 
         settings = await get_settings(query.message.chat.id)
@@ -455,7 +467,7 @@ async def send_group_files(client, query):
         protect_content = settings.get("file_secure", PROTECT_CONTENT)
         target = uid
         sent = 0
-        sent_messages = []
+        scheduled = 0
 
         for file in ordered:
             fid = str(file.get("_id"))
@@ -479,7 +491,14 @@ async def send_group_files(client, query):
                 continue
             if message is not None:
                 sent += 1
-                sent_messages.append(message)
+                if PM_FILE_DELETE_TIME > 0:
+                    try:
+                        # Schedule each successful send immediately; a later send,
+                        # FloodWait or failed notice must not strand earlier files.
+                        await db.add_to_delete_queue(target, message.id, PM_FILE_DELETE_TIME)
+                        scheduled += 1
+                    except Exception:
+                        logger.warning("Could not schedule group file deletion for %s/%s", target, message.id, exc_info=True)
 
         if not sent:
             try:
@@ -491,17 +510,18 @@ async def send_group_files(client, query):
                 pass
             return
 
-        if PM_FILE_DELETE_TIME > 0 and sent_messages:
+        if PM_FILE_DELETE_TIME > 0:
+            if scheduled == sent:
+                text = (f"⚠️ Each of these {sent} files is scheduled for deletion "
+                        f"{get_readable_time(PM_FILE_DELETE_TIME)} after it was sent.")
+            else:
+                text = (f"⚠️ Auto-delete could not be scheduled for {sent - scheduled} of {sent} files. "
+                        "Please delete the sent files manually if needed.")
             try:
-                note = await client.send_message(
-                    target,
-                    f"⚠️ These {sent} files will be deleted in {get_readable_time(PM_FILE_DELETE_TIME)}.",
-                )
-                for message in sent_messages:
-                    await db.add_to_delete_queue(target, message.id, PM_FILE_DELETE_TIME)
+                note = await client.send_message(target, text)
                 await db.add_to_delete_queue(target, note.id, PM_FILE_DELETE_TIME)
-            except Exception as e:
-                logger.warning("Could not schedule bulk file deletion: %s", e)
+            except Exception:
+                logger.warning("Could not send or schedule group deletion notice", exc_info=True)
         if sent < len(order):
             try:
                 await client.send_message(

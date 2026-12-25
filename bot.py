@@ -108,8 +108,12 @@ async def process_expired_delete_tasks(bot):
             break
         except Exception as tg_err:
             d_at = task.get("delete_at")
-            now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
-            too_old = bool(d_at) and getattr(d_at, "tzinfo", None) is None and (now_utc - d_at).total_seconds() > 86400
+            if isinstance(d_at, datetime):
+                # PyMongo may return naive UTC or timezone-aware datetimes.
+                deadline = d_at.replace(tzinfo=timezone.utc) if d_at.utcoffset() is None else d_at.astimezone(timezone.utc)
+                too_old = (datetime.now(timezone.utc) - deadline).total_seconds() > 86400
+            else:
+                too_old = False
             if not too_old:
                 logger.warning(f"auto_delete failed in {chat_id}/{message_id}, will retry: {tg_err}")
                 continue

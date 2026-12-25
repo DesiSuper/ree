@@ -229,6 +229,13 @@ requirements install `tzdata` on Windows. Other environments without a system
 IANA timezone database must install the `tzdata` package separately. Auto-delete
 deadlines and the rolling login window use elapsed UTC time across DST changes.
 
+For PM and Send All deliveries, each successfully sent file is queued for
+expiration before any optional expiry notice is sent. Send All deadlines run
+from each file's delivery, rather than from completion of the entire group. If a
+queue write fails, a best-effort warning requests manual deletion; an interrupted
+process or simultaneous MongoDB and Telegram failures can still prevent a queue
+entry or warning. Real Telegram and MongoDB delivery require live verification.
+
 ## Audit and web authentication notes
 
 Audit regressions cover indexing authorization, inclusive message ranges and

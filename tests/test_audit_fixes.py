@@ -1149,6 +1149,35 @@ class SecurityHardeningTests(unittest.IsolatedAsyncioTestCase):
 
 
 class AutoDeleteStreamProtectionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_old_failed_deletions_expire_for_naive_and_aware_utc(self):
+        from datetime import datetime, timedelta, timezone
+        import bot as bot_mod
+
+        now = datetime.now(timezone.utc)
+        tasks = [
+            {'chat_id': 7, 'message_id': 1, 'delete_at': (now - timedelta(days=2)).replace(tzinfo=None)},
+            {'chat_id': 7, 'message_id': 2, 'delete_at': now - timedelta(days=2)},
+            {'chat_id': 7, 'message_id': 3, 'delete_at': now - timedelta(hours=1)},
+        ]
+
+        class Cursor:
+            def __aiter__(self):
+                self.items = iter(tasks)
+                return self
+
+            async def __anext__(self):
+                try:
+                    return next(self.items)
+                except StopIteration:
+                    raise StopAsyncIteration from None
+
+        fake_db = SimpleNamespace(get_expired_delete_tasks=AsyncMock(return_value=Cursor()),
+                                  remove_from_delete_queue=AsyncMock())
+        fake_bot = SimpleNamespace(delete_messages=AsyncMock(side_effect=RuntimeError('offline')))
+        with patch.object(bot_mod, 'db', fake_db):
+            await bot_mod.process_expired_delete_tasks(fake_bot)
+        self.assertEqual([c.args for c in fake_db.remove_from_delete_queue.await_args_list], [(7, 1), (7, 2)])
+
     async def test_active_or_recent_stream_postpones_bin_channel_deletion(self):
         import bot as bot_mod
         from web import stream_routes

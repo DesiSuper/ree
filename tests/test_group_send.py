@@ -137,6 +137,91 @@ class GroupSendTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Sent 1 of 2', client.send_message.await_args.args[1])
         self.assertNotIn((5, '7'), commands._GROUP_SEND_ACTIVE)
 
+    async def test_group_deletions_are_scheduled_even_when_notice_fails(self):
+        queue = AsyncMock()
+        client = SimpleNamespace(send_message=AsyncMock(side_effect=RuntimeError('notice unavailable')))
+        query = SimpleNamespace(data='grp#7', from_user=SimpleNamespace(id=5),
+                                message=SimpleNamespace(chat=SimpleNamespace(id=5)), answer=AsyncMock())
+        with patch.object(commands, 'PM_FILE_DELETE_TIME', 60), \
+             patch.object(commands, 'db', SimpleNamespace(add_to_delete_queue=queue)), \
+             patch.object(commands, 'get_groups_by_ids', AsyncMock(return_value=[group(['a', 'b'])])), \
+             patch.object(commands, 'get_files_by_ids', AsyncMock(return_value=files('a', 'b'))), \
+             patch.object(commands, 'get_settings', AsyncMock(return_value={})), \
+             patch.object(commands, '_send_group_media', AsyncMock(side_effect=[SimpleNamespace(id=11), SimpleNamespace(id=12)])):
+            await commands.send_group_files(client, query)
+        self.assertEqual([c.args for c in queue.await_args_list], [(5, 11, 60), (5, 12, 60)])
+
+    async def test_group_interruption_does_not_strand_earlier_sent_file(self):
+        queue = AsyncMock()
+        query = SimpleNamespace(data='grp#7', from_user=SimpleNamespace(id=5),
+                                message=SimpleNamespace(chat=SimpleNamespace(id=5)), answer=AsyncMock())
+        with patch.object(commands, 'PM_FILE_DELETE_TIME', 60), \
+             patch.object(commands, 'db', SimpleNamespace(add_to_delete_queue=queue)), \
+             patch.object(commands, 'get_groups_by_ids', AsyncMock(return_value=[group(['a', 'b'])])), \
+             patch.object(commands, 'get_files_by_ids', AsyncMock(return_value=files('a', 'b'))), \
+             patch.object(commands, 'get_settings', AsyncMock(return_value={})), \
+             patch.object(commands, '_send_group_media', AsyncMock(side_effect=[SimpleNamespace(id=11), asyncio.CancelledError()])):
+            with self.assertRaises(asyncio.CancelledError):
+                await commands.send_group_files(SimpleNamespace(), query)
+        queue.assert_awaited_once_with(5, 11, 60)
+        self.assertNotIn((5, '7'), commands._GROUP_SEND_ACTIVE)
+
+    async def test_group_partial_queue_failure_is_reported_and_other_files_queued(self):
+        queue = AsyncMock(side_effect=[RuntimeError('database offline'), None, None])
+        client = SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(id=99)))
+        query = SimpleNamespace(data='grp#7', from_user=SimpleNamespace(id=5),
+                                message=SimpleNamespace(chat=SimpleNamespace(id=5)), answer=AsyncMock())
+        with patch.object(commands, 'PM_FILE_DELETE_TIME', 60), \
+             patch.object(commands, 'db', SimpleNamespace(add_to_delete_queue=queue)), \
+             patch.object(commands, 'get_groups_by_ids', AsyncMock(return_value=[group(['a', 'b'])])), \
+             patch.object(commands, 'get_files_by_ids', AsyncMock(return_value=files('a', 'b'))), \
+             patch.object(commands, 'get_settings', AsyncMock(return_value={})), \
+             patch.object(commands, '_send_group_media', AsyncMock(side_effect=[SimpleNamespace(id=11), SimpleNamespace(id=12)])):
+            await commands.send_group_files(client, query)
+        self.assertEqual([c.args for c in queue.await_args_list], [(5, 11, 60), (5, 12, 60), (5, 99, 60)])
+        self.assertIn('could not be scheduled for 1 of 2', client.send_message.await_args.args[1])
+
+    async def test_start_schedules_file_before_sending_expiry_notice(self):
+        queue = AsyncMock()
+        sent = SimpleNamespace(id=9, reply=AsyncMock(side_effect=RuntimeError('notice unavailable')))
+        client = SimpleNamespace(send_cached_media=AsyncMock(return_value=sent))
+        message = SimpleNamespace(command=['start', 'file_5_a'], chat=SimpleNamespace(id=5, type=enums.ChatType.PRIVATE),
+                                  from_user=SimpleNamespace(id=5, mention='Admin'), delete=AsyncMock())
+        with patch.object(commands, 'ADMINS', [5]), \
+             patch.object(commands, 'PM_FILE_DELETE_TIME', 60), \
+             patch.object(commands, 'db', SimpleNamespace(is_user_exist=AsyncMock(return_value=True), add_to_delete_queue=queue)), \
+             patch.object(commands, 'get_file_details', AsyncMock(return_value=files('a')[0])), \
+             patch.object(commands, 'get_group_for_file', AsyncMock(return_value=None)), \
+             patch.object(commands, 'get_settings', AsyncMock(return_value={})):
+            await commands.start(client, message)
+        queue.assert_awaited_once_with(5, 9, 60)
+
+    async def test_start_warns_when_file_auto_delete_cannot_be_queued(self):
+        queue = AsyncMock(side_effect=RuntimeError('database offline'))
+        sent = SimpleNamespace(id=9, reply=AsyncMock())
+        client = SimpleNamespace(send_cached_media=AsyncMock(return_value=sent))
+        message = SimpleNamespace(command=['start', 'file_5_a'], chat=SimpleNamespace(id=5, type=enums.ChatType.PRIVATE),
+                                  from_user=SimpleNamespace(id=5, mention='Admin'), delete=AsyncMock())
+        with patch.object(commands, 'ADMINS', [5]), \
+             patch.object(commands, 'PM_FILE_DELETE_TIME', 60), \
+             patch.object(commands, 'db', SimpleNamespace(is_user_exist=AsyncMock(return_value=True), add_to_delete_queue=queue)), \
+             patch.object(commands, 'get_file_details', AsyncMock(return_value=files('a')[0])), \
+             patch.object(commands, 'get_group_for_file', AsyncMock(return_value=None)), \
+             patch.object(commands, 'get_settings', AsyncMock(return_value={})):
+            await commands.start(client, message)
+        queue.assert_awaited_once_with(5, 9, 60)
+        self.assertIn('could not be scheduled', sent.reply.await_args.args[0])
+
+    async def test_missing_group_files_are_reported(self):
+        client = SimpleNamespace(send_message=AsyncMock())
+        query = SimpleNamespace(data='grp#7', from_user=SimpleNamespace(id=5),
+                                message=SimpleNamespace(chat=SimpleNamespace(id=5)), answer=AsyncMock())
+        with patch.object(commands, 'get_groups_by_ids', AsyncMock(return_value=[group(['a', 'b'])])), \
+             patch.object(commands, 'get_files_by_ids', AsyncMock(return_value=[])):
+            await commands.send_group_files(client, query)
+        self.assertIn('Could not load', client.send_message.await_args.args[1])
+        self.assertNotIn((5, '7'), commands._GROUP_SEND_ACTIVE)
+
     def test_group_button_is_blue_and_skips_single_member(self):
         row = commands._group_button(group(['a', 'b'], 'series', ['a', 'b']))
         self.assertEqual(row[0].callback_data, 'grp#7')

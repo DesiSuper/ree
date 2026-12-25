@@ -93,6 +93,16 @@ class CombinedRepairTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.client.delete_messages.await_args.args[1]), 4)
         self.assertIn('repair complete', self.status.edit.await_args.args[0])
 
+    async def test_random_gap_after_each_record_is_between_three_and_five_seconds(self):
+        await self.add('first')
+        await self.add('second')
+        with patch.object(repair.random, 'uniform', return_value=4.0) as random_gap:
+            await repair.run_repair(self.client, self.run)
+        self.assertEqual(random_gap.call_count, 2)
+        self.assertTrue(all(call.args == (3.0, 5.0) for call in random_gap.call_args_list))
+        self.assertEqual([call.args for call in repair._pause.await_args_list],
+                         [(self.run, 4.0), (self.run, 4.0)])
+
     async def test_thumbnail_update_refreshes_group_cover_revision_and_cache(self):
         await self.add('covered')
         await self.groups.insert_one({'_id': 1, 'thumb_fid': 'covered', 'thumb_col': 'primary', 'thumb_revision': 'old'})

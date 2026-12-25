@@ -142,6 +142,7 @@ class CombinedRepairTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((doc['meta']['w'], doc['meta']['h']), (640, 360))
         self.assertNotIn('resolution_probe_v', doc['meta'])
         self.assertEqual((self.run.meta, self.run.probe_failed), (0, 1))
+        self.assertEqual(doc[repair._RETRY_FIELD], self.run.token)
         self.assertIn('Resolution probe failed (retry): <code>1</code>', self.status.edit.await_args.args[0])
         self.assertIn('finished with errors', self.status.edit.await_args.args[0])
         again = repair.RepairRun(status=self.status)
@@ -149,11 +150,96 @@ class CombinedRepairTests(unittest.IsolatedAsyncioTestCase):
         doc = await self.col.find_one({'_id': 'retry'})
         self.assertEqual((doc['meta']['w'], doc['meta']['h']), (1920, 1080))
         self.assertEqual(doc['meta']['resolution_probe_v'], 1)
+        self.assertNotIn(repair._RETRY_FIELD, doc)
         self.assertEqual(doc['quality_override'], 'custom')
         self.assertEqual((again.meta, again.probed, again.probe_failed), (1, 1, 0))
         final = repair.RepairRun(status=self.status)
         await repair.run_repair(self.client, final)
         self.assertEqual(final.total, 0)
+
+    async def test_new_records_across_collections_precede_previous_failures(self):
+        cloud = self.mongo.test.Cloud
+        await self.add('a-old')
+        self.client.send_cached_media.side_effect = BadRequest('unavailable')
+        with self.assertLogs('plugins.temp.repair_library_TEMP', level='WARNING'):
+            await repair.run_repair(self.client, self.run)
+        self.assertEqual((await self.col.find_one({'_id': 'a-old'}))[repair._RETRY_FIELD], self.run.token)
+
+        await self.add('z-new')
+        await cloud.insert_many([
+            {'_id': 'a-failed-cloud', 'file_ref': 'file-a-failed-cloud', 'file_name': 'Movie.mp4',
+             'file_type': 'document', repair._RETRY_FIELD: 'previous-run'},
+            {'_id': 'z-new-cloud', 'file_ref': 'file-z-new-cloud', 'file_name': 'Movie.mp4',
+             'file_type': 'document'},
+        ])
+        again = repair.RepairRun(status=self.status)
+        sent = []
+        async def send(**kwargs):
+            sent.append(kwargs['file_id'])
+            return cached(id=100 + len(sent))
+        self.client.send_cached_media.side_effect = send
+        cols = {'primary': self.col, 'cloud': cloud}
+        with patch.object(repair, 'FILE_COLLECTIONS', cols), patch.object(ia_filterdb, 'FILE_COLLECTIONS', cols):
+            await repair.run_repair(self.client, again)
+        self.assertEqual(sent, ['file-z-new', 'file-z-new-cloud', 'file-a-old', 'file-a-failed-cloud'])
+        for col, fid in ((self.col, 'z-new'), (self.col, 'a-old'), (cloud, 'z-new-cloud'), (cloud, 'a-failed-cloud')):
+            self.assertNotIn(repair._RETRY_FIELD, await col.find_one({'_id': fid}))
+
+    async def test_new_failures_are_deferred_to_next_run_not_retried_in_same_run(self):
+        await self.add('a-fails')
+        await self.add('z-new')
+        await self.add('old-retry', **{repair._RETRY_FIELD: 'previous-run'})
+        sent = []
+        async def send(**kwargs):
+            sent.append(kwargs['file_id'])
+            if kwargs['file_id'] == 'file-a-fails':
+                raise BadRequest('unavailable')
+            return cached(id=100 + len(sent))
+        self.client.send_cached_media.side_effect = send
+        with self.assertLogs('plugins.temp.repair_library_TEMP', level='WARNING'):
+            await repair.run_repair(self.client, self.run)
+        self.assertEqual(sent, ['file-a-fails', 'file-z-new', 'file-old-retry'])
+        self.assertEqual((await self.col.find_one({'_id': 'a-fails'}))[repair._RETRY_FIELD], self.run.token)
+        self.assertNotIn(repair._RETRY_FIELD, await self.col.find_one({'_id': 'old-retry'}))
+
+    async def test_failed_retry_remains_deferred_for_later_runs(self):
+        await self.add('old-retry', **{repair._RETRY_FIELD: 'previous-run'})
+        self.client.send_cached_media.side_effect = BadRequest('unavailable')
+        with self.assertLogs('plugins.temp.repair_library_TEMP', level='WARNING'):
+            await repair.run_repair(self.client, self.run)
+        self.assertEqual(self.client.send_cached_media.await_count, 1)
+        self.assertEqual((await self.col.find_one({'_id': 'old-retry'}))[repair._RETRY_FIELD], self.run.token)
+
+    async def test_already_repaired_retry_marker_is_cleared_without_sending_media(self):
+        await self.add('repaired', file_type='video', thumb_url='NO_THUMB',
+                       meta={'v': 2, 'resolution_probe_v': 1}, **{repair._RETRY_FIELD: 'previous-run'})
+        await repair.run_repair(self.client, self.run)
+        self.client.send_cached_media.assert_not_awaited()
+        self.assertNotIn(repair._RETRY_FIELD, await self.col.find_one({'_id': 'repaired'}))
+
+    async def test_interrupted_record_is_durable_and_retried_after_new_work(self):
+        await self.add('a-interrupted')
+        self.client.send_cached_media.side_effect = asyncio.CancelledError()
+        with self.assertRaises(asyncio.CancelledError):
+            await repair.run_repair(self.client, self.run)
+        self.assertEqual((await self.col.find_one({'_id': 'a-interrupted'}))[repair._RETRY_FIELD], self.run.token)
+        await self.add('z-new')
+        sent = []
+        async def send(**kwargs):
+            sent.append(kwargs['file_id'])
+            return cached(id=100 + len(sent))
+        self.client.send_cached_media.side_effect = send
+        await repair.run_repair(self.client, repair.RepairRun(status=self.status))
+        self.assertEqual(sent, ['file-z-new', 'file-a-interrupted'])
+        self.assertNotIn(repair._RETRY_FIELD, await self.col.find_one({'_id': 'a-interrupted'}))
+
+    async def test_retry_marker_write_failure_interrupts_before_telegram_send(self):
+        await self.add('unmarked')
+        with patch.object(self.col, 'update_one', AsyncMock(side_effect=RuntimeError('database offline'))), \
+             self.assertLogs('plugins.temp.repair_library_TEMP', level='ERROR'):
+            await repair.run_repair(self.client, self.run)
+        self.client.send_cached_media.assert_not_awaited()
+        self.assertIn('repair interrupted', self.status.edit.await_args.args[0])
 
     async def test_real_mp4_bytes_change_wrong_360p_chip_to_probed_1080p(self):
         import media_probe
@@ -331,6 +417,8 @@ class CombinedRepairTests(unittest.IsolatedAsyncioTestCase):
         await repair.run_repair(self.client, self.run)
         self.assertEqual(self.client.send_cached_media.await_count, 1)
         self.assertEqual(self.run.scanned, 1)
+        self.assertEqual((await self.col.find_one({'_id': 'first'}))[repair._RETRY_FIELD], self.run.token)
+        self.assertNotIn(repair._RETRY_FIELD, await self.col.find_one({'_id': 'second'}))
         self.assertIn('cancelled', self.status.edit.await_args.args[0])
         self.client.delete_messages.assert_awaited_once()
 

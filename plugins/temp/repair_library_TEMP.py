@@ -24,6 +24,8 @@ logger = logging.getLogger(__name__)
 THUMB_QUERY = {"thumb_url": {"$not": re.compile(r"^TG_ID:"), "$ne": "NO_THUMB"},
                "thumb_source": {"$ne": "web"}}
 DELETE_BATCH = 100
+# Per-collection record state survives restarts and marks interrupted work as retryable.
+_RETRY_FIELD = "_repair_retry_run"
 # A schema version only says metadata was stored, not that dimensions were
 # successfully read from the file. Re-probe older records once, including v2.
 RESOLUTION_PROBE_VERSION = 1
@@ -175,12 +177,13 @@ async def _repair_file(client, collection, doc, run, pending):
     need_meta, need_thumb = _needs_meta(doc), _needs_thumb(doc)
     need_resolution = _needs_resolution(doc)
     if not need_meta and not need_resolution and not need_thumb:
-        return
+        return True
     fid = doc.get("file_ref") or doc.get("file_id") or doc.get("_id")
     if not fid:
         run.errors += 1
-        return
+        return False
 
+    incomplete = False
     for attempt in range(4):
         msg = None
         try:
@@ -189,7 +192,7 @@ async def _repair_file(client, collection, doc, run, pending):
             except BadRequest:
                 run.errors += 1
                 logger.warning("Could not fetch cached media for %s", doc.get("_id"), exc_info=True)
-                return
+                return False
 
             media = msg_media(msg)
             if not media:
@@ -211,6 +214,7 @@ async def _repair_file(client, collection, doc, run, pending):
                     # Do not overwrite dimensions, migrate v2, or mark this video
                     # as verified when probing failed. Keep it retryable.
                     run.probe_failed += 1
+                    incomplete = True
                     logger.warning("Resolution unverified for file %s; retry repair", doc.get("_id"))
                 else:
                     marker = {"resolution_probe_v": RESOLUTION_PROBE_VERSION} if probe_needed else None
@@ -225,7 +229,7 @@ async def _repair_file(client, collection, doc, run, pending):
                 need_meta = need_resolution = False
 
             if run.stop.is_set():
-                return
+                return False
             if need_thumb:
                 thumbnail_media = getattr(msg, "video", None) or getattr(msg, "document", None)
                 thumbs = getattr(thumbnail_media, "thumbs", None) or []
@@ -250,20 +254,20 @@ async def _repair_file(client, collection, doc, run, pending):
                     result = await _update_thumb(collection, doc, {"thumb_url": f"TG_ID:{new_id}", "is_thumb_permanent": True}, run)
                     run.thumbs += bool(result.modified_count)
                 need_thumb = False
-            return
+            return not incomplete
         except FloodWait as exc:
             if attempt == 3:
                 run.errors += 1
                 logger.warning("Repair flood wait retries exhausted")
-                return
+                return False
             await _show(run, _summary(run, f"⏳ Telegram rate limit: waiting {exc.value + 10}s"))
             await _pause(run, exc.value + 10)
             if run.stop.is_set():
-                return
+                return False
         except Exception:
             run.errors += 1
             logger.warning("Repair failed for file %s", doc.get("_id"), exc_info=True)
-            return
+            return False
         finally:
             if msg is not None:
                 pending.append(msg.id)
@@ -276,28 +280,48 @@ async def run_repair(client, run):
     pending = []
     interrupted = False
     try:
-        counts = await asyncio.gather(*(col.count_documents(query) for col in FILE_COLLECTIONS.values()))
+        pending_query = {"$or": [query, {_RETRY_FIELD: {"$exists": True}}]}
+        counts = await asyncio.gather(*(col.count_documents(pending_query) for col in FILE_COLLECTIONS.values()))
         run.total = sum(counts)
         await _show(run, _summary(run, "🔄 Library repair running"))
-        for (name, collection), count in zip(FILE_COLLECTIONS.items(), counts):
-            if not count or run.stop.is_set():
-                continue
-            logger.info("Repairing collection %s", name)
-            cursor = collection.find(query, {"_id": 1, "file_ref": 1, "file_id": 1, "file_name": 1,
-                                             "file_size": 1, "file_type": 1, "meta": 1,
-                                             "thumb_url": 1, "thumb_source": 1}).sort("_id", 1)
-            try:
-                async for doc in cursor:
-                    if run.stop.is_set():
-                        break
-                    run.scanned += 1
-                    await _repair_file(client, collection, doc, run, pending)
-                    if run.scanned % 10 == 0 or run.scanned == run.total:
-                        await _show(run, _summary(run, "🔄 Library repair running"))
-                    if not run.stop.is_set():
-                        await _pause(run, random.uniform(3.0, 5.0))
-            finally:
-                await cursor.close()
+        # Complete the fresh pass over *all* collections before old failures.
+        # A record marked with this run's token must not be retried again in
+        # the same run, even if it fails in the fresh pass.
+        for retry_phase in (False, True):
+            marker_filter = ({"$exists": True, "$ne": run.token} if retry_phase
+                             else {"$exists": False})
+            phase_query = ({_RETRY_FIELD: marker_filter} if retry_phase else
+                           {"$and": [query, {_RETRY_FIELD: marker_filter}]})
+            for (name, collection), count in zip(FILE_COLLECTIONS.items(), counts):
+                if not count or run.stop.is_set():
+                    continue
+                logger.info("Repairing collection %s (%s)", name, "retry" if retry_phase else "new")
+                cursor = collection.find(phase_query, {"_id": 1, "file_ref": 1, "file_id": 1, "file_name": 1,
+                                                       "file_size": 1, "file_type": 1, "meta": 1,
+                                                       "thumb_url": 1, "thumb_source": 1}).sort("_id", 1)
+                try:
+                    async for doc in cursor:
+                        if run.stop.is_set():
+                            break
+                        # Claim before Telegram work so cancellation or a crash
+                        # also defers this record to a future run.
+                        claimed = await collection.update_one(
+                            {"_id": doc["_id"], _RETRY_FIELD: marker_filter},
+                            {"$set": {_RETRY_FIELD: run.token}})
+                        if not claimed.matched_count:
+                            continue
+                        run.scanned += 1
+                        complete = await _repair_file(client, collection, doc, run, pending)
+                        if complete:
+                            await collection.update_one(
+                                {"_id": doc["_id"], _RETRY_FIELD: run.token},
+                                {"$unset": {_RETRY_FIELD: ""}})
+                        if run.scanned % 10 == 0 or run.scanned == run.total:
+                            await _show(run, _summary(run, "🔄 Library repair running"))
+                        if not run.stop.is_set():
+                            await _pause(run, random.uniform(3.0, 5.0))
+                finally:
+                    await cursor.close()
     except asyncio.CancelledError:
         interrupted = True
         raise

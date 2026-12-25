@@ -383,8 +383,20 @@ An override still takes precedence. The initial pending count is records across
 collections; propagating a successful result may reduce the number processed.
 
 It reads Telegram media, probes video bytes, writes MongoDB, and may upload posters
-to the configured thumbnail storage channel. It can take a long time and encounter
-Telegram FloodWaits; use the Cancel button to stop after the current operation.
+to the configured thumbnail storage channel. There is a random 3–5 second pause
+after each processed record, in addition to processing time and Telegram FloodWaits;
+use Cancel to stop after the current operation.
+
+Each source/Master record is marked in MongoDB before processing. On a later run,
+new pending records from all collections are processed first; failed or interrupted
+records from earlier runs are retried afterwards. A failure in the current run is not
+retried again in that run (Telegram FloodWait retries within an individual attempt
+are unchanged). Successful records have the marker removed. If another operation has
+already repaired a marked record, the next run clears its marker without sending
+media. This ordering survives restarts but only applies to failures recorded after
+this feature is deployed; older failures have no history to distinguish them from
+new work. Marker writes must succeed, or the run stops rather than silently losing
+retry order. Records added while the scan is in progress may wait until another run.
 Inspect probe failures, other errors and cleanup counts; rerun for pending work.
 Broken or inaccessible references are left unchanged so they can be retried. A group
 cover revision failure is reported separately: the thumbnail may already be saved,

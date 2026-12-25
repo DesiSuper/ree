@@ -319,7 +319,7 @@ async def run_repair(client, run):
                         if run.scanned % 10 == 0 or run.scanned == run.total:
                             await _show(run, _summary(run, "🔄 Library repair running"))
                         if not run.stop.is_set():
-                            await _pause(run, random.uniform(3.0, 5.0))
+                            await _pause(run, random.uniform(8.0, 14.0))
                 finally:
                     await cursor.close()
     except asyncio.CancelledError:

@@ -383,7 +383,7 @@ An override still takes precedence. The initial pending count is records across
 collections; propagating a successful result may reduce the number processed.
 
 It reads Telegram media, probes video bytes, writes MongoDB, and may upload posters
-to the configured thumbnail storage channel. There is a random 3–5 second pause
+to the configured thumbnail storage channel. There is a random 8–14 second pause
 after each processed record, in addition to processing time and Telegram FloodWaits;
 use Cancel to stop after the current operation.
 

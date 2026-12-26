@@ -18,8 +18,7 @@ from aiohttp import web
 from mongomock_motor import AsyncMongoMockClient
 from database import ia_filterdb as db
 from web import search_api as api
-from web.dashboard_routes import DASHBOARD_BODY
-from web.actor_routes import ACTOR_MEDIA_SCRIPT
+from web.dashboard_routes import DASHBOARD_BODY, GROUP_ENGINE_JS
 from web import actor_routes as actor, post_routes as post, stream_routes as stream, stats_routes as stats, playlist_routes as playlist
 from bson import ObjectId
 from web.web_assets import build_page
@@ -191,12 +190,12 @@ stream.get_auth = guest_role
 
 async def actor_cards(_req):
     await cols['primary'].update_one({'_id': 'actor-file'}, {'$set': {'file_name': 'Actor file'}}, upsert=True)
-    body = ACTOR_MEDIA_SCRIPT + '''<div id="fixture-actor" class="res-grid"></div>
-    <script>
+    body = '''<div id="fixture-actor" class="res-grid"></div><script>''' + GROUP_ENGINE_JS + '''
+    var pMode='tg';
     var testActorFile={file_id:'actor-file',name:'Actor file',size:'1 MB',raw_collection:'primary',tg_thumb:'/api/thumb',gid:'11',group_num:11};
     function triggerActorSearchAjax(){}
     function showActorCard(mode,admin){var grid=document.getElementById('fixture-actor');grid.className='res-grid mode-'+mode;
-        grid.innerHTML=renderActorMediaCard(testActorFile,mode,admin);staggerCards(grid);}
+        pMode=mode;isAdminView=admin;grid.innerHTML=cardHtml(testActorFile,false);staggerCards(grid);}
     showActorCard('tg',true);
     </script>'''
     return build_page("Mock Actor Cards", body, "", "actors", "admin")

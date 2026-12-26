@@ -514,6 +514,36 @@ class RecycleBinTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(await self.recycle.find_one({'file_id': 'a'}))
         self.assertIn('Moved `1`', status.edit.await_args.args[0])
 
+    async def test_changed_copy_is_not_reported_as_deleted_for_bot_group_cleanup(self):
+        from web import search_api
+        await self._file('primary', 'a', 'Primary', group_id='7')
+        await self._file('cloud', 'a', 'Cloud', group_id='7')
+        await self._file('cloud', 'c', 'Cloud extra')
+        await self._file('primary', 'b', 'Other', group_id='7')
+        await self.groups.insert_one({'_id': '7', 'file_ids': ['a', 'b'],
+                                      'files': [{'id': 'a', 'name': 'Cloud'}, {'id': 'b', 'name': 'Other'}],
+                                      'thumb_fid': 'a', 'thumb_col': 'cloud'})
+        snapshot = await db_layer.preview_source_delete('Cloud', 'cloud')
+        original_move = db_layer._move_to_recycle
+
+        async def change_after_snapshot(*args, **kwargs):
+            ids = await original_move(*args, **kwargs)
+            await self.cols['cloud'].update_one({'_id': 'a'}, {'$set': {'caption': 'concurrent edit'}})
+            return ids
+
+        affected = []
+        with patch.object(db_layer, '_move_to_recycle', side_effect=change_after_snapshot):
+            self.assertEqual(await db_layer.execute_source_delete_preview(snapshot, cleanup_results=affected), (1, 1))
+        self.assertEqual(affected, [('cloud', 'c')])
+        self.assertIsNone(await self.cols['cloud'].find_one({'_id': 'c'}))
+        with patch.object(search_api, 'groups', self.groups), patch.object(search_api, 'FILE_COLLECTIONS', self.cols):
+            await search_api.cleanup_bot_delete_results(affected)
+            # The same live copy can appear as a candidate after an uncertain
+            # partial bulk write; reconciliation must still leave it alone.
+            await search_api.cleanup_bot_delete_results([('cloud', 'a')])
+        self.assertEqual((await self.groups.find_one({'_id': '7'}))['thumb_col'], 'cloud')
+        self.assertEqual((await self.cols['cloud'].find_one({'_id': 'a'}))['caption'], 'concurrent edit')
+
     async def test_bot_cleanup_keeps_group_if_another_source_copy_is_live(self):
         from web import search_api
         await self._file('primary', 'a', 'Primary', group_id='7')

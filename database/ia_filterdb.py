@@ -1069,22 +1069,42 @@ async def _recycle_and_delete(source_col, col, flt, *,
             ids = await _move_to_recycle(source_col, batch, deleted_by, group_snapshots=snapshots)
             failed += len(batch) - len(ids)
             if ids:
-                if collect_ids is not None:
-                    collect_ids.extend(ids)
-                if cleanup_results is not None:
-                    cleanup_results.extend((source_col, fid) for fid in ids)
                 try:
                     originals = {doc['_id']: doc for doc in batch}
                     operations = [DeleteOne({'_id': fid, '$expr': {'$eq': ['$$ROOT', {'$literal': originals[fid]}]}})
                                   for fid in ids]
                     res = await col.bulk_write(operations, ordered=False)
-                    deleted += res.deleted_count
-                    failed += len(ids) - res.deleted_count
-                    remaining = {d['_id'] async for d in col.find({'_id': {'$in': ids}}, {'_id': 1})}
-                    await _pull_master_tags([fid for fid in ids if fid not in remaining], source_col, strict=True)
                 except Exception:
+                    # An unordered write may have partially succeeded; reconcile all
+                    # candidates against live copies when the outcome is unknown.
+                    if collect_ids is not None:
+                        collect_ids.extend(ids)
+                    if cleanup_results is not None:
+                        cleanup_results.extend((source_col, fid) for fid in ids)
                     failed += len(ids)
                     logger.warning("Source deletion incomplete for %s; check bin and library", source_col, exc_info=True)
+                else:
+                    deleted += res.deleted_count
+                    failed += len(ids) - res.deleted_count
+                    try:
+                        remaining = {d['_id'] async for d in col.find({'_id': {'$in': ids}}, {'_id': 1})}
+                        gone = [fid for fid in ids if fid not in remaining]
+                    except Exception:
+                        # Preserve reconciliation after an uncertain read, too,
+                        # but do not remove source tags without verification.
+                        gone = None
+                        failed += 1
+                        logger.warning("Could not verify source deletions for %s", source_col, exc_info=True)
+                    reconcile = ids if gone is None else gone
+                    if collect_ids is not None:
+                        collect_ids.extend(reconcile)
+                    if cleanup_results is not None:
+                        cleanup_results.extend((source_col, fid) for fid in reconcile)
+                    try:
+                        await _pull_master_tags(gone or [], source_col, strict=True)
+                    except Exception:
+                        failed += 1
+                        logger.warning("Master source tag cleanup failed for %s", source_col, exc_info=True)
         except Exception:
             failed += len(batch)
             logger.warning("Could not prepare delete batch for %s", source_col, exc_info=True)
@@ -2065,34 +2085,6 @@ def build_actor_search_filter(actor_name, tags_list=None):
     reg_flt = {"$or": [{"file_name": regex}, {"caption": regex}]} if USE_CAPTION_FILTER else {"file_name": regex}
     return regex, reg_flt, all_terms
 
-
-async def get_actor_search_results(actor_name, tags_list, max_results, offset=0, collection_type="all"):
-    _, reg_flt, _ = build_actor_search_filter(actor_name, tags_list)
-    if not reg_flt:
-        return [], ""
-
-    if collection_type == "all" and _master_col() is not None:
-        collection_type = "master"
-
-    results = []
-    cols = [primary, cloud, archive] if collection_type == "all" else [COLLECTIONS.get(collection_type, primary)]
-
-    for col in cols:
-        cursor = col.find(reg_flt, FILE_PROJECTION).sort('_id', -1)
-        cursor.skip(offset).limit(max_results)
-        docs = await cursor.to_list(length=max_results)
-        if docs:
-            for doc in docs:
-                doc["file_id"] = doc["_id"]
-                doc["source_col"] = col.name.lower()
-            results.extend(docs)
-            if len(results) >= max_results:
-                results = results[:max_results]
-                break
-
-    has_more = len(results) == max_results
-    next_offset = offset + max_results if has_more else ""
-    return results, next_offset
 
 async def delete_actor_profile(actor_id):
     try:

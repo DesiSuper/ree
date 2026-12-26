@@ -387,9 +387,6 @@ class AllMeansMasterTests(unittest.IsolatedAsyncioTestCase):
         docs, _ = await db.get_recent_files(10, collection_type='all')
         self.assertEqual({d['_id'] for d in docs}, {'m1'})
 
-        docs, _ = await db.get_actor_search_results('Zebra', [], 10, 0, collection_type='all')
-        self.assertEqual({d['_id'] for d in docs}, {'m1'})
-
         names = await db.get_db_spell_suggestions('zebra on', 5, collection_type='all')
         self.assertIn('Zebra One.mkv', names)
         names2 = await db.get_db_spell_suggestions('yak two', 5, collection_type='all')

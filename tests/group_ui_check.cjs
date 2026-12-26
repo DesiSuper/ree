@@ -406,7 +406,7 @@ const assert = require('node:assert/strict');
      assert.equal(await card.getAttribute('aria-expanded'),'true');
      assert.equal(await card.locator('.text-admin-row').isVisible(),true);
    }
-   let edit=card.locator(mode==='tg'?'.poster-admin .btn-edit:not(.playlist-thumb-add)':'.text-admin-row .btn-edit:not(.playlist-thumb-add)');
+   let edit=card.locator(mode==='tg'?'.poster-admin .btn-edit:not(.playlist-thumb-add)':'.text-admin-row .btn-edit:not(.playlist-thumb-add)').first();
    await edit.click();assert.equal(await page.locator('#emName').inputValue(),'Actor file');
    await page.evaluate(()=>closeCombinedModal());
    await page.evaluate(()=>{window.__actorPlayed=0;window.openInlinePlayer=()=>window.__actorPlayed++;});

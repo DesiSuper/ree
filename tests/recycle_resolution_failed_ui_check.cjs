@@ -9,6 +9,7 @@ const assert=require('node:assert/strict');
  page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/*',r=>r.request().url().startsWith(base+'/')?r.continue():r.abort());
  await page.goto(base+'/admin/recycle');
+ assert.equal(await page.locator('#editCombinedModal').isHidden(),true);
  assert.equal(await page.locator('#rbViewFilter').inputValue(),'bin');
  await page.locator('#rbViewFilter').selectOption('failed');
  await page.locator('[data-edit-failed]').first().waitFor();

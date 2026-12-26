@@ -13,18 +13,6 @@ from web.catalog_search import CATALOG_PAGE_SIZE, catalog_page
 
 actor_routes = web.RouteTableDef()
 
-ACTOR_MEDIA_SCRIPT = r'''<script>
-var actorMediaFiles={};
-function actorPlayFile(card){var f=actorMediaFiles[card.dataset.fid];if(f)openInlinePlayer(f.file_id,f.name);}
-function actorEditFile(card){var f=actorMediaFiles[card.dataset.fid];if(f)editFile(f.file_id,f.raw_collection||'primary',encodeURIComponent(f.name||'').replace(/'/g,'%27'),encodeURIComponent(f.caption||'').replace(/'/g,'%27'));}
-function actorDeleteFile(card){var f=actorMediaFiles[card.dataset.fid];if(f)deleteFile(f.file_id,f.raw_collection||'primary');}
-function renderActorMediaCard(f,mode,isAdmin){
-    actorMediaFiles[f.file_id]=f;
-    var actions=isAdmin?`<button class="btn-edit" onclick="event.stopPropagation();actorEditFile(this.closest('.file-card'))">&#9999; Edit</button><button class="btn-del" onclick="event.stopPropagation();actorDeleteFile(this.closest('.file-card'))">&#128465; Delete</button>`:'';
-    return renderMediaFile(f,mode,{admin:isAdmin,actions:actions,play:"actorPlayFile(this.closest('.file-card'))"});
-}
-</script><style>.poster-top{flex-wrap:wrap;align-content:flex-start}</style>'''
-
 @actor_routes.get('/actors')
 async def actors_directory_page(req):
     role, tg_id = await get_auth(req)

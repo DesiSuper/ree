@@ -2415,6 +2415,10 @@ async def cleanup_bot_delete_results(affected):
                     continue
                 async for doc in col.find({'_id': {'$in': batch}}, {'file_name': 1}):
                     remaining.setdefault(doc['_id'], (name, doc))
+                    # A partial or uncertain delete may leave this exact copy
+                    # live; it must not be treated as a removed thumbnail source.
+                    by_id[doc['_id']].discard(name)
+            batch = [fid for fid in batch if by_id[fid]]
             pull = [fid for fid in batch if 'master' in by_id[fid] or fid not in remaining]
             for fid in batch:
                 if fid not in remaining or 'master' in by_id[fid]:

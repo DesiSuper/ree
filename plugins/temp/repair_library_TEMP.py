@@ -13,7 +13,7 @@ from pymongo.errors import AutoReconnect, CursorNotFound
 from keyboards import ui_button, ui_keyboard
 
 from database.ia_filterdb import (
-    FILE_COLLECTIONS, META_SCHEMA_VERSION, apply_media_meta_update, groups,
+    FILE_COLLECTIONS, META_SCHEMA_VERSION, RESOLUTION_FAILURE_FIELD, apply_media_meta_update, groups,
     build_meta_migration_query, msg_media, propagate_file_fields,
 )
 from info import ADMINS, BIN_CHANNEL, LOG_CHANNEL, MEDIA_STORAGE_CHANNEL
@@ -30,7 +30,7 @@ REPAIR_PAGE_SIZE = 25
 REPAIR_PAGE_ATTEMPTS = 3
 _REPAIR_PROJECTION = {"_id": 1, "file_ref": 1, "file_id": 1, "file_name": 1,
                       "file_size": 1, "file_type": 1, "meta": 1,
-                      "thumb_url": 1, "thumb_source": 1}
+                      "thumb_url": 1, "thumb_source": 1, RESOLUTION_FAILURE_FIELD: 1}
 # Per-collection record state survives restarts and marks interrupted work as retryable.
 _RETRY_FIELD = "_repair_retry_run"
 # A schema version only says metadata was stored, not that dimensions were
@@ -40,6 +40,7 @@ _VIDEO_FILENAME = re.compile(r"(?:\.|\s)(?:" + "|".join(sorted(re.escape(ext[1:]
 RESOLUTION_QUERY = {"$and": [
     {"meta.resolution_probe_v": {"$ne": RESOLUTION_PROBE_VERSION}},
     {"$or": [
+        {RESOLUTION_FAILURE_FIELD: True},
         {"file_type": {"$in": ["video", "animation", "videonote", "video_note"]}},
         {"meta.mime": {"$regex": r"^video/", "$options": "i"}},
         {"file_name": _VIDEO_FILENAME},
@@ -88,7 +89,8 @@ def _needs_resolution(doc):
     if meta.get("resolution_probe_v") == RESOLUTION_PROBE_VERSION:
         return False
     mime = str(meta.get("mime") or "").lower()
-    return (doc.get("file_type") in ("video", "animation", "videonote", "video_note")
+    return (doc.get(RESOLUTION_FAILURE_FIELD) is True
+            or doc.get("file_type") in ("video", "animation", "videonote", "video_note")
             or mime.startswith("video/") or bool(_VIDEO_FILENAME.search(str(doc.get("file_name") or ""))))
 
 
@@ -206,7 +208,8 @@ async def _repair_file(client, collection, doc, run, pending):
                 raise RuntimeError("Cached message did not contain media")
             if need_meta or need_resolution:
                 probed = {}
-                probe_needed = should_probe_media(media, doc.get("file_name", ""))
+                probe_needed = (doc.get(RESOLUTION_FAILURE_FIELD) is True
+                                or should_probe_media(media, doc.get("file_name", "")))
                 if probe_needed:
                     try:
                         probed = await probe_telegram_file(
@@ -222,12 +225,17 @@ async def _repair_file(client, collection, doc, run, pending):
                     # as verified when probing failed. Keep it retryable.
                     run.probe_failed += 1
                     incomplete = True
+                    guard = {"meta.resolution_probe_v": {"$ne": RESOLUTION_PROBE_VERSION}}
+                    await collection.update_one({"_id": doc["_id"], **guard},
+                                                {"$set": {RESOLUTION_FAILURE_FIELD: True}})
+                    await propagate_file_fields(doc["_id"], set_fields={RESOLUTION_FAILURE_FIELD: True},
+                                                guard=guard, skip_collections=[collection], strict=True)
                     logger.warning("Resolution unverified for file %s; retry repair", doc.get("_id"))
                 else:
                     marker = {"resolution_probe_v": RESOLUTION_PROBE_VERSION} if probe_needed else None
                     await apply_media_meta_update(collection, doc["_id"], media,
                                                   current_type=doc.get("file_type"), probed=probed or None,
-                                                  extra_meta=marker)
+                                                  extra_meta=marker, clear_resolution_failure=probe_needed)
                     run.meta += 1
                     _invalidate_search_caches()
                     if probe_needed:

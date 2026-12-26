@@ -905,6 +905,7 @@ async function saveAllChanges(){
 }
 
 function refreshGridAfterEdit() {
+    if(typeof window.recycleRefreshAfterEdit==='function')return window.recycleRefreshAfterEdit();
     if(typeof doSearch==='function')return doSearch(curOff,true,true);
     if(typeof triggerActorSearchAjax==='function')return triggerActorSearchAjax(true);
     window.location.reload();

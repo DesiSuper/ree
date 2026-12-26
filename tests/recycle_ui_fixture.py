@@ -24,6 +24,7 @@ db.COLLECTIONS = {**cols, 'actors': store.Actors}
 db.recycle_bin = store.RecycleBin
 db.groups = store.QualityGroups
 search_api.FILE_COLLECTIONS = cols
+search_api.COLLECTIONS = db.COLLECTIONS
 search_api.groups = db.groups
 
 
@@ -32,6 +33,7 @@ async def admin(_req):
 
 
 recycle.get_auth = admin
+search_api.get_user_role = admin
 
 # One transient failure exercises the browser's retry of a partially restored file.
 _original_mirror = db._restore_source_mirror
@@ -51,6 +53,15 @@ db._restore_source_mirror = _fixture_mirror
 
 async def seed(_app):
     await db.recycle_bin.create_index([('source_col', 1), ('file_id', 1)], unique=True)
+    if os.environ.get('RESOLUTION_FAILED_FIXTURE') == '1':
+        for index in range(26):
+            fid = 'failed%02d' % index
+            doc = {'_id': fid, 'file_name': 'Failed <film> %02d' % index,
+                   'caption': 'Tag & quote "yes"', 'file_ref': 'ref', 'file_type': 'video',
+                   db.RESOLUTION_FAILURE_FIELD: True}
+            await cols['primary'].insert_one(doc)
+            await cols['master'].insert_one({**doc, 'sources': ['primary']})
+        return
     if os.environ.get('ACTIVE_BULK_FIXTURE') == '1':
         for index in range(30):
             fid = 'active%02d' % index
@@ -100,6 +111,7 @@ async def state(_req):
 
 app = web.Application()
 app.add_routes(recycle.recycle_routes)
+app.add_routes(search_api.search_routes)
 app.router.add_get('/fixture/state', state)
 app.on_startup.append(seed)
 web.run_app(app, host='0.0.0.0', port=int(os.environ.get('ALL2_UI_PORT', '8779')), print=None)

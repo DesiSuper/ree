@@ -333,6 +333,9 @@ def media_true_type(media):
             return real
     return obj_type
 
+RESOLUTION_FAILURE_FIELD = "_resolution_probe_failure"
+
+
 def build_meta_migration_query():
     return {
         "$and": [
@@ -347,7 +350,8 @@ def build_meta_migration_query():
         ],
     }
 
-async def apply_media_meta_update(col, file_id, media, current_type=None, probed=None, *, extra_meta=None):
+async def apply_media_meta_update(col, file_id, media, current_type=None, probed=None, *, extra_meta=None,
+                                  clear_resolution_failure=False):
     meta = build_media_meta(media, probed)
     set_payload = {f"meta.{k}": v for k, v in meta.items()}
     if extra_meta:
@@ -371,12 +375,15 @@ async def apply_media_meta_update(col, file_id, media, current_type=None, probed
         if true_type != current_type:
             set_payload["file_type"] = true_type
 
+    unset_fields = ["meta.err"]
+    if clear_resolution_failure:
+        unset_fields.append(RESOLUTION_FAILURE_FIELD)
     await col.update_one(
         {"_id": file_id},
-        {"$set": set_payload, "$unset": {"meta.err": ""}},
+        {"$set": set_payload, "$unset": {key: "" for key in unset_fields}},
     )
     await propagate_file_fields(file_id, set_fields=set_payload,
-                                unset_fields=["meta.err"], skip_collections=[col])
+                                unset_fields=unset_fields, skip_collections=[col])
     return meta
 
 

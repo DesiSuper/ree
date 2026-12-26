@@ -588,3 +588,11 @@ For active-file browser coverage start `ACTIVE_BULK_FIXTURE=1 ALL2_UI_PORT=8779
 .venv/bin/python tests/recycle_ui_fixture.py` and run
 `ALL2_UI_URL=http://127.0.0.1:8779 NODE_PATH=/path/to/node_modules
 CHROMIUM_PATH=/path/to/chromium node tests/recycle_active_bulk_ui_check.cjs`.
+
+Resolution Failed in the Recycle Bin is an admin-only, searchable view of active
+records whose resolution probes failed after this feature was deployed. It uses
+the main file editor and does not offer Recycle Bin bulk actions. Older failure
+counters did not retain file IDs and cannot be reconstructed. Editing quality,
+name, caption or artwork does not verify the resolution. A later successful
+repair probe clears the marker; failed records remain eligible for later runs.
+The All collection is the Master catalog, as in the active Delete view.

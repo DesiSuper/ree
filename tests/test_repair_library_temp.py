@@ -317,6 +317,10 @@ class CombinedRepairTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('resolution_probe_v', doc['meta'])
         self.assertEqual((self.run.meta, self.run.probe_failed), (0, 1))
         self.assertEqual(doc[repair._RETRY_FIELD], self.run.token)
+        self.assertIs(doc[repair.RESOLUTION_FAILURE_FIELD], True)
+        # An editor override or a name change is not a successful probe.
+        await self.col.update_one({'_id': 'retry'}, {'$set': {'file_name': 'renamed', 'file_type': 'document', 'meta.mime': 'application/octet-stream', 'quality_override': '4K'}})
+        self.assertTrue(repair._needs_resolution(await self.col.find_one({'_id': 'retry'})))
         self.assertIn('Resolution probe failed (retry): <code>1</code>', self.status.edit.await_args.args[0])
         self.assertIn('finished with errors', self.status.edit.await_args.args[0])
         again = repair.RepairRun(status=self.status)
@@ -325,11 +329,33 @@ class CombinedRepairTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((doc['meta']['w'], doc['meta']['h']), (1920, 1080))
         self.assertEqual(doc['meta']['resolution_probe_v'], 1)
         self.assertNotIn(repair._RETRY_FIELD, doc)
-        self.assertEqual(doc['quality_override'], 'custom')
+        self.assertEqual(doc['quality_override'], '4K')
+        self.assertNotIn(repair.RESOLUTION_FAILURE_FIELD, doc)
         self.assertEqual((again.meta, again.probed, again.probe_failed), (1, 1, 0))
         final = repair.RepairRun(status=self.status)
         await repair.run_repair(self.client, final)
         self.assertEqual(final.total, 0)
+
+    async def test_resolution_failure_propagates_to_copies_but_not_verified_records(self):
+        cloud, master = self.mongo.test.Cloud, self.mongo.test.Master
+        await self.add('f', thumb_url='NO_THUMB')
+        await cloud.insert_one({'_id': 'f', 'meta': {'resolution_probe_v': 1}})
+        await master.insert_one({'_id': 'f', 'file_type': 'document', 'thumb_url': 'NO_THUMB'})
+        copies = {'primary': self.col, 'cloud': cloud, 'master': master}
+        with patch.object(repair, 'FILE_COLLECTIONS', copies), \
+             patch.object(ia_filterdb, 'FILE_COLLECTIONS', copies), \
+             patch.object(repair, 'probe_telegram_file', AsyncMock(return_value={})), \
+             self.assertLogs('plugins.temp.repair_library_TEMP', level='WARNING'):
+            await repair._repair_file(self.client, self.col, await self.col.find_one({'_id': 'f'}), self.run, [])
+        self.assertTrue((await self.col.find_one({'_id': 'f'}))[repair.RESOLUTION_FAILURE_FIELD])
+        self.assertTrue((await master.find_one({'_id': 'f'}))[repair.RESOLUTION_FAILURE_FIELD])
+        self.assertNotIn(repair.RESOLUTION_FAILURE_FIELD, await cloud.find_one({'_id': 'f'}))
+        with patch.object(repair, 'FILE_COLLECTIONS', copies), patch.object(ia_filterdb, 'FILE_COLLECTIONS', copies):
+            await repair._repair_file(self.client, self.col, await self.col.find_one({'_id': 'f'}), self.run, [])
+        for col in copies.values():
+            doc = await col.find_one({'_id': 'f'})
+            self.assertNotIn(repair.RESOLUTION_FAILURE_FIELD, doc)
+            self.assertEqual(doc['meta']['resolution_probe_v'], 1)
 
     async def test_new_records_across_collections_precede_previous_failures(self):
         cloud = self.mongo.test.Cloud

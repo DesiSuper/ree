@@ -73,6 +73,27 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
         await self.client.close()
         self.mongo.close()
 
+    async def test_file_edits_and_thumbnail_do_not_clear_resolution_failure(self):
+        marker = db.RESOLUTION_FAILURE_FIELD
+        await self.cols['primary'].insert_one({'_id': 'failed', 'file_name': 'Old', 'caption': 'Old tag',
+                                               'file_ref': 'ref', marker: True})
+        response = await self.client.post('/api/edit_name', json={
+            'file_id': 'failed', 'collection': 'primary', 'target_collection': 'primary',
+            'new_name': 'New name', 'add_caption': 'New caption', 'quality_override': '4K'})
+        self.assertEqual(response.status, 200, await response.text())
+        form = FormData()
+        form.add_field('file_id', 'failed')
+        form.add_field('collection', 'primary')
+        form.add_field('image', b'poster', filename='poster.jpg', content_type='image/jpeg')
+        with patch.object(api, 'MEDIA_STORAGE_CHANNEL', -1003):
+            response = await self.client.post('/api/upload_thumb', data=form)
+        self.assertEqual(response.status, 200, await response.text())
+        doc = await self.cols['primary'].find_one({'_id': 'failed'})
+        self.assertEqual((doc['file_name'], doc['caption'], doc['quality_override']), ('New name', 'New caption', '4K'))
+        self.assertEqual(doc['thumb_url'], 'TG_ID:same-photo')
+        self.assertIs(doc[marker], True)
+        self.assertNotIn('resolution_probe_v', doc.get('meta', {}))
+
     async def test_post_group_import_orders_series_and_preserves_custom_labels(self):
         await self.groups.insert_one({'_id': '23', 'name': 'Example Series', 'group_type': 'series',
             'file_ids': ['e2', 'e1', 'missing'], 'episode_order': ['e1', 'e2', 'missing'],

@@ -940,8 +940,29 @@ class RecycleActiveBulkTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await self.cols['cloud'].find_one({'_id': 'a'}))['master_hidden'])
         self.assertIsNotNone(await self.bin.find_one({'source_col': 'master'}))
 
+    async def test_resolution_failed_list_search_pagination_and_collection(self):
+        marker = db_layer.RESOLUTION_FAILURE_FIELD
+        for i in range(3):
+            await self.cols['primary'].insert_one({'_id': str(i), 'file_name': 'Film ' + str(i), 'caption': 'Find me', marker: True})
+        await self.cols['primary'].insert_one({'_id': 'ok', 'file_name': 'Film ok', 'caption': 'Find me'})
+        await self.cols['cloud'].insert_one({'_id': 'cloud', 'file_name': 'Other', marker: True})
+        await self.cols['master'].insert_one({'_id': '1', 'file_name': 'Master', marker: True})
+        response = await self.client.get('/api/recycle/resolution-failed', params={'col': 'primary', 'q': 'find me', 'limit': 2, 'offset': 1})
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.headers['Cache-Control'], 'no-store')
+        data = await response.json()
+        self.assertEqual(data['total'], 3)
+        self.assertEqual([x['id'] for x in data['items']], ['1', '0'])
+        self.assertEqual(data['items'][0]['caption'], 'Find me')
+        all_data = await (await self.client.get('/api/recycle/resolution-failed')).json()
+        self.assertEqual([x['id'] for x in all_data['items']], ['1'])
+        cloud = await (await self.client.get('/api/recycle/resolution-failed', params={'col': 'cloud'})).json()
+        self.assertEqual([x['id'] for x in cloud['items']], ['cloud'])
+        self.assertEqual((await self.client.get('/api/recycle/resolution-failed', params={'col': 'bad'})).status, 400)
+
     async def test_non_admin_cannot_select_preview_or_execute(self):
         self.auth.return_value = ('user', 2)
+        self.assertEqual((await self.client.get('/api/recycle/resolution-failed')).status, 403)
         self.assertEqual((await self.client.get('/api/recycle/active-list')).status, 403)
         self.assertEqual((await self.client.get('/api/recycle/active-select-all')).status, 403)
         self.assertEqual((await self._preview([])).status, 403)

@@ -55,7 +55,7 @@ _CSS = """<style>
 .rb-btn.primary:hover{background:var(--accent-hover);border-color:var(--accent-hover);color:#fff}
 .rb-status{min-height:20px;font-size:12px;line-height:1.5;color:var(--muted);margin:4px 2px 12px}
 .rb-status.error{color:#e75a64}
-.rb-bulk{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0 12px}.rb-bulk span{font-size:12px;color:var(--muted)}.rb-select{display:flex;align-items:center;gap:5px;font-size:12px;font-weight:700;color:var(--text);padding:5px}.rb-select input{accent-color:var(--accent);width:18px;height:18px}.rb-bulk button:disabled{opacity:.5;cursor:not-allowed}
+.rb-bulk{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0 12px}.rb-bulk[hidden]{display:none}.rb-bulk span{font-size:12px;color:var(--muted)}.rb-select{display:flex;align-items:center;gap:5px;font-size:12px;font-weight:700;color:var(--text);padding:5px}.rb-select input{accent-color:var(--accent);width:18px;height:18px}.rb-bulk button:disabled{opacity:.5;cursor:not-allowed}
 .rb-grid{display:grid;grid-template-columns:1fr;gap:10px}
 @media(min-width:720px){.rb-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(min-width:1120px){.rb-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
@@ -188,8 +188,14 @@ _JS = """<script>
     var id=esc(item.id),name=esc(item.file_name||'Untitled file'),col=esc(String(item.collection||'').toUpperCase());
     return '<article class="rb-card" data-id="'+id+'"><label class="rb-select"><input type="checkbox" data-select-id="'+id+'" '+(selected.has(item.id)?'checked':'')+' aria-label="Select '+name+'">Select</label><div class="rb-active-thumb"><img src="'+esc(item.thumb||'')+'" alt="" loading="lazy"></div><div class="rb-body"><span class="rb-name">'+name+'</span><div class="rb-meta"><span class="rb-chip">'+col+'</span>'+(item.file_size?'<span class="rb-chip">'+esc(item.file_size)+'</span>':'')+'</div></div></article>';
   }
+  function failedCard(item){
+    var id=esc(item.id),name=esc(item.file_name||'Untitled file');
+    return '<article class="rb-card" data-id="'+id+'"><div class="rb-active-thumb"><img src="'+esc(item.thumb||'')+'" alt="" loading="lazy"></div><div class="rb-body"><span class="rb-name">'+name+'</span><div class="rb-meta"><span class="rb-chip">'+esc(String(item.collection||'').toUpperCase())+'</span>'+(item.file_size?'<span class="rb-chip">'+esc(item.file_size)+'</span>':'')+'</div><button type="button" class="rb-btn" data-edit-failed data-id="'+id+'" data-col="'+esc(item.collection)+'" data-name="'+name+'" data-caption="'+esc(item.caption||'')+'">Edit file</button></div></article>';
+  }
   function clearSelection(){selected.clear();selectedVersions={};grid.querySelectorAll('[data-select-id]').forEach(function(c){c.checked=false;});updateSelection();}
   function updateSelection(){
+    document.getElementById('rbBulk').hidden=viewMode==='failed';
+    document.getElementById('rbFailedHelp').hidden=viewMode!=='failed';
     document.getElementById('rbSelected').textContent=selected.size+' selected';
     ['rbBulkRestore','rbBulkPurge','rbBulkMove','rbClearSelection'].forEach(function(id){document.getElementById(id).disabled=!selected.size||actionBusy;});
     document.getElementById('rbBulkRestore').hidden=viewMode!=='bin';document.getElementById('rbBulkPurge').hidden=viewMode!=='bin';
@@ -201,9 +207,10 @@ _JS = """<script>
   async function load(){
     if(busy){pending=true;return;}
     busy=true;pending=false;
-    var loadingView=viewMode;setStatus(viewMode==='bin'?'Loading Recycle Bin…':'Loading active files…');prev.disabled=true;next.disabled=true;
+    var loadingView=viewMode;setStatus(viewMode==='bin'?'Loading Recycle Bin…':viewMode==='failed'?'Loading resolution failures…':'Loading active files…');prev.disabled=true;next.disabled=true;
     try{
-      var r=await fetch((loadingView==='bin'?'/api/recycle/list':'/api/recycle/active-list')+'?offset='+offset+'&limit='+limit+'&q='+encodeURIComponent(query)+'&col='+encodeURIComponent(collection),{cache:'no-store'});
+      var endpoint=loadingView==='bin'?'/api/recycle/list':loadingView==='failed'?'/api/recycle/resolution-failed':'/api/recycle/active-list';
+      var r=await fetch(endpoint+'?offset='+offset+'&limit='+limit+'&q='+encodeURIComponent(query)+'&col='+encodeURIComponent(collection),{cache:'no-store'});
       var d=await r.json();
       if(loadingView!==viewMode){pending=true;return;}
       if(!r.ok)throw new Error(d.error||'Could not load files.');
@@ -211,7 +218,7 @@ _JS = """<script>
       visibleVersions={};if(loadingView==='delete')(d.items||[]).forEach(function(item){visibleVersions[item.id]=item.revision;});
       count.textContent=total+(total===1?' item':' items');
       page.textContent='Page '+(Math.floor(offset/limit)+1);
-      grid.innerHTML=(d.items&&d.items.length)?d.items.map(loadingView==='bin'?card:activeCard).join(''):'<div class="rb-empty"><b>'+(query||collection!=='all'?'No files match these filters':loadingView==='bin'?'Recycle Bin is empty':'No active files')+'</b>'+(loadingView==='bin'?'Deleted files will appear here for admin restore.':'Search for active files to move to the Recycle Bin.')+'</div>';
+      grid.innerHTML=(d.items&&d.items.length)?d.items.map(loadingView==='bin'?card:loadingView==='failed'?failedCard:activeCard).join(''):'<div class="rb-empty"><b>'+(query||collection!=='all'?'No files match these filters':loadingView==='bin'?'Recycle Bin is empty':loadingView==='failed'?'No recorded resolution failures':'No active files')+'</b>'+(loadingView==='bin'?'Deleted files will appear here for admin restore.':loadingView==='failed'?'Failures recorded by repair will appear here.':'Search for active files to move to the Recycle Bin.')+'</div>';
       prev.disabled=offset<=0;next.disabled=offset+limit>=total;updateSelection();
       setStatus('');
     }catch(e){setStatus(e.message||'Could not load the Recycle Bin.',true);grid.innerHTML='';}
@@ -286,6 +293,12 @@ _JS = """<script>
   grid.addEventListener('change',function(event){var box=event.target.closest('[data-select-id]');if(!box)return;if(box.checked){selected.add(box.dataset.selectId);if(viewMode==='delete')selectedVersions[box.dataset.selectId]=visibleVersions[box.dataset.selectId];}else{selected.delete(box.dataset.selectId);delete selectedVersions[box.dataset.selectId];}updateSelection();});
   grid.addEventListener('click',async function(event){
     closeFilterMenus();
+    var edit=event.target.closest('[data-edit-failed]');
+    if(edit&&viewMode==='failed'){
+      event.preventDefault();
+      if(typeof editFile==='function')editFile(edit.dataset.id,edit.dataset.col,encodeURIComponent(edit.dataset.name||''),encodeURIComponent(edit.dataset.caption||''));
+      return;
+    }
     var trigger=event.target.closest('[data-menu]');
     if(trigger){event.preventDefault();event.stopPropagation();toggleMenu(trigger.closest('.rb-card'),trigger);return;}
     var name=event.target.closest('[data-play]');
@@ -351,8 +364,9 @@ _JS = """<script>
   next.addEventListener('click',function(){if(!busy&&offset+limit<total){offset+=limit;load();}});
   document.getElementById('rbClearSelection').onclick=clearSelection;
   viewFilter.addEventListener('change',function(){viewMode=viewFilter.value;clearSelection();offset=0;copyScope.value='';search.placeholder=viewMode==='bin'?'Search deleted file names…':'Search active names or captions…';search.setAttribute('aria-label',viewMode==='bin'?'Search deleted files':'Search active files');updateSelection();load();});
+  window.recycleRefreshAfterEdit=function(){load();};
   document.getElementById('rbSelectAll').onclick=async function(){
-    if(busy||actionBusy)return;if(search.value.trim()!==query){setStatus('Wait for the current search to finish.',true);return;}actionBusy=true;updateSelection();setStatus('Selecting all matching entries…');
+    if(viewMode==='failed'||busy||actionBusy)return;if(search.value.trim()!==query){setStatus('Wait for the current search to finish.',true);return;}actionBusy=true;updateSelection();setStatus('Selecting all matching entries…');
     try{var r=await fetch((viewMode==='bin'?'/api/recycle/select-all':'/api/recycle/active-select-all')+'?q='+encodeURIComponent(query)+'&col='+encodeURIComponent(collection),{cache:'no-store'}),d=await r.json();if(!r.ok)throw new Error(d.error||'Selection failed.');selectedVersions={};if(viewMode==='bin')selected=new Set(d.ids);else{selected=new Set((d.items||[]).map(function(i){selectedVersions[i.id]=i.revision;return i.id;}));}grid.querySelectorAll('[data-select-id]').forEach(function(c){c.checked=selected.has(c.dataset.selectId);});setStatus(selected.size+' entries selected across all pages.');}
     catch(e){setStatus(e.message||'Selection failed.',true);}finally{actionBusy=false;updateSelection();}
   };
@@ -415,7 +429,8 @@ def _page_body():
         '<a class="rb-back back-pill-btn" href="/dashboard" onclick="return openBackNav(this,event)" onpointerenter="prefetchCatalogUrl(\'/dashboard\')" ontouchstart="prefetchCatalogUrl(\'/dashboard\')">← Back</a></div></header>'
         '<div class="rb-toolbar"><input class="rb-search" id="rbSearch" type="search" '
         'placeholder="Search deleted file names…" autocomplete="off" aria-label="Search deleted files">'
-        '<select class="rb-scope" id="rbViewFilter" aria-label="File filter"><option value="delete">Delete</option><option value="bin" selected>Recycle Bin</option></select></div>'
+        '<select class="rb-scope" id="rbViewFilter" aria-label="File filter"><option value="delete">Delete</option><option value="bin" selected>Recycle Bin</option><option value="failed">Resolution Failed</option></select></div>'
+        '<p class="rb-sub" id="rbFailedHelp" hidden>Only failures recorded after this feature was deployed are shown. Editing quality does not verify resolution; a successful repair probe clears the failure.</p>'
         '<div class="rb-filters">'
         '<div class="cdd-wrap" data-filter="col" id="rbColWrap">'
         '<button type="button" class="cdd-btn" id="rbColBtn" aria-label="Collection filter: All" aria-expanded="false" aria-controls="rbColMenu">'
@@ -433,7 +448,7 @@ def _page_body():
         '<button type="button" class="cdd-item' + (mode_selected if default_mode == "poster" else "") + '" data-val="poster" data-label="🖼️ Poster">🖼️ Poster</button>'
         '<button type="button" class="cdd-item' + (mode_selected if default_mode == "text" else "") + '" data-val="text" data-label="📄 Text">📄 Text</button>'
         '</div></div></div>'
-        '<div class="rb-bulk"><button class="rb-btn" type="button" id="rbSelectAll">Select all matching pages</button><span id="rbSelected">0 selected</span><button class="rb-btn" type="button" id="rbClearSelection" disabled>Clear</button><select class="rb-scope" id="rbCopyScope" aria-label="Choose deletion scope" hidden><option value="">Choose scope</option><option value="master">Hide from All only</option><option value="all">Move all source copies</option></select><button class="rb-btn primary" type="button" id="rbBulkMove" disabled hidden>Move selected to Recycle Bin</button><button class="rb-btn restore" type="button" id="rbBulkRestore" disabled>Restore selected</button><button class="rb-btn purge" type="button" id="rbBulkPurge" disabled>Delete selected forever</button></div>'
+        '<div class="rb-bulk" id="rbBulk"><button class="rb-btn" type="button" id="rbSelectAll">Select all matching pages</button><span id="rbSelected">0 selected</span><button class="rb-btn" type="button" id="rbClearSelection" disabled>Clear</button><select class="rb-scope" id="rbCopyScope" aria-label="Choose deletion scope" hidden><option value="">Choose scope</option><option value="master">Hide from All only</option><option value="all">Move all source copies</option></select><button class="rb-btn primary" type="button" id="rbBulkMove" disabled hidden>Move selected to Recycle Bin</button><button class="rb-btn restore" type="button" id="rbBulkRestore" disabled>Restore selected</button><button class="rb-btn purge" type="button" id="rbBulkPurge" disabled>Delete selected forever</button></div>'
         '<div class="rb-status" id="rbStatus" role="status" aria-live="polite"></div>'
         '<div class="rb-conflict" id="rbConflict" role="dialog" aria-modal="true" aria-labelledby="rbConflictTitle" aria-describedby="rbConflictInfo" hidden>'
         '<div class="rb-conflict-card"><h2 id="rbConflictTitle">File already exists</h2>'
@@ -492,11 +507,22 @@ def _active_revision(doc):
 
 @recycle_routes.get('/api/recycle/active-list')
 async def api_recycle_active_list(req):
+    return await _active_list(req, failed=False)
+
+
+@recycle_routes.get('/api/recycle/resolution-failed')
+async def api_recycle_resolution_failed(req):
+    return await _active_list(req, failed=True)
+
+
+async def _active_list(req, *, failed):
     role, _ = await get_auth(req)
     if role != 'admin':
         return web.json_response({'error': 'Core Admin Authorization Required!'}, status=403, dumps=fast_json)
     try:
         source, col, flt = _active_query(req)
+        if failed:
+            flt = {'$and': [flt, {recycle_db.RESOLUTION_FAILURE_FIELD: True}]} if flt else {recycle_db.RESOLUTION_FAILURE_FIELD: True}
         offset = max(0, int(req.query.get('offset', 0)))
         limit = max(1, min(int(req.query.get('limit', 24)), 100))
         total = await col.count_documents(flt)
@@ -510,10 +536,13 @@ async def api_recycle_active_list(req):
                 size = get_size(doc.get('file_size') or 0)
             except (TypeError, ValueError):
                 size = ''
-            items.append({'id': fid, 'file_name': str(doc.get('file_name') or 'Untitled file'),
-                          'collection': source, 'file_size': size, 'revision': _active_revision(doc),
-                          'group_id': str(doc.get('group_id') or ''),
-                          'thumb': '/api/thumb?file_id=' + quote(fid, safe='') + '&col=' + source})
+            item = {'id': fid, 'file_name': str(doc.get('file_name') or 'Untitled file'),
+                    'collection': source, 'file_size': size, 'revision': _active_revision(doc),
+                    'group_id': str(doc.get('group_id') or ''),
+                    'thumb': '/api/thumb?file_id=' + quote(fid, safe='') + '&col=' + source}
+            if failed:
+                item['caption'] = str(doc.get('caption') or '')
+            items.append(item)
         return web.json_response({'total': total, 'items': items}, dumps=fast_json,
                                  headers={'Cache-Control': 'no-store'})
     except (TypeError, ValueError) as exc:

@@ -54,6 +54,39 @@ class MasterCollectionTests(unittest.IsolatedAsyncioTestCase):
         await self.cols[collection].insert_one(doc)
         return doc
 
+    async def test_restore_replace_preserves_master_admin_thumbnail_independently(self):
+        await self._seed('primary', 'f1', 'Old', thumb_url='TG_ID:old')
+        await self._seed('master', 'f1', 'Old', thumb_url='TG_ID:old', sources=['primary'])
+        self.assertTrue(await db_layer.delete_single_file('f1', 'primary'))
+        entry = await self.recycle.find_one({'file_id': 'f1'})
+        await self._seed('primary', 'f1', 'New', thumb_url='TG_ID:source-admin', thumb_source='web')
+        await self._seed('master', 'f1', 'New', thumb_url='TG_ID:master-admin', thumb_source='web', sources=['primary'])
+        conflict = await db_layer.restore_recycle_file(entry['_id'])
+        result = await db_layer.restore_recycle_file(entry['_id'], replace=True, revision=conflict['revision'])
+        self.assertTrue(result['ok'], result)
+        source = await self.cols['primary'].find_one({'_id': 'f1'})
+        master = await self.cols['master'].find_one({'_id': 'f1'})
+        self.assertEqual(source['thumb_url'], 'TG_ID:source-admin')
+        self.assertEqual(master['thumb_url'], 'TG_ID:master-admin')
+        self.assertTrue(source['thumb_admin_set'])
+        self.assertTrue(master['thumb_admin_set'])
+
+    async def test_repair_cannot_overwrite_marked_or_legacy_web_thumbnail_slots(self):
+        from plugins.temp import repair_library_TEMP as repair
+        await self._seed('primary', 'f1')
+        await self._seed('cloud', 'f1', thumb_url='', thumb_source='web')
+        await self._seed('archive', 'f1', thumb_url='NO_THUMB', thumb_admin_set=True)
+        await self._seed('master', 'f1')
+        run = SimpleNamespace(errors=0, group_errors=0)
+        with patch.object(repair, 'groups', self.groups), patch.object(repair, 'FILE_COLLECTIONS', self.cols):
+            await repair._update_thumb(self.cols['primary'], {'_id': 'f1'}, {'thumb_url': 'TG_ID:auto'}, run)
+        self.assertEqual((await self.cols['cloud'].find_one({'_id': 'f1'}))['thumb_url'], '')
+        self.assertEqual((await self.cols['archive'].find_one({'_id': 'f1'}))['thumb_url'], 'NO_THUMB')
+        self.assertEqual((await self.cols['master'].find_one({'_id': 'f1'}))['thumb_url'], 'TG_ID:auto')
+        self.assertFalse(repair._needs_thumb({'thumb_admin_set': True}))
+        self.assertFalse(repair._needs_thumb({'thumb_source': 'web'}))
+        self.assertIsNone(await self.cols['cloud'].find_one(repair.THUMB_QUERY))
+
     async def test_batch_save_mirrors_into_master_without_duplicates(self):
         with patch.object(db_layer, "unpack_new_file_id", side_effect=lambda f: f"u_{f}"), \
              patch.object(db_layer, "media_true_type", return_value="video"), \

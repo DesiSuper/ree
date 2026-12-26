@@ -1449,6 +1449,25 @@ async def get_recycle_original(recycle_id):
         return None
 
 
+def _preserve_admin_thumb(restored, current):
+    """Keep the active admin artwork when replacing an older recycle snapshot.
+
+    Older web uploads already carry thumb_source=web; is_thumb_permanent alone
+    cannot identify admin artwork because automatic repair also sets it.
+    """
+    if not current or not (current.get("thumb_admin_set") is True or current.get("thumb_source") == "web"):
+        return
+    thumb = current.get("thumb_url")
+    if not isinstance(thumb, str) or not thumb or thumb == "NO_THUMB":
+        return
+    for field in ("thumb_url", "thumb_revision", "thumb_source", "is_thumb_permanent", "thumb_admin_set"):
+        if field in current:
+            restored[field] = current[field]
+        else:
+            restored.pop(field, None)
+    restored.update(thumb_source="web", is_thumb_permanent=True, thumb_admin_set=True)
+
+
 def _restore_revision(doc):
     """Opaque fingerprint for detecting a live record changed after confirmation."""
     return hashlib.sha256(BSON.encode(doc)).hexdigest()
@@ -1591,6 +1610,7 @@ async def _restore_claimed_item(item, claim, *, replace=False, revision=None):
             restored = dict(original)
             restored.pop('_restore_pending', None)
             restored["_id"] = fid
+            _preserve_admin_thumb(restored, current)
             if source_col == "master":
                 restored.pop("master_hidden", None)
                 sources = []
@@ -1621,6 +1641,7 @@ async def _restore_claimed_item(item, claim, *, replace=False, revision=None):
             if current and source_col != 'master' and _master_col() is not None and not restored.get('master_hidden'):
                 before = await _master_col().find_one({'_id': fid})
                 after = dict(restored)
+                _preserve_admin_thumb(after, before)
                 after['sources'] = list(dict.fromkeys(((before or {}).get('sources') or []) + [source_col]))
                 progress.update(mirror_before=before, mirror_after=after)
             saved = await recycle_bin.update_one(

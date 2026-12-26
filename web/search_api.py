@@ -105,6 +105,7 @@ async def _get_or_fetch_thumb(fid, col_name="primary", is_retry=False, version="
             existing = await target_collection.find_one(
                 {"_id": fid},
                 {"thumb_url": 1, "thumb_revision": 1, "is_thumb_permanent": 1,
+                 "thumb_source": 1, "thumb_admin_set": 1,
                  "duration": 1, "meta": 1, "file_ref": 1, "file_size": 1, "file_name": 1}
             )
             if not existing:
@@ -121,7 +122,8 @@ async def _get_or_fetch_thumb(fid, col_name="primary", is_retry=False, version="
                         return img_bytes
                 except Exception:
                     pass
-                if existing.get("is_thumb_permanent"):
+                if (existing.get("is_thumb_permanent") or existing.get("thumb_source") == "web"
+                        or existing.get("thumb_admin_set") is True):
                     return None
 
             for attempt in range(5):
@@ -161,13 +163,15 @@ async def _get_or_fetch_thumb(fid, col_name="primary", is_retry=False, version="
                                 logger.warning("Thumbnail re-upload to MEDIA_STORAGE_CHANNEL failed; using extracted thumb_id", exc_info=True)
                             observed_thumb = (existing or {}).get("thumb_url", {"$exists": False})
                             await target_collection.update_one(
-                                {"_id": fid, "thumb_url": observed_thumb, "is_thumb_permanent": {"$ne": True}},
+                                {"_id": fid, "thumb_url": observed_thumb, "is_thumb_permanent": {"$ne": True},
+                                 "thumb_source": {"$ne": "web"}, "thumb_admin_set": {"$ne": True}},
                                 {"$set": {"thumb_url": f"TG_ID:{saved_thumb_id}"}}
                             )
                             await propagate_file_fields(
                                 fid,
                                 set_fields={"thumb_url": f"TG_ID:{saved_thumb_id}"},
-                                guard={"is_thumb_permanent": {"$ne": True}},
+                                guard={"is_thumb_permanent": {"$ne": True}, "thumb_source": {"$ne": "web"},
+                                       "thumb_admin_set": {"$ne": True}},
                                 skip_collections=[col_name],
                             )
                             return img_bytes
@@ -3314,24 +3318,28 @@ async def api_upload_thumb(req):
         result = await COLLECTIONS[collection_field].update_one(
             {"_id": file_id_field},
             {"$set": {"thumb_url": db_save_value, "thumb_revision": revision,
-                      "thumb_source": "web", "is_thumb_permanent": True}}
+                      "thumb_source": "web", "is_thumb_permanent": True, "thumb_admin_set": True}}
         )
         if not result.matched_count:
             return web.json_response({"error": "File not found in database."}, status=404, dumps=fast_json)
 
-        await propagate_file_fields(
-            file_id_field,
-            set_fields={"thumb_url": db_save_value, "thumb_revision": revision,
-                        "thumb_source": "web", "is_thumb_permanent": True},
-            skip_collections=[collection_field],
-        )
-
         try:
-            await groups.update_many({"thumb_fid": file_id_field},
-                                     {"$set": {"thumb_revision": revision}})
-        except Exception as exc:
-            logger.error(f"Thumbnail saved, but group cover revision failed: {exc}")
-            return web.json_response({"partial": True, "error": "Could not refresh the selected group cover. Edit the group to retry."}, status=500, dumps=fast_json)
+            try:
+                await propagate_file_fields(
+                    file_id_field,
+                    set_fields={"thumb_url": db_save_value, "thumb_revision": revision,
+                                "thumb_source": "web", "is_thumb_permanent": True, "thumb_admin_set": True},
+                    skip_collections=[collection_field], strict=True,
+                )
+            except Exception:
+                logger.exception("Thumbnail saved, but synchronization to another collection failed")
+                return web.json_response({'partial': True, 'error': 'Thumbnail saved in the selected collection, but other copies may not be updated. Check them and upload again to retry.'}, status=500, dumps=fast_json)
+            try:
+                await groups.update_many({"thumb_fid": file_id_field},
+                                         {"$set": {"thumb_revision": revision}})
+            except Exception as exc:
+                logger.error(f"Thumbnail saved, but group cover revision failed: {exc}")
+                return web.json_response({"partial": True, "error": "Could not refresh the selected group cover. Edit the group to retry."}, status=500, dumps=fast_json)
         finally:
             thumb_cache.pop(cache_k, None)
             for _copy_col in FILE_COLLECTIONS:

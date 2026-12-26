@@ -24,13 +24,13 @@ from web.search_api import _invalidate_search_caches, thumb_cache
 
 logger = logging.getLogger(__name__)
 THUMB_QUERY = {"thumb_url": {"$not": re.compile(r"^TG_ID:"), "$ne": "NO_THUMB"},
-               "thumb_source": {"$ne": "web"}}
+               "thumb_source": {"$ne": "web"}, "thumb_admin_set": {"$ne": True}}
 DELETE_BATCH = 100
 REPAIR_PAGE_SIZE = 25
 REPAIR_PAGE_ATTEMPTS = 3
 _REPAIR_PROJECTION = {"_id": 1, "file_ref": 1, "file_id": 1, "file_name": 1,
                       "file_size": 1, "file_type": 1, "meta": 1,
-                      "thumb_url": 1, "thumb_source": 1, RESOLUTION_FAILURE_FIELD: 1}
+                      "thumb_url": 1, "thumb_source": 1, "thumb_admin_set": 1, RESOLUTION_FAILURE_FIELD: 1}
 # Per-collection record state survives restarts and marks interrupted work as retryable.
 _RETRY_FIELD = "_repair_retry_run"
 # A schema version only says metadata was stored, not that dimensions were
@@ -71,7 +71,7 @@ _active_run = None
 
 def _needs_thumb(doc):
     thumb = doc.get("thumb_url")
-    return (doc.get("thumb_source") != "web" and thumb != "NO_THUMB"
+    return (doc.get("thumb_source") != "web" and doc.get("thumb_admin_set") is not True and thumb != "NO_THUMB"
             and not (isinstance(thumb, str) and thumb.startswith("TG_ID:")))
 
 
@@ -164,7 +164,7 @@ async def _update_thumb(collection, doc, value, run):
         await propagate_file_fields(
             doc["_id"],
             set_fields={**value, "thumb_revision": revision},
-            guard={"$or": empty_slots},
+            guard={"$or": empty_slots, "thumb_source": {"$ne": "web"}, "thumb_admin_set": {"$ne": True}},
             skip_collections=[collection],
         )
         try:

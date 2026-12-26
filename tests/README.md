@@ -596,3 +596,12 @@ counters did not retain file IDs and cannot be reconstructed. Editing quality,
 name, caption or artwork does not verify the resolution. A later successful
 repair probe clears the marker; failed records remain eligible for later runs.
 The All collection is the Master catalog, as in the active Delete view.
+
+Admin file-thumbnail uploads carry `thumb_admin_set: true` alongside the existing
+`thumb_source: web` and `is_thumb_permanent` markers. Existing uploads identified
+by `thumb_source: web` are protected too. Automatic thumbnail extraction and
+repair do not overwrite these markers; a restore replacing an active record keeps
+its current admin thumbnail. An admin may deliberately upload a new thumbnail.
+Partial copy synchronization is reported, not silently treated as success. This
+is not a backup: permanent deletion of the file record or loss of the Telegram
+storage media cannot be prevented by a database flag.

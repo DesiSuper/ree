@@ -260,7 +260,7 @@ _JS = """<script>
     if(conflictBusy||!conflictId)return;
     var replace=action==='replace';
     conflictBusy=true;
-    if(!await confirmRecycle(replace?'Replace existing file?':'Delete from Recycle Bin?',replace?'The current library record will be replaced by the Recycle Bin version.':'Only this Recycle Bin entry will be permanently deleted. The active file stays unchanged.',replace?'Replace':'Delete forever')){conflictBusy=false;return;}
+    if(!await confirmRecycle(replace?'Replace existing file?':'Delete from Recycle Bin?',replace?'The current library record will be replaced by the Recycle Bin version. Its current admin-set thumbnail will be kept.':'Only this Recycle Bin entry will be permanently deleted. The active file stays unchanged.',replace?'Replace':'Delete forever')){conflictBusy=false;return;}
     [conflictReplace,conflictPurge,conflictCancel].forEach(function(b){b.disabled=true;});
     document.getElementById('rbConflictError').textContent='';
     try{

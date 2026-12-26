@@ -528,9 +528,25 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(doc.get('thumb_url'), 'TG_ID:same-photo', key)
             self.assertEqual(doc.get('thumb_revision'), revision, key)
             self.assertIs(doc.get('is_thumb_permanent'), True, key)
+            self.assertIs(doc.get('thumb_admin_set'), True, key)
             self.assertEqual(doc.get('thumb_source'), 'web', key)
         group = await self.groups.find_one({'_id': '5'})
         self.assertEqual(group['thumb_revision'], revision)
+
+    async def test_admin_thumbnail_reports_partial_when_copy_sync_fails(self):
+        await self.cols['primary'].insert_one({'_id': 'f1', 'file_name': 'Film'})
+        await self.cols['cloud'].insert_one({'_id': 'f1', 'file_name': 'Film'})
+        fd = FormData()
+        fd.add_field('file_id', 'f1')
+        fd.add_field('collection', 'primary')
+        fd.add_field('image', b'jpeg', filename='poster.jpg', content_type='image/jpeg')
+        api.thumb_cache['primary:f1'] = b'old'
+        with patch.object(self.cols['cloud'], 'update_one', AsyncMock(side_effect=RuntimeError('offline'))):
+            response = await self.client.post('/api/upload_thumb', data=fd)
+        self.assertEqual(response.status, 500)
+        self.assertTrue((await response.json())['partial'])
+        self.assertIs((await self.cols['primary'].find_one({'_id': 'f1'}))['thumb_admin_set'], True)
+        self.assertNotIn('primary:f1', api.thumb_cache)
 
     async def test_direct_permanent_delete_only_selected_copy_preserves_bin(self):
         store_cols = dict(self.cols)
@@ -685,6 +701,26 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.get('/api/thumb?file_id=f1&col=primary&v=new-version')
         self.assertEqual(await response.read(), b'new')
         self.bot.download_media.assert_awaited_once()
+
+    async def test_legacy_admin_thumbnail_does_not_fallback_when_download_fails(self):
+        await self.cols['primary'].insert_one({'_id': 'legacy', 'file_ref': 'ref',
+                                               'thumb_url': 'TG_ID:admin', 'thumb_source': 'web'})
+        self.bot.download_media.return_value = None
+        result = await api._get_or_fetch_thumb('legacy', 'primary')
+        self.assertIsNone(result)
+        self.bot.send_cached_media.assert_not_awaited()
+        self.assertEqual((await self.cols['primary'].find_one({'_id': 'legacy'}))['thumb_url'], 'TG_ID:admin')
+
+    async def test_auto_thumbnail_does_not_overwrite_legacy_admin_in_other_copy(self):
+        await self.cols['primary'].insert_one({'_id': 'mixed', 'file_ref': 'ref'})
+        await self.cols['cloud'].insert_one({'_id': 'mixed', 'thumb_url': 'TG_ID:admin', 'thumb_source': 'web'})
+        self.bot.send_cached_media.return_value = SimpleNamespace(
+            id=99, video=SimpleNamespace(thumbs=[SimpleNamespace(file_id='poster')]), document=None)
+        with patch.object(api, '_backfill_duration', AsyncMock()), patch.object(api, '_backfill_media_meta', AsyncMock()):
+            await api._get_or_fetch_thumb('mixed', 'primary')
+        cloud = await self.cols['cloud'].find_one({'_id': 'mixed'})
+        self.assertEqual(cloud['thumb_url'], 'TG_ID:admin')
+        self.assertEqual(cloud['thumb_source'], 'web')
 
     async def test_slow_original_thumb_cannot_overwrite_admin_upload(self):
         await self.cols['primary'].insert_one({'_id': 'race', 'file_ref': 'ref-race', 'thumb_url': 'TG_ID:old'})

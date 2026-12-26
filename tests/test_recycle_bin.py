@@ -212,6 +212,21 @@ class RecycleBinTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.cols['cloud'].find_one({'_id': 'a'}), other)
         self.assertIsNone(await self.recycle.find_one({'_id': entry['_id']}))
 
+    async def test_replace_old_snapshot_keeps_legacy_web_thumbnail(self):
+        await self._file('primary', name='Old copy', thumb_url='TG_ID:old')
+        await db_layer.delete_single_file('a', 'primary')
+        entry = await self.recycle.find_one({'file_id': 'a'})
+        await self._file('primary', name='New copy', thumb_url='TG_ID:admin', thumb_source='web', thumb_revision='r1')
+        conflict = await db_layer.restore_recycle_file(entry['_id'])
+        result = await db_layer.restore_recycle_file(entry['_id'], replace=True, revision=conflict['revision'])
+        self.assertTrue(result['ok'])
+        doc = await self.cols['primary'].find_one({'_id': 'a'})
+        self.assertEqual(doc['file_name'], 'Old copy')
+        self.assertEqual(doc['thumb_url'], 'TG_ID:admin')
+        self.assertEqual(doc['thumb_revision'], 'r1')
+        self.assertIs(doc['thumb_admin_set'], True)
+        self.assertIs(doc['is_thumb_permanent'], True)
+
     async def test_stale_confirmation_never_replaces_newer_record(self):
         await self._file('primary', name='Old copy')
         await db_layer.delete_single_file('a', 'primary')

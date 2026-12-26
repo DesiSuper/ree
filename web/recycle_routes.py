@@ -184,13 +184,17 @@ _JS = """<script>
       '<button type="button" class="rb-btn purge" role="menuitem" data-action="purge" data-id="'+esc(item.id)+'">🗑 Delete forever</button></div>'+
       '</div></article>';
   }
+  function activeName(item){
+    var id=esc(item.id),name=esc(item.file_name||'Untitled file');
+    return '<button type="button" class="rb-name" data-play data-id="'+id+'" data-name="'+name+'" data-active-collection="'+esc(item.collection||'')+'" title="'+name+'" aria-label="Play '+name+'">'+name+'</button>';
+  }
   function activeCard(item){
     var id=esc(item.id),name=esc(item.file_name||'Untitled file'),col=esc(String(item.collection||'').toUpperCase());
-    return '<article class="rb-card" data-id="'+id+'"><label class="rb-select"><input type="checkbox" data-select-id="'+id+'" '+(selected.has(item.id)?'checked':'')+' aria-label="Select '+name+'">Select</label><div class="rb-active-thumb"><img src="'+esc(item.thumb||'')+'" alt="" loading="lazy"></div><div class="rb-body"><span class="rb-name">'+name+'</span><div class="rb-meta"><span class="rb-chip">'+col+'</span>'+(item.file_size?'<span class="rb-chip">'+esc(item.file_size)+'</span>':'')+'</div></div></article>';
+    return '<article class="rb-card" data-id="'+id+'"><label class="rb-select"><input type="checkbox" data-select-id="'+id+'" '+(selected.has(item.id)?'checked':'')+' aria-label="Select '+name+'">Select</label><div class="rb-active-thumb"><img src="'+esc(item.thumb||'')+'" alt="" loading="lazy"></div><div class="rb-body">'+activeName(item)+'<div class="rb-meta"><span class="rb-chip">'+col+'</span>'+(item.file_size?'<span class="rb-chip">'+esc(item.file_size)+'</span>':'')+'</div></div></article>';
   }
   function failedCard(item){
     var id=esc(item.id),name=esc(item.file_name||'Untitled file');
-    return '<article class="rb-card" data-id="'+id+'"><div class="rb-active-thumb"><img src="'+esc(item.thumb||'')+'" alt="" loading="lazy"></div><div class="rb-body"><span class="rb-name">'+name+'</span><div class="rb-meta"><span class="rb-chip">'+esc(String(item.collection||'').toUpperCase())+'</span>'+(item.file_size?'<span class="rb-chip">'+esc(item.file_size)+'</span>':'')+'</div><button type="button" class="rb-btn" data-edit-failed data-id="'+id+'" data-col="'+esc(item.collection)+'" data-name="'+name+'" data-caption="'+esc(item.caption||'')+'">Edit file</button></div></article>';
+    return '<article class="rb-card" data-id="'+id+'"><div class="rb-active-thumb"><img src="'+esc(item.thumb||'')+'" alt="" loading="lazy"></div><div class="rb-body">'+activeName(item)+'<div class="rb-meta"><span class="rb-chip">'+esc(String(item.collection||'').toUpperCase())+'</span>'+(item.file_size?'<span class="rb-chip">'+esc(item.file_size)+'</span>':'')+'</div><button type="button" class="rb-btn" data-edit-failed data-id="'+id+'" data-col="'+esc(item.collection)+'" data-name="'+name+'" data-caption="'+esc(item.caption||'')+'">Edit file</button></div></article>';
   }
   function clearSelection(){selected.clear();selectedVersions={};grid.querySelectorAll('[data-select-id]').forEach(function(c){c.checked=false;});updateSelection();}
   function updateSelection(){
@@ -304,8 +308,9 @@ _JS = """<script>
     var name=event.target.closest('[data-play]');
     if(name){
       event.preventDefault();closeMenus();
-      if(name.dataset.playable!=='1'){setStatus('This record has no Telegram media reference to play.',true);return;}
-      if(typeof openInlinePlayer==='function')openInlinePlayer(name.dataset.id,name.dataset.name||name.textContent,true);
+      var activeCol=name.dataset.activeCollection;
+      if(!activeCol&&name.dataset.playable!=='1'){setStatus('This record has no Telegram media reference to play.',true);return;}
+      if(typeof openInlinePlayer==='function')openInlinePlayer(name.dataset.id,name.dataset.name||name.textContent,!activeCol,activeCol);
       else setStatus('The video player is not available on this page.',true);
       return;
     }
@@ -760,6 +765,45 @@ async def api_recycle_select_all(req):
         return web.json_response({'error': 'More than 5,000 entries match. Narrow the search before selecting all.'}, status=400, dumps=fast_json)
     return web.json_response({'ids': [str(doc['_id']) for doc in docs]}, dumps=fast_json,
                              headers={'Cache-Control': 'no-store'})
+
+
+@recycle_routes.post('/api/recycle/active-stream')
+async def api_recycle_active_stream(req):
+    role, _ = await get_auth(req)
+    if role != 'admin':
+        return web.json_response({'error': 'Core Admin Authorization Required!'}, status=403, dumps=fast_json)
+    try:
+        data = await req.json()
+    except Exception:
+        return web.json_response({'error': 'Invalid request.'}, status=400, dumps=fast_json)
+    if not isinstance(data, dict):
+        return web.json_response({'error': 'Invalid request.'}, status=400, dumps=fast_json)
+    fid, source = data.get('id'), data.get('collection')
+    if (not isinstance(fid, str) or not fid.strip() or len(fid) > 512
+            or source not in ('master', 'primary', 'cloud', 'archive')):
+        return web.json_response({'error': 'Invalid file or collection.'}, status=400, dumps=fast_json)
+    col = recycle_db.FILE_COLLECTIONS.get(source)
+    if col is None:
+        return web.json_response({'error': 'This collection is unavailable.'}, status=503, dumps=fast_json)
+    try:
+        doc = await col.find_one({'_id': fid}, {'file_ref': 1, 'file_id': 1})
+    except Exception:
+        return web.json_response({'error': 'Could not load the active file.'}, status=503, dumps=fast_json)
+    if doc is None:
+        return web.json_response({'error': 'This active file is no longer in the selected collection.'}, status=404, dumps=fast_json)
+    ref = doc.get('file_ref') or doc.get('file_id') or fid
+    if not isinstance(ref, str) or not ref.strip():
+        return web.json_response({'error': 'This record has no Telegram media reference to play.'}, status=400, dumps=fast_json)
+    try:
+        from web.search_api import _tunnel_stream
+        url = await _tunnel_stream(ref.strip(), 'inline', resolve=False)
+    except Exception as exc:
+        from web.search_api import logger as search_logger
+        search_logger.warning('Active file preview failed for %s: %s', fid, exc)
+        if 'still connecting' in str(exc).lower():
+            return web.json_response({'error': str(exc)}, status=503, dumps=fast_json)
+        return web.json_response({'error': 'Telegram could not open this media. It may have expired.'}, status=502, dumps=fast_json)
+    return web.json_response({'url': url}, dumps=fast_json, headers={'Cache-Control': 'no-store'})
 
 
 @recycle_routes.post('/api/recycle/stream')

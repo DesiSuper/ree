@@ -2073,12 +2073,13 @@ async def _wait_for_telegram(timeout: float = 6.0):
     return None
 
 
-async def _tunnel_stream(fid: str, mode: str) -> str:
+async def _tunnel_stream(fid: str, mode: str, *, resolve: bool = True) -> str:
     if await _wait_for_telegram(6.0) is None:
         raise RuntimeError("Telegram client is still connecting. Please retry in a few seconds.")
-    docs = await get_files_by_ids([fid])
-    if docs:
-        fid = docs[0].get("file_ref") or fid
+    if resolve:
+        docs = await get_files_by_ids([fid])
+        if docs:
+            fid = docs[0].get("file_ref") or fid
     msg = await temp.BOT.send_cached_media(chat_id=BIN_CHANNEL, file_id=fid)
     primed = prime_media_info(msg)
     if primed:

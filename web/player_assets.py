@@ -216,11 +216,11 @@ function inlinePlayerAdaptCopyButton(){
     copy.classList.add('inline-player-open-btn');
     copy.onclick=function(e){e.preventDefault();inlinePlayerOpenExternal();};
 }
-async function inlinePlayerPrepareStream(fileId,recycle){
-    var endpoint=inlinePlayerWatch?'/api/watch/switch':(recycle?'/api/recycle/stream':'/setup_stream');
+async function inlinePlayerPrepareStream(fileId,recycle,activeCollection){
+    var endpoint=inlinePlayerWatch?'/api/watch/switch':(recycle?'/api/recycle/stream':activeCollection?'/api/recycle/active-stream':'/setup_stream');
     var payload=inlinePlayerWatch
         ?{mid:inlinePlayerWatch.mid,e:inlinePlayerWatch.e,s:inlinePlayerWatch.s,file_id:fileId}
-        :(recycle?{id:fileId}:{file_id:fileId,mode:'inline'});
+        :(recycle?{id:fileId}:activeCollection?{id:fileId,collection:activeCollection}:{file_id:fileId,mode:'inline'});
     var response=await fetch(endpoint,{method:'POST',headers:inlinePlayerHeaders({'Content-Type':'application/json'}),
         body:JSON.stringify(payload),signal:inlinePlayerAbort.signal});
     var data=await response.json().catch(function(){return {};});
@@ -406,7 +406,7 @@ async function switchInlinePlayer(fileId,title,resetPosition){
         return false;
     }
 }
-async function openInlinePlayer(fileId,title,recycle){
+async function openInlinePlayer(fileId,title,recycle,activeCollection){
     var modal=document.getElementById('inlinePlayer'),video=document.getElementById('inlinePlayerVideo');
     var status=document.getElementById('inlinePlayerStatus');
     if(!modal||!fileId)return;
@@ -424,7 +424,7 @@ async function openInlinePlayer(fileId,title,recycle){
     modal.hidden=false;modal.querySelector('.inline-player-close').focus();
     if(!recycle)inlinePlayerLoadSwitches(fileId,request);
     try{
-        var prepared=await inlinePlayerPrepareStream(fileId,!!recycle);
+        var prepared=await inlinePlayerPrepareStream(fileId,!!recycle,activeCollection);
         if(request!==inlinePlayerRequest||modal.hidden)return;
         inlinePlayerDownloadLink(prepared.download);
         video.src=prepared.src;

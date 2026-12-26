@@ -605,3 +605,10 @@ its current admin thumbnail. An admin may deliberately upload a new thumbnail.
 Partial copy synchronization is reported, not silently treated as success. This
 is not a backup: permanent deletion of the file record or loss of the Telegram
 storage media cannot be prevented by a database flag.
+
+The Recycle Bin page opens active files in the shared inline player from both
+Delete and Resolution Failed views. Playback resolves the exact currently
+selected collection (All means Master) on the server, without returning stored
+Telegram references to the browser. Deleted entries continue to play from the
+Recycle Bin snapshot. Playwright coverage is in
+`tests/recycle_active_play_ui_check.cjs` using `ACTIVE_PLAY_FIXTURE=1`.

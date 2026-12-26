@@ -975,8 +975,37 @@ class RecycleActiveBulkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([x['id'] for x in cloud['items']], ['cloud'])
         self.assertEqual((await self.client.get('/api/recycle/resolution-failed', params={'col': 'bad'})).status, 400)
 
+    async def test_active_stream_uses_selected_live_collection_and_never_bin_snapshot(self):
+        await self._seed()
+        await self.cols['primary'].update_one({'_id': 'a'}, {'$set': {'file_ref': 'primary-ref'}})
+        await self.cols['cloud'].update_one({'_id': 'a'}, {'$set': {'file_ref': 'cloud-ref'}})
+        await self.bin.insert_one({'source_col': 'cloud', 'file_id': 'a', 'original': {'file_ref': 'bin-ref'}})
+        with patch('web.search_api._tunnel_stream', AsyncMock(return_value='/download/123?e=1&s=sig&inline=1')) as stream:
+            response = await self.client.post('/api/recycle/active-stream', json={'id': 'a', 'collection': 'cloud'})
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.headers['Cache-Control'], 'no-store')
+            self.assertIn('/download/123', (await response.json())['url'])
+            stream.assert_awaited_once_with('cloud-ref', 'inline', resolve=False)
+        self.assertEqual((await self.bin.find_one({'file_id': 'a'}))['original']['file_ref'], 'bin-ref')
+        self.assertEqual((await self.cols['primary'].find_one({'_id': 'a'}))['file_ref'], 'primary-ref')
+
+    async def test_active_stream_validation_and_unavailable_file(self):
+        for data in ({'id': 'a', 'collection': 'all'}, {'id': '', 'collection': 'primary'},
+                     {'id': 'a', 'collection': ['primary']}, {'id': 'x' * 513, 'collection': 'primary'}):
+            self.assertEqual((await self.client.post('/api/recycle/active-stream', json=data)).status, 400)
+        self.assertEqual((await self.client.post('/api/recycle/active-stream', json={'id': 'missing', 'collection': 'primary'})).status, 404)
+        await self.cols['primary'].insert_one({'_id': 'fallback'})
+        with patch('web.search_api._tunnel_stream', AsyncMock(return_value='/download/1?e=1&s=sig&inline=1')) as stream:
+            self.assertEqual((await self.client.post('/api/recycle/active-stream', json={'id': 'fallback', 'collection': 'primary'})).status, 200)
+            stream.assert_awaited_once_with('fallback', 'inline', resolve=False)
+        with patch('web.search_api._tunnel_stream', AsyncMock(side_effect=RuntimeError('secret internal detail'))):
+            response = await self.client.post('/api/recycle/active-stream', json={'id': 'fallback', 'collection': 'primary'})
+            self.assertEqual(response.status, 502)
+            self.assertNotIn('secret', await response.text())
+
     async def test_non_admin_cannot_select_preview_or_execute(self):
         self.auth.return_value = ('user', 2)
+        self.assertEqual((await self.client.post('/api/recycle/active-stream', json={'id': 'a', 'collection': 'primary'})).status, 403)
         self.assertEqual((await self.client.get('/api/recycle/resolution-failed')).status, 403)
         self.assertEqual((await self.client.get('/api/recycle/active-list')).status, 403)
         self.assertEqual((await self.client.get('/api/recycle/active-select-all')).status, 403)

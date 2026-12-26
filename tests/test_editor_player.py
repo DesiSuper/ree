@@ -455,6 +455,16 @@ class EditorPlayerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('conflict', (await r.json())['results'][0]['error'])
         self.assertEqual((await self.posts.find_one({}))['title'], 'Existing unrelated')
 
+    async def test_selected_reference_tunnel_does_not_reresolve_another_collection(self):
+        with patch.object(api, 'get_files_by_ids', AsyncMock(return_value=[{'file_ref': 'wrong-ref'}])) as lookup:
+            url = await api._tunnel_stream('selected-ref', 'inline', resolve=False)
+        lookup.assert_not_awaited()
+        self.bot.send_cached_media.assert_awaited_once_with(chat_id=api.BIN_CHANNEL, file_id='selected-ref')
+        self.assertEqual(urlsplit(url).path, '/download/123')
+        self.assertEqual(parse_qs(urlsplit(url).query).get('inline'), ['1'])
+        api.db.track_video_play.assert_awaited_once()
+        api.db.add_to_delete_queue.assert_awaited_once()
+
     async def test_inline_setup_signed_ranges_and_normal_download(self):
         await self.cols["primary"].insert_one({"_id": "stored-id", "file_ref": "telegram-ref", "file_name": "movie.mp4"})
         response = await self.client.post('/setup_stream', json={"file_id": "stored-id", "mode": "inline"})

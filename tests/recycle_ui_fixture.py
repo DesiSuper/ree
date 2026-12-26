@@ -35,6 +35,11 @@ async def admin(_req):
 recycle.get_auth = admin
 search_api.get_user_role = admin
 
+if os.environ.get('ACTIVE_PLAY_FIXTURE') == '1':
+    async def fixture_tunnel(_ref, _mode, **_kwargs):
+        return '/download/123?e=1&s=fixture&inline=1'
+    search_api._tunnel_stream = fixture_tunnel
+
 # One transient failure exercises the browser's retry of a partially restored file.
 _original_mirror = db._restore_source_mirror
 _fail_partial_once = True
@@ -53,6 +58,16 @@ db._restore_source_mirror = _fixture_mirror
 
 async def seed(_app):
     await db.recycle_bin.create_index([('source_col', 1), ('file_id', 1)], unique=True)
+    if os.environ.get('ACTIVE_PLAY_FIXTURE') == '1':
+        doc = {'_id': 'active', 'file_name': 'Active <film>', 'file_ref': 'primary-ref',
+               'caption': 'caption', db.RESOLUTION_FAILURE_FIELD: True}
+        await cols['primary'].insert_one(doc)
+        await cols['master'].insert_one({**doc, 'sources': ['primary', 'cloud']})
+        await cols['cloud'].insert_one({**doc, 'file_name': 'Cloud <film>', 'file_ref': 'cloud-ref'})
+        await db.recycle_bin.insert_one({'source_col': 'primary', 'file_id': 'deleted', 'file_name': 'Deleted film',
+                                        'original': {'_id': 'deleted', 'file_name': 'Deleted film', 'file_ref': 'bin-ref'},
+                                        'deleted_at': 1})
+        return
     if os.environ.get('RESOLUTION_FAILED_FIXTURE') == '1':
         for index in range(26):
             fid = 'failed%02d' % index
